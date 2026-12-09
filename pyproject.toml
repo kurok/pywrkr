@@ -112,11 +112,13 @@ select = ["E", "F", "W", "I"]
 # Transitive via cachecontrol[filecache] (pip-audit). filelock 4.2.1 fixes
 # GHSA-8mx5-7m5m-r77g, -v4x8-3wr5-3wq8, -567q-5qvw-pf92, -9vhv-jxww-xfm5,
 # -crv4-6mhj-j5jh, -2g95-wg33-c5x2 and -jqc4-5cvw-7w85.
+# filelock 4.3.0 fixes the 30 advisories published 2026-12-08 (Dependabot
+# alerts #58-#87, e.g. GHSA-5qxg-3g64-7g62); all of them affect < 4.3.0.
 #
 # Transitive via cachecontrol (pip-audit). msgpack 1.2.3 fixes GHSA-j586-36cw-2gc2.
 constraint-dependencies = [
     "pip>=26.2.0",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "msgpack>=1.2.3",
 ]
 

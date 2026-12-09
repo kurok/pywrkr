@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Floor `filelock` at 4.3.0 (locked 4.3.3) in `uv.lock`, via the `[tool.uv]` constraint, for the 30 advisories published on 2026-12-08 that affect filelock before 4.3.0 (for example GHSA-5qxg-3g64-7g62). filelock is a transitive dependency of `pip-audit` in the `security` extra; pywrkr itself does not import it.
+
 - The container image's working directory is now `/home/pywrkr`, the runtime user's home, instead of the base image's `/`, which the non-root user cannot write to. A relative `--json`, `--csv`, `--html-report`, `--save-baseline` or `--output` path failed with `PermissionError` after the benchmark had run; it now lands in the working directory. The image check in `docker-publish` runs the built image with `--json results.json` and fails if no report is written, and the README shows the mount-and-work (`-v "$PWD:/w" -w /w`) pattern. (#341)
 
 ### Removed
