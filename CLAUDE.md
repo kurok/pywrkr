@@ -78,6 +78,7 @@ Branches MUST use one of these prefixes — other names are **rejected** by GitH
 - `ci/` — CI/CD changes
 - `release/` — release preparation
 - `hotfix/` — urgent production fixes
+- `dependabot/` — reserved for Dependabot's own update branches (allowed since 2026-12-09; before that the ruleset rejected them, so Dependabot never opened a PR). Do not use it for hand-made branches.
 
 **IMPORTANT**: Do NOT use `feat/` — only `feature/` is allowed by the branch naming ruleset.
 
