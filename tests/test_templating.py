@@ -1112,13 +1112,11 @@ class TestRegexExtractorBounds(unittest.TestCase):
                 compile_regex_extractor("v", expr)
 
     def test_both_paths_share_one_bound(self):
-        import pywrkr.assertions
-        import pywrkr.user_regex
+        from pywrkr.assertions import _ASSERT_MATCH_MAX, _has_nested_repetition
+        from pywrkr.user_regex import SCAN_MAX, has_nested_repetition
 
-        self.assertEqual(pywrkr.assertions._ASSERT_MATCH_MAX, pywrkr.user_regex.SCAN_MAX)
-        self.assertIs(
-            pywrkr.assertions._has_nested_repetition, pywrkr.user_regex.has_nested_repetition
-        )
+        self.assertEqual(_ASSERT_MATCH_MAX, SCAN_MAX)
+        self.assertIs(_has_nested_repetition, has_nested_repetition)
 
 
 if __name__ == "__main__":
