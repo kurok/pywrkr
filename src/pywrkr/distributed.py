@@ -34,7 +34,10 @@ from pywrkr.config import (
     SSLConfig,
     Threshold,
     WorkerStats,
+    check_basic_auth,
+    check_url_chars,
     check_url_scheme,
+    check_verbosity,
     default_step_name,
     loggable_url,
     merge_stats,
@@ -257,6 +260,10 @@ def check_worker_target(config: BenchmarkConfig) -> None:
             be loaded on this node.
     """
     check_url_scheme(config.url, " from master")
+    check_url_chars(config.url, " from master")
+    if config.basic_auth is not None:
+        check_basic_auth(config.basic_auth)
+    check_verbosity(config.verbosity)
     _warn_if_link_local(config.url, "target")
     # The bundle is the master's setting. It is read here only when this run
     # would open it: a TLS target with verification on.
@@ -281,6 +288,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
                     check_url_scheme(step.path, f" in scenario step {i} from master", WS_SCHEMES)
                 _warn_if_link_local(step.path, f"scenario step {i} URL")
             elif "${" not in step.path:
+                check_url_chars(step.path, f" in scenario step {i} path from master")
                 _warn_if_link_local(
                     f"{base.scheme}://{base.netloc}{step.path}", f"scenario step {i} URL"
                 )

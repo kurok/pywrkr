@@ -52,7 +52,10 @@ from pywrkr.config import (
     SSLConfig,
     Threshold,
     WebSocketConfig,
+    check_basic_auth,
+    check_url_chars,
     check_url_scheme,
+    check_verbosity,
     default_step_name,
     load_scenario,
     validate_scenario_templates,
@@ -160,7 +163,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         "--basic-auth",
         default=None,
         metavar="user:pass",
-        help="Basic HTTP authentication (ab-style)",
+        help="Basic HTTP authentication (ab-style); the password may be empty (user:)",
     )
     parser.add_argument(
         "-C",
@@ -226,7 +229,10 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         "--verbosity",
         type=int,
         default=0,
-        help="Verbosity level: 2=warnings, 3=status codes, 4=headers+body info",
+        help=(
+            "Verbosity level: 0=quiet (default; 1 is the same), 2=warnings, "
+            "3=status codes, 4=headers+body info (0-4)"
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -1166,6 +1172,7 @@ def _require_http_scheme(
     later and less clearly.
     """
     try:
+        check_url_chars(url, context)
         check_url_scheme(url, context, WS_SCHEMES if allow_websocket else ())
     except ValueError as e:
         parser.error(str(e))
@@ -1539,6 +1546,13 @@ def _validate_load_params(
             parser.error("User simulation mode (-u) requires -d (duration).")
     elif args.num_requests is not None and args.duration is not None:
         parser.error("Cannot use both -n (request count) and -d (duration). Pick one.")
+
+    try:
+        if args.basic_auth is not None:
+            check_basic_auth(args.basic_auth)
+        check_verbosity(args.verbosity)
+    except ValueError as e:
+        parser.error(str(e))
 
     if args.rate is not None and args.rate <= 0:
         parser.error("--rate must be greater than 0")

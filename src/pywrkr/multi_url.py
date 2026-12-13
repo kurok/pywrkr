@@ -30,13 +30,21 @@ class UrlEntry:
     method: str = "GET"
 
 
+_TRAILING_TEXT = (
+    "Invalid line {line_num} in URL file (unexpected text after the URL; write a space as %20)"
+)
+
+
 def load_url_file(path: str) -> list[UrlEntry]:
     """Load URLs from a text file.
 
-    Format (one per line):
+    Format (one per line, ``[METHOD] URL``, no body):
         http://example.com/api/v1
         POST http://example.com/api/v1/data
         # comments and blank lines are ignored
+
+    Text after the URL is an error, not silently dropped: write a space in a
+    URL as ``%20``.
     """
     if not os.path.isfile(path):
         raise FileNotFoundError(f"URL file not found: {path}")
@@ -49,6 +57,8 @@ def load_url_file(path: str) -> list[UrlEntry]:
                 continue
             parts = line.split(None, 1)
             if len(parts) == 2 and parts[0].upper() in HTTP_METHODS:
+                if len(parts[1].split()) > 1:
+                    raise ValueError(_TRAILING_TEXT.format(line_num=line_num))
                 entries.append(UrlEntry(url=parts[1], method=parts[0].upper()))
             elif len(parts) == 1 and parts[0].upper() in HTTP_METHODS:
                 # A bare HTTP method with no URL (e.g. "POST") is malformed.
@@ -64,6 +74,8 @@ def load_url_file(path: str) -> list[UrlEntry]:
                     f"(unknown HTTP method {parts[0]!r}): {raw_line!r}"
                 )
             else:
+                if len(parts) == 2:
+                    raise ValueError(_TRAILING_TEXT.format(line_num=line_num))
                 entries.append(UrlEntry(url=parts[0]))
 
     if not entries:

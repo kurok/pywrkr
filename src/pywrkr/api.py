@@ -26,7 +26,14 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
+from pywrkr.config import (
+    BenchmarkConfig,
+    Threshold,
+    WorkerStats,
+    check_basic_auth,
+    check_url_chars,
+    check_verbosity,
+)
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
     EXIT_FAILED,
@@ -311,6 +318,11 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 message += ". The target URL is the first argument."
             raise TypeError(message)
         config = BenchmarkConfig(url=target, thresholds=thresholds, **kwargs)
+
+    check_url_chars(config.url)
+    if config.basic_auth is not None:
+        check_basic_auth(config.basic_auth)
+    check_verbosity(config.verbosity)
 
     # Library mode: no banner and no result printing. Quiet mode also skips
     # print_results, so the json/csv/html-report paths on a Config are not
