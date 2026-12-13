@@ -58,12 +58,26 @@ def loggable_url(url: str) -> str:
         else:
             # No authority to anchor on: drop anything up to an "@" too.
             head = url.split("#", 1)[0].split("?", 1)[0]
-            shown = _strip_path_params(head.rpartition("@")[2])
+            if head.startswith(("/", "$")):
+                shown = _strip_path_params(head)
+            else:
+                authority, slash, rest = head.partition("/")
+                shown = _strip_path_params(authority.rpartition("@")[2] + slash + rest)
     except ValueError:
         return "<unparseable url>"
     return (
         shown + ("?<redacted>" if parsed.query else "") + ("#<redacted>" if parsed.fragment else "")
     )
+
+
+def default_step_name(method: str, path: str, index: int | None = None) -> str:
+    """The name an unnamed scenario step gets, with the path redacted.
+
+    One definition for the scenario loader (which passes the 1-based *index*),
+    the runtime fallback and the ``step:`` threshold check, so they agree.
+    """
+    name = f"{method} {loggable_url(str(path))}"
+    return name if index is None else f"Step {index}: {name}"
 
 
 def _strip_path_params(path: str) -> str:
@@ -981,7 +995,7 @@ def _validate_step_templates(
                 walk(item, where)
 
     for i, step in enumerate(steps):
-        where = f"Step {i} ({step.name or loggable_url(step.path)})"
+        where = f"Step {i} ({step.name or default_step_name(step.method, step.path)})"
         check(step.path, where)
         for header_name, header_value in step.headers.items():
             check(header_name, where)
@@ -1162,8 +1176,7 @@ def load_scenario(path: str) -> Scenario:
                 think_time=step_data.get("think_time"),
                 name=step_data.get(
                     "name",
-                    f"Step {i + 1}: {step_data.get('method', 'GET')} "
-                    f"{loggable_url(str(step_data['path']))}",
+                    default_step_name(step_data.get("method", "GET"), step_data["path"], i + 1),
                 ),
                 extract=extract,
                 assertions=assertions,

@@ -53,6 +53,7 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_url_scheme,
+    default_step_name,
     load_scenario,
     validate_scenario_templates,
 )
@@ -1560,7 +1561,9 @@ def _validate_step_thresholds(parser: argparse.ArgumentParser, config: Benchmark
             "without one"
         )
 
-    known = {step.name or f"{step.method} {step.path}" for step in config.scenario.steps}
+    known = {
+        step.name or default_step_name(step.method, step.path) for step in config.scenario.steps
+    }
     unknown = sorted({t.step or "" for t in step_thresholds if t.step not in known})
     if unknown:
         parser.error(

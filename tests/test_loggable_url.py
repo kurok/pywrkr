@@ -27,6 +27,10 @@ from pywrkr.config import BenchmarkConfig, loggable_url
         ("h.example/a;sid=SECRET?t=x", "h.example/a;<redacted>?<redacted>"),
         ("file:///x;S", "file:///x;<redacted>"),
         ("/p;sid=S", "/p;<redacted>"),
+        ("/users/@me/x", "/users/@me/x"),
+        ("/files/a@b.txt", "/files/a@b.txt"),
+        ("user:pw@host/p", "host/p"),
+        ("${base}/x@y", "${base}/x@y"),
     ],
 )
 def test_loggable_url(url, expected):
@@ -189,3 +193,54 @@ class TestOtherMessagesRedactTheUrl:
             MultiUrlResult(url=url, method="GET", stats=WorkerStats(), duration=1.0, exit_code=0)
         ] * 2
         assert [e["index"] for e in build_multi_url_json(rs)["endpoints"]] == [1, 2]
+
+
+def test_unnamed_steps_that_differ_by_an_at_sign_keep_distinct_runtime_names():
+    from pywrkr.config import default_step_name
+
+    assert default_step_name("GET", "/users/@me") != default_step_name("GET", "/teams/@me")
+
+
+def _scenario_with_unnamed_query_step(tmp_path):
+    import json
+
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"name": "s", "steps": [{"path": "/x?api_key=SECRET&a=1"}]}))
+    return str(f)
+
+
+def _parse(*argv):
+    from unittest.mock import patch
+
+    from pywrkr.main import _build_parser, _parse_and_validate_args
+
+    parser = _build_parser()
+    with patch("sys.argv", ["pywrkr", *argv]):
+        return _parse_and_validate_args(parser, parser.parse_args(list(argv)))
+
+
+def test_a_step_threshold_on_an_unnamed_step_with_a_query_validates_and_is_evaluated(tmp_path):
+    from pywrkr.config import WorkerStats, default_step_name
+    from pywrkr.reporting import evaluate_thresholds
+
+    scenario = _scenario_with_unnamed_query_step(tmp_path)
+    name = default_step_name("GET", "/x?api_key=SECRET&a=1", 1)
+    assert name == "Step 1: GET /x?<redacted>"
+    config, _ = _parse(
+        "http://x/", "-d", "1", "--scenario", scenario, "--threshold", f"step:{name} p95 < 1s"
+    )
+    stats = WorkerStats()
+    stats.step_latencies[name].extend([0.01, 0.02])
+    stats.total_requests = 2
+    verdicts = evaluate_thresholds(config.thresholds, stats, 1.0)
+    assert verdicts[0].passed
+
+
+def test_the_known_steps_error_is_redacted(tmp_path, capsys):
+    scenario = _scenario_with_unnamed_query_step(tmp_path)
+    with pytest.raises(SystemExit):
+        _parse("http://x/", "-d", "1", "--scenario", scenario, "--threshold", "step:nope p95 < 1s")
+    err = capsys.readouterr().err
+    assert "Known steps" in err
+    assert "GET /x?<redacted>" in err
+    assert "SECRET" not in err
