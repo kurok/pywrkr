@@ -8,7 +8,7 @@ import os
 import tempfile
 import unittest
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pywrkr
 from pywrkr.backends import (
@@ -777,15 +777,152 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(
                     *(worker(u) for u in (self.server.trickle_url, self.server.hang_url) * 30)
                 )
+            # No retry or tolerance here: a pool that cannot serve a plain
+            # request after the cancellations is the bug this test is about.
             resp = await session.send("GET", self.server.url, {}, None, 5)
         # Cancelling dozens of requests at once makes hypercorn drop the
         # connection (it answers with GOAWAY), and streams still running on it
         # then fail with other errors, so "only TimeoutError" cannot be demanded
         # here. What must not happen is the h2 stream limit filling up with
-        # leaks, and timeouts must still dominate.
+        # leaks, and timeouts must still dominate. Requests that were already
+        # queued on a connection whose set-up was cancelled can still fail with
+        # httpcore's over-released semaphore; the health check below is what
+        # shows the pool recovered from it.
         self.assertFalse([m for m in messages if "Max outbound streams" in m], errors)
-        self.assertGreaterEqual(errors["TimeoutError"], 0.9 * sum(errors.values()), errors)
+        self.assertGreaterEqual(errors["TimeoutError"], 0.8 * sum(errors.values()), errors)
         self.assertEqual(resp.status, 200)
+
+    async def test_over_released_semaphore_before_sending_is_retried_once(self):
+        backend, session = await self._session()
+        calls = []
+        real = session._send_with_deadline
+
+        async def flaky(request, deadline, collect):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ValueError("semaphore released too many times")
+            return await real(request, deadline, collect)
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", flaky):
+                resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(backend.generation, 1)
+
+    async def test_over_released_semaphore_after_sending_is_not_retried(self):
+        backend, session = await self._session()
+        calls = []
+
+        def _receive_response():  # same name as httpcore's frame: the request was on the wire
+            raise RuntimeError("stream failed")
+
+        async def broken(request, deadline, collect):
+            calls.append(1)
+            try:
+                _receive_response()
+            except RuntimeError:
+                raise ValueError("semaphore released too many times") from None
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", broken):
+                with self.assertRaises(ValueError):
+                    await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(backend.generation, 1)
+
+    async def test_other_value_errors_are_not_retried_or_evicted(self):
+        backend, session = await self._session()
+        calls = []
+
+        async def broken(request, deadline, collect):
+            calls.append(1)
+            raise ValueError("something else")
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", broken):
+                with self.assertRaises(ValueError):
+                    await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(backend.generation, 0)
+
+    async def test_over_release_while_closing_a_complete_response_keeps_it(self):
+        backend, session = await self._session()
+        real_send = session._client.send
+
+        async def send(request, stream=False):
+            resp = await real_send(request, stream=stream)
+
+            async def failing_aclose():
+                raise ValueError("semaphore released too many times")
+
+            resp.aclose = failing_aclose
+            return resp
+
+        async with session:
+            with patch.object(session._client, "send", send):
+                resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(backend.generation, 1)
+
+    async def test_repair_restores_slots_of_an_interrupted_h2_setup(self):
+        import anyio
+        import httpcore
+
+        backend = create_backend(self._config(), 2)
+        self.addAsyncCleanup(backend.aclose)
+
+        def pooled(value, max_streams, events):
+            sem = MagicMock()
+            sem._anyio_semaphore = anyio.Semaphore(value, max_value=100)
+            inner = MagicMock(spec=httpcore.AsyncHTTP2Connection)
+            inner._sent_connection_init = True
+            inner._max_streams = max_streams
+            inner._events = events
+            inner._max_streams_semaphore = sem
+            conn = MagicMock()
+            conn._connection = inner
+            return conn, inner
+
+        # Set-up took 3 of 99 slots before it was cancelled: nothing is running.
+        abandoned_conn, abandoned = pooled(97, 1, {})
+        # Healthy: 1 of 100 slots in use by 1 stream.
+        healthy_conn, healthy = pooled(99, 100, {1: []})
+        pool = MagicMock()
+        pool.connections = [abandoned_conn, healthy_conn]
+        with patch.object(backend, "_transport", MagicMock(_pool=pool)):
+            await backend.repair_connections()
+        self.assertEqual(abandoned._max_streams_semaphore._anyio_semaphore.value, 1)
+        self.assertEqual(healthy._max_streams_semaphore._anyio_semaphore.value, 99)
+
+    async def test_repair_leaves_a_setup_that_is_still_running(self):
+        import anyio
+        import httpcore
+
+        backend = create_backend(self._config(), 2)
+        self.addAsyncCleanup(backend.aclose)
+        sem = MagicMock()
+        sem._anyio_semaphore = anyio.Semaphore(90, max_value=100)
+        inner = MagicMock(spec=httpcore.AsyncHTTP2Connection)
+        inner._sent_connection_init = True
+        inner._max_streams = 1
+        inner._events = {}
+        inner._max_streams_semaphore = sem
+        conn = MagicMock()
+        conn._connection = inner
+        pool = MagicMock()
+        pool.connections = [conn]
+
+        async def setup_loop():  # httpcore's init loop: one slot per two turns
+            for _ in range(89):
+                await sem._anyio_semaphore.acquire()
+                await asyncio.sleep(0)
+
+        task = asyncio.ensure_future(setup_loop())
+        with patch.object(backend, "_transport", MagicMock(_pool=pool)):
+            await backend.repair_connections()
+            await task
+        self.assertEqual(sem._anyio_semaphore.value, 1)
 
     async def test_send_headers_on_closed_connection_is_retried_once(self):
         _, session = await self._session()
