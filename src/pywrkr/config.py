@@ -85,7 +85,8 @@ def check_url_scheme(url: object, context: str = "", extra_schemes: tuple[str, .
     if not isinstance(url, str) or urlparse(url).scheme not in allowed:
         names = [f"{s}://" for s in allowed]
         wanted = f"{', '.join(names[:-1])} or {names[-1]}"
-        raise ValueError(f"Invalid URL scheme{context}: {url}. Use {wanted}")
+        shown = loggable_url(url) if isinstance(url, str) else url
+        raise ValueError(f"Invalid URL scheme{context}: {shown}. Use {wanted}")
 
 
 T = TypeVar("T")

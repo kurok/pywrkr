@@ -56,3 +56,66 @@ def test_url_host_drops_userinfo():
     config = BenchmarkConfig(url="https://user:pass@h.example/x")
     results = build_results_dict(WorkerStats(), 1.0, 0, config=config)
     assert results["config"]["url_host"] == "h.example"
+
+
+_SECRET_URLS = [
+    "http://user:pass@h.example/a",
+    "http://h.example/a?token=SECRET",
+    "http://h.example/a;jsessionid=SECRET",
+    "http://h.example/a#SECRET",
+]
+
+
+def _assert_clean(text: str) -> None:
+    assert "SECRET" not in text
+    assert "pass" not in text
+
+
+@pytest.mark.parametrize("url", _SECRET_URLS)
+class TestReportOutputsRedactTheTargetUrl:
+    """Saved reports and the dashboard never carry a target URL's secrets."""
+
+    def test_html_report(self, url, tmp_path):
+        from pywrkr.config import WorkerStats
+        from pywrkr.reporting import generate_gatling_html_report, write_html_report
+
+        stats = WorkerStats()
+        config = BenchmarkConfig(url=url, connections=1, duration=1.0)
+        html = generate_gatling_html_report(stats, 1.0, 1, config, start_time=1000.0)
+        path = tmp_path / "report.html"
+        write_html_report(str(path), html)
+        _assert_clean(path.read_text())
+
+    def test_url_file_json(self, url):
+        import json
+
+        from pywrkr.config import WorkerStats
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        result = MultiUrlResult(
+            url=url, method="GET", stats=WorkerStats(), duration=1.0, exit_code=0
+        )
+        _assert_clean(json.dumps(build_multi_url_json([result])))
+
+    def test_autofind_json(self, url, tmp_path):
+        from pywrkr.config import AutofindConfig
+        from pywrkr.workers import _write_autofind_json
+
+        path = tmp_path / "autofind.json"
+        config = AutofindConfig(url=url, json_output=str(path))
+        _write_autofind_json(config, [], None)
+        _assert_clean(path.read_text())
+
+    def test_live_dashboard_target_row(self, url):
+        pytest.importorskip("rich")
+        from rich.console import Console
+
+        from pywrkr.config import WorkerStats
+        from pywrkr.workers import LiveDashboard
+
+        config = BenchmarkConfig(url=url, connections=1, duration=1.0)
+        dash = LiveDashboard([WorkerStats()], config, start_time=0.0)
+        console = Console(record=True, width=120)
+        console.print(dash._build_display([]))
+        _assert_clean(console.export_text())

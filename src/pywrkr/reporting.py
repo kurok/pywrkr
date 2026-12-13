@@ -1008,7 +1008,7 @@ def generate_gatling_html_report(
         elif config.rate:
             mode = f"Rate: {config.rate} req/s"
 
-    url = config.url if config else "N/A"
+    url = loggable_url(config.url) if config else "N/A"
     method = config.method if config else "GET"
     timestamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -2127,7 +2127,7 @@ def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
     endpoints = []
     for r in results:
         entry = build_results_dict(r.stats, r.duration, 0)
-        entry["url"] = r.url
+        entry["url"] = loggable_url(r.url)
         entry["method"] = r.method
         endpoints.append(entry)
 

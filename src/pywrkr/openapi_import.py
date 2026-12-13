@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse
 
+from pywrkr.config import loggable_url
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -214,9 +216,9 @@ def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
         ) as response:
             return response.read().decode("utf-8")
     except urllib.error.HTTPError as e:
-        raise SpecError(f"{url}: server returned {e.code} {e.reason}") from None
+        raise SpecError(f"{loggable_url(url)}: server returned {e.code} {e.reason}") from None
     except (urllib.error.URLError, OSError, ValueError) as e:
-        raise SpecError(f"{url}: could not fetch the spec: {e}") from None
+        raise SpecError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
 
 
 def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
