@@ -1428,6 +1428,55 @@ def otel_metrics_endpoint(endpoint: str) -> str:
     return endpoint
 
 
+_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>)]+")
+_PATH_QUERY_IN_TEXT = re.compile(r"(?<![\w:/])(/[\w./~-]*)\?[^\s'\"<>)]*")
+
+
+def _redact_urls(text: str) -> str:
+    """Redact every URL in *text* with :func:`loggable_url`.
+
+    Exporter errors and the OTel SDK's log lines quote the endpoint, sometimes
+    rewritten (a path inserted before the query), so a plain substring
+    replacement of the configured endpoint misses them. Bare ``/path?query``
+    fragments, which the HTTP client logs, lose their query too.
+    """
+    text = _URL_IN_TEXT.sub(lambda m: loggable_url(m.group(0)), text)
+    return _PATH_QUERY_IN_TEXT.sub(lambda m: m.group(1) + "?<redacted>", text)
+
+
+class _RedactUrlsFilter(logging.Filter):
+    """Strip URL secrets from the records of a third-party exporter's logger."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # pragma: no cover - a malformed record is passed on as is
+            return True
+        redacted = _redact_urls(message)
+        if redacted != message:
+            record.msg, record.args = redacted, None
+        return True
+
+
+_OTEL_LOGGER_NAME = "opentelemetry.exporter.otlp.proto.http"
+
+
+def _install_otel_log_redaction() -> None:
+    """Idempotently redact URLs in the OTLP exporter's log records.
+
+    The SDK logs ``Transient error ... url: /v1/metrics?token=...`` itself, at
+    WARNING. A logger's filters do not apply to records from its children, so
+    the filter goes on the package logger and on every child logger that exists.
+    """
+    names = [_OTEL_LOGGER_NAME] + [
+        name for name in logging.root.manager.loggerDict if name.startswith(_OTEL_LOGGER_NAME + ".")
+    ]
+    for name in names:
+        target = logging.getLogger(name)
+        if not any(isinstance(f, _RedactUrlsFilter) for f in target.filters):
+            target.addFilter(_RedactUrlsFilter())
+
+
 def export_to_otel(
     results: dict,
     endpoint: str,
@@ -1445,6 +1494,7 @@ def export_to_otel(
 
     When *error_sink* is given, a one-line reason is appended to it on failure.
     """
+    _install_otel_log_redaction()
     if not OTEL_AVAILABLE:
         _logger.error(
             "OTel export failed: opentelemetry packages not installed. "
@@ -1501,13 +1551,19 @@ def export_to_otel(
         provider.force_flush()
         provider.shutdown()
     except Exception as e:
-        _logger.error("OTel export failed (endpoint=%s): %s", signal_endpoint, e)
+        _logger.error(
+            "OTel export failed (endpoint=%s): %s",
+            loggable_url(signal_endpoint),
+            _redact_urls(str(e)),
+        )
         if error_sink is not None:
-            error_sink.append(str(e) or type(e).__name__)
+            error_sink.append(_redact_urls(str(e)) or type(e).__name__)
         return False
 
     if not outcomes:
-        _logger.error("OTel export failed: no metric batch was exported to %s", signal_endpoint)
+        _logger.error(
+            "OTel export failed: no metric batch was exported to %s", loggable_url(signal_endpoint)
+        )
         if error_sink is not None:
             error_sink.append("no metric batch was exported")
         return False
@@ -1519,7 +1575,7 @@ def export_to_otel(
             "OTLP/HTTP collector that is reachable.",
             failed,
             len(outcomes),
-            signal_endpoint,
+            loggable_url(signal_endpoint),
         )
         if error_sink is not None:
             error_sink.append(f"{failed} of {len(outcomes)} metric batches were not delivered")
@@ -1576,9 +1632,13 @@ def export_to_prometheus(
             pass
         return True
     except Exception as e:
-        _logger.error("Prometheus export failed (endpoint=%s): %s", loggable_url(endpoint), e)
+        _logger.error(
+            "Prometheus export failed (endpoint=%s): %s",
+            loggable_url(endpoint),
+            _redact_urls(str(e)),
+        )
         if error_sink is not None:
-            error_sink.append(str(e) or type(e).__name__)
+            error_sink.append(_redact_urls(str(e)) or type(e).__name__)
         return False
 
 
@@ -1647,9 +1707,14 @@ def run_baseline_gate(
 
 
 def _redact_error(message: str, endpoint: str) -> str:
-    """Keep a raw endpoint (which may carry a token) out of an error string."""
-    shown = loggable_url(endpoint)
-    return message.replace(endpoint, shown) if endpoint else message
+    """Keep an endpoint (which may carry a token) out of an error string.
+
+    Covers the raw endpoint and any URL or ``/path?query`` fragment in the text,
+    including the rewritten form the OTel exporter quotes.
+    """
+    if endpoint:
+        message = message.replace(endpoint, loggable_url(endpoint))
+    return _redact_urls(message)
 
 
 def run_observability_exports(
@@ -2272,7 +2337,9 @@ def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
     """Build a JSON-serializable dict for multi-URL results."""
     endpoints = []
     for i, r in enumerate(results, 1):
-        entry = build_results_dict(r.stats, r.duration, 0, started_at=r.started_at)
+        entry = build_results_dict(
+            r.stats, r.duration, 0, started_at=r.started_at, export_errors=r.export_errors
+        )
         entry["index"] = i
         entry["url"] = loggable_url(r.url)
         entry["method"] = r.method
@@ -2283,5 +2350,10 @@ def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
         "endpoint_count": len(results),
         "total_requests": sum(r.stats.total_requests for r in results),
         "total_errors": sum(r.stats.errors for r in results),
+        # Every endpoint's failed exports, so `pywrkr summary` finds them at the
+        # top level as in a single-run file; each endpoint also carries its own.
+        "export_errors": [
+            dict(e, index=i) for i, r in enumerate(results, 1) for e in r.export_errors
+        ],
         "endpoints": endpoints,
     }

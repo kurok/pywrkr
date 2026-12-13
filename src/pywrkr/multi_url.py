@@ -3,7 +3,7 @@
 import logging
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
 from pywrkr.reporting import (
@@ -81,6 +81,8 @@ class MultiUrlResult:
     duration: float
     exit_code: int
     started_at: str | None = None
+    #: Failed observability exports for this endpoint (redacted).
+    export_errors: list[dict[str, str]] = field(default_factory=list)
 
 
 async def run_multi_url(
@@ -148,6 +150,7 @@ async def _run_multi_url(
                 duration=duration,
                 exit_code=exit_code,
                 started_at=started_at,
+                export_errors=list(getattr(config, "_export_errors", None) or []),
             )
         )
 

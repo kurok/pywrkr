@@ -369,3 +369,134 @@ class TestActionVerdict(unittest.TestCase):
         self.assertEqual(self.run_verdict("threshold").returncode, 1)
         self.assertEqual(self.run_verdict("regression").returncode, 1)
         self.assertIn("exited 1", self.run_verdict("pass", run_rc="1").stdout)
+
+
+# ---------------------------------------------------------------------------
+# --url-file: the combined exit code uses the same precedence
+# ---------------------------------------------------------------------------
+
+
+def _mu(code: int):
+    from pywrkr.multi_url import MultiUrlResult
+
+    return MultiUrlResult(
+        url="http://x/", method="GET", stats=WorkerStats(), duration=1.0, exit_code=code
+    )
+
+
+@pytest.mark.parametrize(
+    "codes,expected",
+    [((2, 4), 2), ((4, 2), 2), ((3, 4), 3), ((1, 4), 1), ((4, 0), 4), ((0, 0), 0), ((4, 4), 4)],
+)
+def test_url_file_combines_endpoint_codes_by_precedence(codes, expected):
+    from types import SimpleNamespace
+
+    from pywrkr.main import _run_mode
+
+    args = SimpleNamespace(url_file="f", url_entries=[object()])
+    config = BenchmarkConfig(url="http://x/")
+    results = [_mu(c) for c in codes]
+
+    async def fake(entries, cfg):
+        return results
+
+    with patch("pywrkr.main.run_multi_url", fake), pytest.raises(SystemExit) as exc:
+        _run_mode(config, args)
+    assert exc.value.code == expected
+
+
+def test_url_file_write_failure_keeps_precedence():
+    from types import SimpleNamespace
+
+    from pywrkr.main import _exit_code_of
+
+    args = SimpleNamespace(autofind=False)
+    assert _exit_code_of([_mu(2), _mu(4)], args) == 2
+    assert _exit_code_of([_mu(4)], args) == 4
+
+
+class TestUrlFileEndToEnd(unittest.IsolatedAsyncioTestCase):
+    async def test_threshold_breach_and_dead_collector_exit_2_and_are_recorded(self):
+        from pywrkr.multi_url import UrlEntry, run_multi_url
+        from pywrkr.reporting import build_multi_url_json
+
+        with CollectorReceiver() as target:
+            config = BenchmarkConfig(
+                url=f"{target.url}/",
+                connections=1,
+                duration=None,
+                num_requests=2,
+                threads=1,
+                timeout_sec=5,
+                _quiet=True,
+                thresholds=[parse_threshold("p95 < 1us")],
+                prom_remote_write=dead_collector(),
+            )
+            entries = [UrlEntry(f"{target.url}/a"), UrlEntry(f"{target.url}/b")]
+            with patch("sys.stdout", new_callable=StringIO):
+                results = await run_multi_url(entries, config)
+        self.assertEqual([r.exit_code for r in results], [2, 2])
+        data = build_multi_url_json(results)
+        self.assertEqual(len(data["export_errors"]), 2)
+        self.assertEqual([e["index"] for e in data["export_errors"]], [1, 2])
+        for entry in data["endpoints"]:
+            self.assertEqual(entry["export_errors"][0]["exporter"], "prometheus")
+        self.assertNotIn("hunter2", json.dumps(data))
+
+    def test_json_without_failures_has_empty_lists(self):
+        from pywrkr.reporting import build_multi_url_json
+
+        data = build_multi_url_json([_mu(0)])
+        self.assertEqual(data["export_errors"], [])
+        self.assertEqual(data["endpoints"][0]["export_errors"], [])
+
+
+class TestMultiUrlSummary(TestSummaryVerdict):
+    def test_a_multi_url_file_with_export_errors_exits_4(self):
+        from pywrkr.reporting import build_multi_url_json
+
+        res = _mu(4)
+        res.export_errors = EXPORT_ERR
+        data = build_multi_url_json([res])
+        data.setdefault("percentiles", {})
+        code = self.summarize(data)
+        self.assertEqual(code, 4)
+
+
+# ---------------------------------------------------------------------------
+# Redaction
+# ---------------------------------------------------------------------------
+
+
+def test_redact_error_handles_the_rewritten_otel_endpoint():
+    from pywrkr.reporting import _redact_error
+
+    endpoint = "http://u:PWSECRET@c:4318?token=SEKRET"
+    rewritten = "HTTPConnectionPool(host='c'): url: /v1/metrics?token=SEKRET (via http://u:PWSECRET@c:4318/v1/metrics?token=SEKRET)"
+    out = _redact_error(rewritten, endpoint)
+    assert "SEKRET" not in out and "PWSECRET" not in out
+    assert "/v1/metrics" in out
+
+
+def test_redact_error_leaves_plain_text_alone():
+    from pywrkr.reporting import _redact_error
+
+    msg = "<urlopen error [Errno 61] Connection refused>"
+    assert _redact_error(msg, "http://c/") == msg
+
+
+def test_otel_export_failure_logs_never_contain_the_secrets(caplog):
+    pytest.importorskip("opentelemetry.sdk.metrics")
+    import logging
+
+    from pywrkr.reporting import export_to_otel
+
+    endpoint = f"http://u:PWSECRET@127.0.0.1:{closed_port()}?token=SEKRET"
+    errors: list[str] = []
+    with caplog.at_level(logging.DEBUG):
+        ok = export_to_otel({"total_requests": 1, "duration_sec": 1.0}, endpoint, {}, errors)
+    assert ok is False
+    text = caplog.text + "\n".join(errors)
+    assert text.strip()
+    assert "PWSECRET" not in text
+    assert "SEKRET" not in text

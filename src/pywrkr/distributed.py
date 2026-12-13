@@ -40,6 +40,7 @@ from pywrkr.config import (
     merge_stats,
     parse_extract_spec,
 )
+from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
     FEEDER_STRATEGIES,
@@ -1532,8 +1533,7 @@ async def run_master(
     baseline_code = run_baseline_gate(
         merged, actual_duration, report_config.connections, report_config, started_at=started_at
     )
-    if baseline_code and exit_code != 2:
-        exit_code = baseline_code
+    exit_code = combine_exit_codes(exit_code, baseline_code)
 
     if all_requests_failed(merged):
         logger.warning(
@@ -1541,12 +1541,12 @@ async def run_master(
             merged.errors,
             merged.total_requests,
         )
-        exit_code = max(exit_code, 1)
+        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
 
     # An unwritable output file was reported by print_results; it fails the
     # run only after the gates above.
     if not outputs_ok:
-        exit_code = max(exit_code, 1)
+        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
 
     return merged, exit_code
 
