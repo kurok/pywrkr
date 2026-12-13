@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>pywrkr Report &mdash; $title</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <style>
   :root {
     --bg: #1a1a2e; --surface: #16213e; --card: #0f3460;
@@ -95,27 +94,27 @@
   <!-- Response Time Distribution -->
   <div class="chart-card">
     <h3>Response Time Distribution</h3>
-    <canvas id="histChart"></canvas>
+    $hist_svg
   </div>
   <!-- Percentiles -->
   <div class="chart-card">
     <h3>Response Time Percentiles</h3>
-    <canvas id="pctChart"></canvas>
+    $pct_svg
   </div>
   <!-- RPS Timeline -->
   <div class="chart-card full">
     <h3>Requests per Second Over Time</h3>
-    <canvas id="rpsChart" height="80"></canvas>
+    $rps_svg
   </div>
   <!-- Status Codes -->
   <div class="chart-card">
     <h3>Status Code Distribution</h3>
-    <canvas id="scChart"></canvas>
+    $sc_svg
   </div>
   <!-- Latency Breakdown -->
   <div class="chart-card" id="bdCard" style="$bd_card_display">
     <h3>Latency Breakdown (avg)</h3>
-    <canvas id="bdChart"></canvas>
+    $bd_svg
   </div>
 </div>
 
@@ -128,134 +127,5 @@ $error_table_html
   &mdash; Python HTTP benchmarking tool
 </div>
 
-<script>
-const chartDefaults = {
-  color: '#999',
-  borderColor: 'rgba(255,255,255,0.1)',
-  font: { family: "'Segoe UI', system-ui, sans-serif" }
-};
-Chart.defaults.color = chartDefaults.color;
-Chart.defaults.borderColor = chartDefaults.borderColor;
-
-// Response Time Distribution
-new Chart(document.getElementById('histChart'), {
-  type: 'bar',
-  data: {
-    labels: $hist_labels_json,
-    datasets: [{
-      label: 'Requests',
-      data: $hist_counts_json,
-      backgroundColor: $hist_colors_json,
-      borderRadius: 3,
-    }]
-  },
-  options: {
-    responsive: true,
-    plugins: {
-      legend: { display: false },
-      tooltip: { callbacks: { title: (items) => items[0].label + ' ms' } }
-    },
-    scales: {
-      x: { title: { display: true, text: 'Response Time (ms)' },
-            ticks: { maxRotation: 45, autoSkip: true, maxTicksLimit: 15 } },
-      y: { title: { display: true, text: 'Count' }, beginAtZero: true }
-    }
-  }
-});
-
-// Percentile Chart
-new Chart(document.getElementById('pctChart'), {
-  type: 'line',
-  data: {
-    labels: $pct_labels_json,
-    datasets: [{
-      label: 'Latency (ms)',
-      data: $pct_values_json,
-      borderColor: '#e94560',
-      backgroundColor: 'rgba(233,69,96,0.15)',
-      fill: true,
-      tension: 0.3,
-      pointRadius: 5,
-      pointBackgroundColor: '#e94560',
-    }]
-  },
-  options: {
-    responsive: true,
-    plugins: { legend: { display: false } },
-    scales: {
-      y: { title: { display: true, text: 'Response Time (ms)' }, beginAtZero: true }
-    }
-  }
-});
-
-// RPS Timeline
-new Chart(document.getElementById('rpsChart'), {
-  type: 'line',
-  data: {
-    labels: $rps_labels_json,
-    datasets: [{
-      label: 'Req/s',
-      data: $rps_values_json,
-      borderColor: '#4caf50',
-      backgroundColor: 'rgba(76,175,80,0.12)',
-      fill: true,
-      tension: 0.2,
-      pointRadius: 2,
-    }]
-  },
-  options: {
-    responsive: true,
-    plugins: { legend: { display: false } },
-    scales: {
-      x: { title: { display: true, text: 'Time' },
-            ticks: { autoSkip: true, maxTicksLimit: 20 } },
-      y: { title: { display: true, text: 'Requests/sec' }, beginAtZero: true }
-    }
-  }
-});
-
-// Status Codes
-new Chart(document.getElementById('scChart'), {
-  type: 'doughnut',
-  data: {
-    labels: $sc_labels_json,
-    datasets: [{
-      data: $sc_values_json,
-      backgroundColor: $sc_colors_json,
-      borderWidth: 0,
-    }]
-  },
-  options: {
-    responsive: true,
-    plugins: {
-      legend: { position: 'right', labels: { padding: 16 } }
-    }
-  }
-});
-
-// Latency Breakdown
-if ($has_breakdown_json) {
-  new Chart(document.getElementById('bdChart'), {
-    type: 'bar',
-    data: {
-      labels: $bd_labels_json,
-      datasets: [{
-        label: 'Avg (ms)',
-        data: $bd_values_json,
-        backgroundColor: $bd_bar_colors_json,
-        borderRadius: 4,
-      }]
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { title: { display: true, text: 'Time (ms)' }, beginAtZero: true }
-      }
-    }
-  });
-}
-</script>
 </body>
 </html>

@@ -462,7 +462,9 @@ class TestGatlingHtmlReport(unittest.TestCase):
         self.assertIn("<!DOCTYPE html>", html)
         self.assertIn("<html", html)
         self.assertIn("</html>", html)
-        self.assertIn("chart.js", html.lower())
+        self.assertIn("<svg", html)
+        self.assertNotIn("cdn.jsdelivr", html)
+        self.assertNotIn("chart.js", html.lower())
         self.assertIn("pywrkr", html)
 
     def test_contains_summary_indicators(self):
@@ -480,13 +482,11 @@ class TestGatlingHtmlReport(unittest.TestCase):
         self.assertIn("Duration", html)
 
     def test_contains_chart_canvases(self):
-        """Report has all chart canvas elements."""
+        """Report has one inline SVG per chart (no canvas elements)."""
         stats = self._make_stats()
         html = pywrkr.generate_gatling_html_report(stats, 10.0, 10)
-        self.assertIn('id="histChart"', html)
-        self.assertIn('id="pctChart"', html)
-        self.assertIn('id="rpsChart"', html)
-        self.assertIn('id="scChart"', html)
+        self.assertEqual(html.count("<svg"), 4)
+        self.assertNotIn("<canvas", html)
 
     def test_url_in_header(self):
         """Report header shows the target URL and method."""
@@ -572,7 +572,7 @@ class TestGatlingHtmlReport(unittest.TestCase):
         stats = self._make_stats()
         html = pywrkr.generate_gatling_html_report(stats, 10.0, 10, start_time=1000.0)
         self.assertIn("Requests per Second", html)
-        self.assertIn("rpsChart", html)
+        self.assertIn("req/s</title>", html)
 
     def test_status_code_colors(self):
         """Status codes get appropriate colors."""
@@ -608,7 +608,9 @@ class TestWriteHtmlReport(unittest.TestCase):
             with open(path) as f:
                 content = f.read()
             self.assertIn("<!DOCTYPE html>", content)
-            self.assertIn("chart.js", content.lower())
+            self.assertIn("<svg", content)
+            self.assertNotIn("cdn.jsdelivr", content)
+            self.assertNotIn("chart.js", content.lower())
             self.assertTrue(len(content) > 1000, "Report should be substantial")
         finally:
             os.unlink(path)
