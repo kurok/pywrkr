@@ -8,7 +8,15 @@ from html.parser import HTMLParser
 import pytest
 
 import pywrkr
-from pywrkr.svg_charts import bar_chart, donut_chart, line_chart, nice_ticks
+from pywrkr.svg_charts import (
+    _CHAR_W,
+    _fmt,
+    _pick_labels,
+    bar_chart,
+    donut_chart,
+    line_chart,
+    nice_ticks,
+)
 
 NS = "{http://www.w3.org/2000/svg}"
 FOOTER = "https://github.com/kurok/pywrkr"
@@ -31,6 +39,82 @@ class TestNiceTicks:
         for m in (0.3, 7, 99, 1234.5, 1e6):
             ticks = nice_ticks(m)
             assert ticks[0] == 0 and ticks[-1] >= m and len(ticks) <= 12
+
+
+EXTREMES = [1e-13, 5e-324, 1.7e308, math.nan, math.inf, -math.inf]
+
+
+class TestExtremeValues:
+    @pytest.mark.parametrize("v", EXTREMES)
+    def test_nice_ticks_terminates(self, v):
+        ticks = nice_ticks(v)
+        assert 2 <= len(ticks) <= 26 and all(math.isfinite(t) for t in ticks)
+
+    @pytest.mark.parametrize("v", EXTREMES)
+    def test_fmt_finite(self, v):
+        assert _fmt(v)
+
+    @pytest.mark.parametrize("v", EXTREMES)
+    @pytest.mark.parametrize("horizontal", [False, True])
+    def test_bar(self, v, horizontal):
+        svg = bar_chart(["a", "b"], [v, 1], horizontal=horizontal)
+        parse(svg)
+        assert "nan" not in svg.lower() and "inf" not in svg.lower()
+
+    @pytest.mark.parametrize("v", EXTREMES)
+    def test_line(self, v):
+        svg = line_chart(["a", "b"], [v, 1])
+        parse(svg)
+        assert "nan" not in svg.lower() and "inf" not in svg.lower()
+
+    @pytest.mark.parametrize("v", EXTREMES)
+    def test_donut(self, v):
+        svg = donut_chart(["a", "b"], [v, 1], ["#0f0", "#f00"])
+        parse(svg)
+        assert "nan" not in svg.lower() and "inf" not in svg.lower()
+
+
+def _title_x_and_label_start(svg: str) -> tuple[float, float]:
+    root = parse(svg)
+    rot = [t for t in root.iter(f"{NS}text") if t.get("transform")][0]
+    title_x = float(rot.get("transform").split("(")[1].split()[0])
+    ends = [
+        (float(t.get("x")), len(t.text or ""))
+        for t in root.iter(f"{NS}text")
+        if t.get("text-anchor") == "end" and not t.get("transform")
+    ]
+    return title_x, min(x - n * _CHAR_W for x, n in ends)
+
+
+class TestYAxisMargin:
+    def test_bar_title_clear_of_wide_ticks(self):
+        svg = bar_chart(["a", "b"], [10000, 9000], y_title="Count")
+        title_x, label_start = _title_x_and_label_start(svg)
+        assert title_x + 6 < label_start
+
+    def test_line_title_clear_of_wide_ticks(self):
+        svg = line_chart(["a", "b"], [4000, 3000], y_title="Requests/sec")
+        title_x, label_start = _title_x_and_label_start(svg)
+        assert title_x + 6 < label_start
+
+    def test_huge_ticks_still_clear(self):
+        svg = line_chart(["a", "b"], [9.9e9, 1], y_title="Y")
+        title_x, label_start = _title_x_and_label_start(svg)
+        assert title_x + 6 < label_start
+
+
+class TestPickLabels:
+    def test_all_when_few(self):
+        assert _pick_labels(5, 15) == set(range(5))
+
+    def test_stride_when_many(self):
+        picked = _pick_labels(40, 15)
+        assert picked == set(range(0, 40, 3)) and len(picked) <= 15
+
+    def test_bar_axis_thinned(self):
+        root = parse(bar_chart([str(i) for i in range(40)], [1] * 40))
+        axis = [t for t in root.iter(f"{NS}text") if t.get("text-anchor") == "middle"]
+        assert len(axis) <= 15
 
 
 class TestBarChart:
@@ -82,6 +166,15 @@ class TestDonut:
     def test_single_slice(self):
         root = parse(donut_chart(["200"], [5], ["#0f0"]))
         assert len(list(root.iter(f"{NS}circle"))) == 1
+
+    def test_legend_lists_every_slice(self):
+        labels = [str(200 + i) for i in range(20)]
+        root = parse(donut_chart(labels, [1] * 20, ["#0f0"]))
+        text = " ".join(t.text or "" for t in root.iter(f"{NS}text"))
+        for lab in labels:
+            assert f"{lab} (1)" in text
+        vb = root.get("viewBox").split()
+        assert float(vb[3]) >= 20 * 22
 
     def test_all_zero(self):
         assert "No data" in donut_chart(["200"], [0], ["#0f0"])

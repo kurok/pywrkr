@@ -20,6 +20,9 @@ __all__ = ["bar_chart", "line_chart", "donut_chart", "nice_ticks"]
 
 _TEXT = "#999"
 _GRID = "rgba(255,255,255,0.1)"
+_MAX_VALUE = 1e15  # larger values are clamped so formatting and geometry stay finite
+_MIN_AXIS = 1e-9  # a maximum below this is indistinguishable from zero on an axis
+_CHAR_W = 6.6  # estimated width of one 11px tick-label character
 _FONT = "font-family:'Segoe UI',system-ui,sans-serif"
 
 
@@ -36,13 +39,15 @@ def _clean(values: Sequence[float]) -> list[float]:
             f = float(v)
         except (TypeError, ValueError):
             f = 0.0
-        out.append(f if math.isfinite(f) and f > 0 else 0.0)
+        out.append(min(f, _MAX_VALUE) if math.isfinite(f) and f > 0 else 0.0)
     return out
 
 
 def _fmt(value: float) -> str:
     """Format a number compactly for tick labels and tooltips."""
-    if value == int(value) and abs(value) < 1e15:
+    if not math.isfinite(value):
+        return "0"
+    if abs(value) < 1e15 and value == int(value):
         return f"{int(value):,}"
     if abs(value) >= 100:
         return f"{value:,.0f}"
@@ -65,8 +70,9 @@ def nice_ticks(max_value: float, target: int = 5) -> list[float]:
     Returns:
         Ascending tick values starting at 0; the last tick is >= max_value.
     """
-    if not math.isfinite(max_value) or max_value <= 0:
+    if not math.isfinite(max_value) or max_value < _MIN_AXIS:
         return [0.0, 1.0]
+    max_value = min(max_value, _MAX_VALUE)
     raw = max_value / max(1, target)
     magnitude = 10 ** math.floor(math.log10(raw))
     step = magnitude
@@ -74,10 +80,17 @@ def nice_ticks(max_value: float, target: int = 5) -> list[float]:
         step = mult * magnitude
         if step >= raw:
             break
-    ticks = [0.0]
-    while ticks[-1] < max_value - 1e-12 * max_value:
-        ticks.append(round(ticks[-1] + step, 12))
+    count = max(1, min(25, math.ceil(max_value / step - 1e-9)))
+    # Multiply instead of accumulating, and round to significant digits, so
+    # the ticks are exact multiples of the step at any magnitude.
+    ticks = [float(f"{k * step:.12g}") for k in range(count + 1)]
     return ticks
+
+
+def _left_margin(ticks: Sequence[float], y_title: str) -> int:
+    """Left margin wide enough for the widest tick label and the rotated title."""
+    widest = max((len(_fmt(t)) for t in ticks), default=1) * _CHAR_W
+    return int(max(56, (26 if y_title else 8) + widest + 6))
 
 
 def _open(width: int, height: int, label: str) -> str:
@@ -144,7 +157,8 @@ def bar_chart(
     cols = [colors] * n if isinstance(colors, str) else [colors[i % len(colors)] for i in range(n)]
     ticks = nice_ticks(max(vals))
     top = ticks[-1]
-    left, right, up, down = (110 if horizontal else 56), 16, 12, 54
+    left = 110 if horizontal else _left_margin(ticks, y_title)
+    right, up, down = 16, 12, 54
     pw, ph = width - left - right, height - up - down
     parts = [_open(width, height, y_title or x_title or "Bar chart")]
 
@@ -235,7 +249,8 @@ def line_chart(
     vals = _clean(values[:n])
     ticks = nice_ticks(max(vals))
     top = ticks[-1]
-    left, right, up, down = 56, 16, 12, 54
+    left = _left_margin(ticks, y_title)
+    right, up, down = 16, 12, 54
     pw, ph = width - left - right, height - up - down
     parts = [_open(width, height, y_title or x_title or "Line chart")]
 
@@ -324,10 +339,13 @@ def donut_chart(
     total = sum(vals)
     if n == 0 or total <= 0 or not colors:
         return _empty(width, height, "Distribution")
-    cx, cy = height / 2 + 10, height / 2
+    row = 22
+    # Every slice gets a legend row; grow the viewBox rather than drop entries.
+    full_height = max(height, n * row + 24)
+    cx, cy = height / 2 + 10, full_height / 2
     r_out = height / 2 - 12
     r_in = r_out * 0.6
-    parts = [_open(width, height, "Distribution")]
+    parts = [_open(width, full_height, "Distribution")]
     nonzero = [i for i in range(n) if vals[i] > 0]
     angle = 0.0
     for i in nonzero:
@@ -349,9 +367,8 @@ def donut_chart(
             )
             angle += sweep
     lx = cx + r_out + 32
-    row = 22
-    ly = max(16.0, cy - min(n, 12) * row / 2 + 12)
-    for i in range(min(n, 12)):
+    ly = cy - n * row / 2 + 12
+    for i in range(n):
         y = ly + i * row
         parts.append(
             f'<rect x="{_num(lx)}" y="{_num(y - 10)}" width="12" height="12" rx="2" '
