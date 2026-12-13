@@ -1454,28 +1454,36 @@ class _RedactUrlsFilter(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            self._redact(record)
-        except Exception:  # pragma: no cover - a malformed record is passed on as is
-            pass
-        return True
+        """Redact *record* in place; a part that cannot be redacted is replaced.
 
-    @staticmethod
-    def _redact(record: logging.LogRecord) -> None:
-        message = record.getMessage()
-        redacted = _redact_urls(message)
-        if redacted != message:
-            record.msg, record.args = redacted, None
-        if record.exc_info:
-            text = record.exc_text or logging.Formatter().formatException(record.exc_info)
-            redacted = _redact_urls(text)
-            if redacted != text:
-                record.exc_text = redacted
-                record.exc_info = None
-        elif record.exc_text:
-            record.exc_text = _redact_urls(record.exc_text)
-        if record.stack_info:
-            record.stack_info = _redact_urls(record.stack_info)
+        Each part is handled in its own step so one failure neither skips the
+        others nor lets an unredacted part through. Always returns True.
+        """
+        try:
+            message = record.getMessage()
+            redacted = _redact_urls(message)
+            if redacted != message:
+                record.msg, record.args = redacted, None
+        except Exception:
+            record.msg, record.args = "<log message could not be redacted>", ()
+        try:
+            if record.exc_info:
+                text = record.exc_text or logging.Formatter().formatException(record.exc_info)
+                redacted = _redact_urls(text)
+                if redacted != text:
+                    record.exc_text = redacted
+                    record.exc_info = None
+            elif record.exc_text:
+                record.exc_text = _redact_urls(record.exc_text)
+        except Exception:
+            record.exc_info = None
+            record.exc_text = "<traceback could not be redacted>"
+        try:
+            if record.stack_info:
+                record.stack_info = _redact_urls(record.stack_info)
+        except Exception:
+            record.stack_info = None
+        return True
 
 
 _OTEL_LOGGER_NAME = "opentelemetry.exporter.otlp.proto.http"
@@ -1484,7 +1492,19 @@ _OTEL_REDACTED_LOGGERS = (
     "opentelemetry.sdk.metrics._internal.export",
     "opentelemetry.sdk.metrics._internal",
     "pywrkr.streaming",
+    "urllib3.connectionpool",
 )
+
+
+def _install_handler_redaction(handlers: list[logging.Handler]) -> None:
+    """Idempotently put the redaction filter on *handlers*.
+
+    Logger-level filters miss child loggers created after the install; a
+    handler's filter sees every record it emits, whichever logger made it.
+    """
+    for handler in handlers:
+        if not any(isinstance(f, _RedactUrlsFilter) for f in handler.filters):
+            handler.addFilter(_RedactUrlsFilter())
 
 
 def _install_otel_log_redaction() -> None:

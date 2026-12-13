@@ -2134,9 +2134,18 @@ def _run_har_import(args: argparse.Namespace) -> None:
 
 def main() -> None:
     """CLI entry point for pywrkr."""
+    _existing_handlers = list(logging.getLogger().handlers)
     logging.basicConfig(
         level=logging.WARNING,
         format="%(levelname)s [%(name)s] %(message)s",
+    )
+    # Only the handler basicConfig just created; a host's own handlers are left alone.
+    # Covers third-party child loggers created after the logger-level filters
+    # were installed (see reporting._install_otel_log_redaction).
+    from pywrkr.reporting import _install_handler_redaction
+
+    _install_handler_redaction(
+        [h for h in logging.getLogger().handlers if h not in _existing_handlers]
     )
     # Intercept subcommands before the main parser (which has a positional
     # `url` argument that would swallow the subcommand name).

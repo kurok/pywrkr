@@ -619,3 +619,65 @@ class TestOtelTracebackRedaction:
         rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "m", None, None)
         rec.exc_info = ("not", "a", "tuple")  # type: ignore[assignment]
         assert _RedactUrlsFilter().filter(rec) is True
+
+    def test_failing_get_message_is_neutralised(self):
+        import logging
+
+        from pywrkr.reporting import _RedactUrlsFilter
+
+        try:
+            raise RuntimeError(self.SECRET_URL)
+        except RuntimeError:
+            import sys
+
+            exc = sys.exc_info()
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "bad %d format", ("a",), exc)
+        assert _RedactUrlsFilter().filter(rec) is True
+        out = logging.Formatter().format(rec)
+        assert "PWSECRET" not in out and "SEKRET" not in out
+        assert "could not be redacted" in out
+
+    def test_unformattable_exc_info_is_neutralised(self):
+        import logging
+
+        from pywrkr.reporting import _RedactUrlsFilter
+
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "m", None, None)
+        rec.exc_info = ("not", "a", "tuple")  # type: ignore[assignment]
+        assert _RedactUrlsFilter().filter(rec) is True
+        assert rec.exc_info is None
+        assert rec.exc_text == "<traceback could not be redacted>"
+
+    def test_late_child_logger_is_covered_by_handler_filter(self):
+        import io
+        import logging
+
+        from pywrkr.reporting import _install_handler_redaction, _RedactUrlsFilter
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        _install_handler_redaction([handler])
+        _install_handler_redaction([handler])
+        assert sum(isinstance(f, _RedactUrlsFilter) for f in handler.filters) == 1
+        child = logging.getLogger("opentelemetry.exporter.otlp.proto.http.newchild378")
+        child.propagate = False
+        child.addHandler(handler)
+        try:
+            self._logged_exception(child.name, self.SECRET_URL)
+            child.error("see %s", self.SECRET_URL)
+        finally:
+            child.removeHandler(handler)
+        out = stream.getvalue()
+        assert out and "PWSECRET" not in out and "SEKRET" not in out
+
+    def test_urllib3_connectionpool_is_redacted(self, caplog):
+        import logging
+
+        from pywrkr.reporting import _install_otel_log_redaction
+
+        _install_otel_log_redaction()
+        with caplog.at_level(logging.DEBUG, logger="urllib3.connectionpool"):
+            logging.getLogger("urllib3.connectionpool").debug(
+                '%s "%s %s %s" %s', "http://h", "POST", "/v1/metrics?token=SEKRET", "HTTP/1.1", 200
+            )
+        assert "/v1/metrics" in caplog.text and "SEKRET" not in caplog.text
