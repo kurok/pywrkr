@@ -113,7 +113,7 @@
     "url_host": "127.0.0.1:8080",
     "url": "http://127.0.0.1:8080/",
     "keep_alive": true,
-    "threads": 4,
+    "threads": null,
     "timeout_sec": 30.0,
     "read_body": true
   },
