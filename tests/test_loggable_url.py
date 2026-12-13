@@ -91,6 +91,8 @@ class TestReportOutputsRedactTheTargetUrl:
         stats = WorkerStats()
         config = BenchmarkConfig(url=url, connections=1, duration=1.0)
         html = generate_gatling_html_report(stats, 1.0, 1, config, start_time=1000.0)
+        # The run details block sits next to the header; neither may carry secrets.
+        assert '<dl class="run-details">' in html
         path = tmp_path / "report.html"
         write_html_report(str(path), html)
         _assert_clean(path.read_text())
