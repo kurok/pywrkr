@@ -1445,31 +1445,82 @@ def _redact_urls(text: str) -> str:
 
 
 class _RedactUrlsFilter(logging.Filter):
-    """Strip URL secrets from the records of a third-party exporter's logger."""
+    """Strip URL secrets from the records of a third-party exporter's logger.
+
+    Covers the message, the formatted traceback and the stack info. When a
+    traceback has to be redacted its ``exc_info`` is dropped in favour of the
+    redacted ``exc_text``, so handlers that read ``exc_info`` directly see the
+    redacted text only.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        """Redact *record* in place; a part that cannot be redacted is replaced.
+
+        Each part is handled in its own step so one failure neither skips the
+        others nor lets an unredacted part through. Always returns True.
+        """
         try:
             message = record.getMessage()
-        except Exception:  # pragma: no cover - a malformed record is passed on as is
-            return True
-        redacted = _redact_urls(message)
-        if redacted != message:
-            record.msg, record.args = redacted, None
+            redacted = _redact_urls(message)
+            if redacted != message:
+                record.msg, record.args = redacted, None
+        except Exception:
+            record.msg, record.args = "<log message could not be redacted>", ()
+        try:
+            if record.exc_info:
+                text = record.exc_text or logging.Formatter().formatException(record.exc_info)
+                redacted = _redact_urls(text)
+                if redacted != text:
+                    record.exc_text = redacted
+                    record.exc_info = None
+            elif record.exc_text:
+                record.exc_text = _redact_urls(record.exc_text)
+        except Exception:
+            record.exc_info = None
+            record.exc_text = "<traceback could not be redacted>"
+        try:
+            if record.stack_info:
+                record.stack_info = _redact_urls(record.stack_info)
+        except Exception:
+            record.stack_info = None
         return True
 
 
 _OTEL_LOGGER_NAME = "opentelemetry.exporter.otlp.proto.http"
+_OTEL_REDACTED_LOGGERS = (
+    _OTEL_LOGGER_NAME,
+    "opentelemetry.sdk.metrics._internal.export",
+    "opentelemetry.sdk.metrics._internal",
+    "pywrkr.streaming",
+    "urllib3.connectionpool",
+)
+
+
+def _install_handler_redaction(handlers: list[logging.Handler]) -> None:
+    """Idempotently put the redaction filter on *handlers*.
+
+    Logger-level filters miss child loggers created after the install; a
+    handler's filter sees every record it emits, whichever logger made it.
+    """
+    for handler in handlers:
+        if not any(isinstance(f, _RedactUrlsFilter) for f in handler.filters):
+            handler.addFilter(_RedactUrlsFilter())
 
 
 def _install_otel_log_redaction() -> None:
-    """Idempotently redact URLs in the OTLP exporter's log records.
+    """Idempotently redact URLs in the OTel exporter's and SDK's log records.
 
     The SDK logs ``Transient error ... url: /v1/metrics?token=...`` itself, at
-    WARNING. A logger's filters do not apply to records from its children, so
-    the filter goes on the package logger and on every child logger that exists.
+    WARNING, and its metrics reader logs "Exception while exporting metrics"
+    with a traceback that quotes the endpoint. A logger's filters do not apply
+    to records from its children, so the filter goes on each named logger and
+    on every existing child of the exporter and metrics-export loggers.
     """
-    names = [_OTEL_LOGGER_NAME] + [
-        name for name in logging.root.manager.loggerDict if name.startswith(_OTEL_LOGGER_NAME + ".")
+    prefixes = _OTEL_REDACTED_LOGGERS[:2]
+    names = list(_OTEL_REDACTED_LOGGERS) + [
+        name
+        for name in list(logging.root.manager.loggerDict)
+        if any(name.startswith(p + ".") for p in prefixes)
     ]
     for name in names:
         target = logging.getLogger(name)
