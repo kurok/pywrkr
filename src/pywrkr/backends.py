@@ -606,6 +606,35 @@ class H2StreamSlotError(Exception):
     """
 
 
+class H2ConnectionError(Exception):
+    """A raw h2 or anyio error escaped httpcore on an HTTP/2 connection.
+
+    httpcore's connection set-up re-raises h2's own ``ProtocolError`` (for
+    example ``SEND_SETTINGS in state CLOSED`` after eviction closed the
+    connection) instead of wrapping it in an ``httpx.HTTPError``, so no worker
+    would count it and the worker would crash. The name is what appears in
+    ``error_types``.
+    """
+
+
+def _raw_h2_errors() -> "tuple[type[BaseException], ...]":
+    """Exception types from h2/anyio internals that httpx does not wrap."""
+    types: "list[type[BaseException]]" = []
+    try:
+        import h2.exceptions
+
+        types.append(h2.exceptions.H2Error)
+    except ImportError:  # pragma: no cover - h2 is required for the backend
+        pass
+    try:
+        import anyio
+
+        types.extend((anyio.BrokenResourceError, anyio.ClosedResourceError, anyio.EndOfStream))
+    except (ImportError, AttributeError):  # pragma: no cover
+        pass
+    return tuple(types)
+
+
 def _is_semaphore_over_release(exc: BaseException) -> bool:
     """True for httpcore's h2 stream semaphore being released more often than acquired."""
     return isinstance(exc, ValueError) and _OVER_RELEASE_MESSAGE in str(exc)
@@ -706,6 +735,18 @@ class HttpxSession(BackendSession):
                 if self._backend is not None:
                     await asyncio.shield(self._backend.evict_connections(generation, close=False))
                 raise H2StreamSlotError(str(exc)) from exc
+            except _raw_h2_errors() as exc:
+                # An h2/anyio error that httpcore did not wrap. Eviction can
+                # close a connection before its set-up ran, and that set-up then
+                # fails with "SEND_SETTINGS in state CLOSED": nothing was sent,
+                # so one more try on a fresh connection is safe. Anything else
+                # may have been sent. Either way it is counted, not crashed on.
+                message = str(exc)
+                if attempt == 0 and "SEND_SETTINGS in state" in message and "CLOSED" in message:
+                    continue
+                if self._backend is not None:
+                    await asyncio.shield(self._backend.evict_connections(generation, close=False))
+                raise H2ConnectionError(f"{type(exc).__name__}: {exc}") from exc
             except self._httpx.LocalProtocolError as exc:
                 # Evicting a connection can close it under a request that was
                 # just handed to it, before any byte was sent. That is the one
@@ -824,6 +865,7 @@ class HttpxBackend(Backend):
             asyncio.TimeoutError,
             OSError,
             H2StreamSlotError,
+            H2ConnectionError,
         )
         self._limits = self._httpx.Limits(
             max_connections=max(1, pool_limit),
@@ -878,7 +920,8 @@ class HttpxBackend(Backend):
         inside that loop leaves slots untaken, and when the server's SETTINGS
         raise the limit the semaphore is released past its bound ("semaphore
         released too many times", #377). The signs are the flag set,
-        ``_max_streams`` still 1 and the init lock free. Such a connection is
+        ``_max_streams`` still 1, the init lock free and a slot count above
+        ``_max_streams`` minus the running streams. Such a connection is
         marked errored so the pool stops handing it out and is closed unless
         streams are running on it, as in ``evict_connections``. This does not
         use the generation counter: a connection opened after the last eviction
@@ -893,12 +936,17 @@ class HttpxBackend(Backend):
                 continue
             try:
                 lock = getattr(inner._init_lock, "_anyio_lock", None)
+                sem = inner._max_streams_semaphore._anyio_semaphore
                 cut_off = (
                     inner._sent_connection_init
                     and inner._max_streams == 1
                     and not (lock is not None and lock.locked())
+                    # A healthy connection waiting for the server's SETTINGS
+                    # looks the same until the slot count is checked: the
+                    # semaphore must hold more than the streams left to run.
+                    and sem.value + len(inner._events) > inner._max_streams
                 )
-            except AttributeError:  # httpcore internals changed
+            except (AttributeError, TypeError):  # httpcore internals changed
                 continue
             if not cut_off:
                 continue

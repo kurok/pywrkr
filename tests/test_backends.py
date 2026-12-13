@@ -18,6 +18,7 @@ from pywrkr.backends import (
     AiohttpBackend,
     BackendResponse,
     BackendUnavailableError,
+    H2ConnectionError,
     H2StreamSlotError,
     HttpxBackend,
     _import_httpx,
@@ -713,7 +714,13 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         )
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_benchmark(config)
-        self.assertGreater(stats.error_types["TimeoutError"], 150)
+        # More failures than the 100 streams an h2 connection allows. Some are
+        # counted as the mapped httpcore errors, not as timeouts.
+        failed = sum(
+            stats.error_types[name]
+            for name in ("TimeoutError", "H2StreamSlotError", "H2ConnectionError")
+        )
+        self.assertGreater(failed, 100)
         self.assertNotIn("LocalProtocolError", stats.error_types)
         self.assertEqual(code, 1)
         # The same pool still serves a fast request.
@@ -792,7 +799,7 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         # init loop). It cannot be avoided from here, so it is bounded on its
         # own and the rest must still be timeouts.
         slot_errors = errors["H2StreamSlotError"]
-        self.assertLessEqual(slot_errors, 0.25 * sum(errors.values()), errors)
+        self.assertLessEqual(slot_errors, 0.15 * sum(errors.values()), errors)
         self.assertGreaterEqual(
             errors["TimeoutError"], 0.9 * (sum(errors.values()) - slot_errors), errors
         )
@@ -888,6 +895,8 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         inner._events = {}
         inner._init_lock = MagicMock(_anyio_lock=MagicMock(locked=MagicMock(return_value=False)))
         inner._connection_error = False
+        # Set-up took 3 of 99 slots before it was cut off: 97 left, 1 wanted.
+        inner._max_streams_semaphore = MagicMock(_anyio_semaphore=MagicMock(value=97))
         for name, value in inner_attrs.items():
             setattr(inner, name, value)
         conn = MagicMock()
@@ -921,10 +930,98 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
             {"_init_lock": locked},  # init lock held: still setting up
             {"_max_streams": 100},  # server limit known: set-up completed
             {"_sent_connection_init": False},
+            # Healthy, waiting for the server's SETTINGS: the one slot taken
+            # by the set-up loop is all that is left.
+            {"_max_streams_semaphore": MagicMock(_anyio_semaphore=MagicMock(value=1))},
         ):
             inner, conn, _ = await self._retire(**attrs)
             self.assertFalse(inner._connection_error, attrs)
             conn.aclose.assert_not_called()
+
+    async def test_raw_h2_protocol_error_on_closed_connection_is_retried_once(self):
+        import h2.exceptions
+
+        backend, session = await self._session()
+        calls = []
+        real = session._send_with_deadline
+
+        async def flaky(request, deadline, collect):
+            calls.append(1)
+            if len(calls) == 1:
+                raise h2.exceptions.ProtocolError(
+                    "Invalid input ConnectionInputs.SEND_SETTINGS in state ConnectionState.CLOSED"
+                )
+            return await real(request, deadline, collect)
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", flaky):
+                resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(calls), 2)
+
+    async def test_raw_h2_protocol_error_twice_is_a_counted_transport_error(self):
+        import h2.exceptions
+
+        backend, session = await self._session()
+        calls = []
+
+        async def broken(request, deadline, collect):
+            calls.append(1)
+            raise h2.exceptions.ProtocolError(
+                "Invalid input ConnectionInputs.SEND_SETTINGS in state ConnectionState.CLOSED"
+            )
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", broken):
+                with self.assertRaises(H2ConnectionError) as ctx:
+                    await session.send("GET", self.server.url, {}, None, 5)
+        self.assertIsInstance(ctx.exception.__cause__, h2.exceptions.ProtocolError)
+        self.assertEqual(len(calls), 2)  # one retry, no more
+        self.assertEqual(backend.generation, 1)
+        self.assertIn(H2ConnectionError, backend.transport_errors)
+
+    async def test_other_raw_h2_and_anyio_errors_are_counted_not_retried(self):
+        import anyio
+        import h2.exceptions
+
+        for exc in (
+            h2.exceptions.StreamClosedError(1),
+            anyio.ClosedResourceError(),
+            anyio.BrokenResourceError(),
+            anyio.EndOfStream(),
+        ):
+            backend, session = await self._session()
+            calls = []
+
+            async def broken(request, deadline, collect, exc=exc, calls=calls):
+                calls.append(1)
+                raise exc
+
+            async with session:
+                with patch.object(session, "_send_with_deadline", broken):
+                    with self.assertRaises(H2ConnectionError):
+                        await session.send("GET", self.server.url, {}, None, 5)
+            self.assertEqual(len(calls), 1, exc)
+
+    async def test_raw_h2_protocol_error_does_not_crash_a_worker(self):
+        import h2.exceptions
+
+        config = self._config(
+            url=self.server.url, connections=3, duration=1.0, timeout_sec=2, latency_breakdown=False
+        )
+
+        async def broken(self_, request, deadline, collect):
+            raise h2.exceptions.ProtocolError(
+                "Invalid input ConnectionInputs.SEND_SETTINGS in state ConnectionState.CLOSED"
+            )
+
+        with self.assertNoLogs("pywrkr.workers", level="ERROR"):
+            with patch("pywrkr.backends.HttpxSession._send_with_deadline", broken):
+                with patch("sys.stdout", new_callable=StringIO):
+                    stats, code = await pywrkr.run_benchmark(config)
+        self.assertGreater(stats.error_types["H2ConnectionError"], 0)
+        self.assertEqual(stats.error_types["H2ConnectionError"], stats.errors)
+        self.assertEqual(code, 1)
 
     async def test_send_headers_on_closed_connection_is_retried_once(self):
         _, session = await self._session()
