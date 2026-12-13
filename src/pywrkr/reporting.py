@@ -174,6 +174,40 @@ def describe_session_mode(config: BenchmarkConfig) -> str:
     return "cookie jar per user"
 
 
+def describe_run_mode(config: BenchmarkConfig) -> str:
+    """Describe the run mode for the terminal summary and the HTML report.
+
+    One function feeds both, so the two cannot drift apart again.
+    """
+    if config.websocket is not None:
+        return f"websocket, {config.duration}s duration"
+    if config.scenario:
+        mode = f"scenario '{config.scenario.name}'"
+        if config.users:
+            mode += f", {config.users} virtual users, {config.duration}s"
+        elif config.duration:
+            mode += f", {config.duration}s duration"
+        return mode
+    if config.users:
+        return f"{config.users} virtual users, {config.duration}s"
+    if config.num_requests:
+        return f"{config.num_requests} requests"
+    return f"{config.duration}s duration"
+
+
+def _format_success_rate(stats: "WorkerStats") -> str | None:
+    """``99.50% (1,990/2,000)``, or None when no request was made."""
+    if stats.total_requests <= 0:
+        return None
+    ok = max(stats.total_requests - stats.errors, 0)
+    return f"{ok / stats.total_requests * 100:.2f}% ({ok:,}/{stats.total_requests:,})"
+
+
+def _format_http_versions(http_versions: "Mapping[str, int]") -> str:
+    """``1.1: 1,990, 2: 10``, in version order."""
+    return ", ".join(f"{ver}: {n:,}" for ver, n in sorted(http_versions.items()))
+
+
 # ---------------------------------------------------------------------------
 # Report printers
 # ---------------------------------------------------------------------------
@@ -978,6 +1012,7 @@ def generate_gatling_html_report(
     rate_limiter: RateLimiter | None = None,
     start_time: float = 0.0,
     started_at: str | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
@@ -985,13 +1020,18 @@ def generate_gatling_html_report(
     (see :mod:`pywrkr.svg_charts`), so the report needs no network access,
     script or external asset and renders offline. It contains:
     - Summary indicators (requests, errors, RPS, mean/p95/p99 latency)
+    - A run details block (version, mode, load shape, success rate, latency
+      statistics, HTTP versions, tags, rate and correlation counters)
+    - A banner when every request failed, and a warning per failed metrics export
     - Response time distribution histogram
     - Response time percentiles chart
     - Requests per second timeline
     - Status code breakdown (donut chart)
     - Latency breakdown by phase (if available)
     """
-    results = build_results_dict(stats, duration, connections, config, rate_limiter)
+    results = build_results_dict(
+        stats, duration, connections, config, rate_limiter, export_errors=export_errors
+    )
     latency = results.get("latency", {})
     percentiles = results.get("percentiles", {})
     status_codes = results.get("status_codes", {})
@@ -1085,15 +1125,8 @@ def generate_gatling_html_report(
     # -- Error rate --
     error_rate = (stats.errors / stats.total_requests * 100) if stats.total_requests else 0
 
-    # -- Mode description --
-    mode = "Duration mode"
-    if config:
-        if config.users:
-            mode = f"{config.users} virtual users"
-        elif config.num_requests:
-            mode = f"{config.num_requests:,} requests"
-        elif config.rate:
-            mode = f"Rate: {config.rate} req/s"
+    # -- Mode description (the same text the terminal prints) --
+    mode = describe_run_mode(config) if config else "Duration mode"
 
     url = loggable_url(config.url) if config else "N/A"
     method = config.method if config else "GET"
@@ -1202,25 +1235,40 @@ def generate_gatling_html_report(
     if websocket:
         error_table_html = _websocket_html_table(websocket) + error_table_html
 
-    # Build template context
+    # A run where nothing succeeded has no latency worth showing: the samples
+    # are failures (refused connections, error responses), not service times.
+    all_failed = all_requests_failed(stats)
+    mean_latency = "n/a" if all_failed else format_duration(latency.get("mean", 0))
+    p95_latency = "n/a" if all_failed else format_duration(percentiles.get("p95", 0))
+    p99_latency = "n/a" if all_failed else format_duration(percentiles.get("p99", 0))
+    if all_failed:
+        p95_class = p99_class = ""
+
+    # Every interpolated string goes through _html_escape, including the ones
+    # that are only numbers today, so a later change cannot open a hole.
+    esc = _html_escape
     context = {
-        "title": _html_escape(url),
-        "method": _html_escape(method),
-        "url_display": _html_escape(url),
-        "mode": mode,
-        "connections": connections,
-        "timestamp": timestamp,
-        "total_requests": f"{stats.total_requests:,}",
-        "duration_display": f"{duration:.1f}",
-        "rps_display": f"{results.get('requests_per_sec', 0):,.1f}",
-        "errors_display": f"{stats.errors:,} ({error_rate:.1f}%)",
+        "title": esc(url),
+        "method": esc(method),
+        "url_display": esc(url),
+        "mode": esc(mode),
+        "connections": esc(str(connections)),
+        "timestamp": esc(timestamp),
+        "total_requests": esc(f"{stats.total_requests:,}"),
+        "duration_display": esc(f"{duration:.1f}"),
+        "rps_display": esc(f"{results.get('requests_per_sec', 0):,.1f}"),
+        "errors_display": esc(f"{stats.errors:,} ({error_rate:.1f}%)"),
         "errors_class": errors_class,
-        "mean_latency": format_duration(latency.get("mean", 0)),
-        "p95_latency": format_duration(percentiles.get("p95", 0)),
+        "mean_latency": esc(mean_latency),
+        "p95_latency": esc(p95_latency),
         "p95_class": p95_class,
-        "p99_latency": format_duration(percentiles.get("p99", 0)),
+        "p99_latency": esc(p99_latency),
         "p99_class": p99_class,
-        "transfer_rate": format_bytes(results.get("transfer_per_sec_bytes", 0)),
+        "transfer_rate": esc(format_bytes(results.get("transfer_per_sec_bytes", 0))),
+        "banner_html": _banner_html(stats, results.get("export_errors", [])),
+        "run_details_html": _run_details_html(
+            stats, results, config, connections, all_failed, len(finite_lat) > 1
+        ),
         "hist_svg": hist_svg,
         "pct_svg": pct_svg,
         "rps_svg": rps_svg,
@@ -1232,6 +1280,90 @@ def generate_gatling_html_report(
 
     template = _load_template("gatling_report.html")
     return template.safe_substitute(context)
+
+
+def _banner_html(stats: WorkerStats, export_errors: "Sequence[Mapping[str, str]]") -> str:
+    """The all-failed banner and one warning row per failed metrics export."""
+    parts: list[str] = []
+    if all_requests_failed(stats):
+        text = _html_escape(f"All {stats.total_requests:,} requests failed.")
+        parts.append(f'<div class="banner red">{text}</div>')
+    for err in export_errors:
+        text = f"{err.get('exporter', '')} {err.get('endpoint', '')}: {err.get('error', '')}"
+        parts.append(
+            f'<div class="banner yellow">Metrics export failed: {_html_escape(text)}</div>'
+        )
+    return "\n".join(parts)
+
+
+def _run_details_html(
+    stats: WorkerStats,
+    results: dict,
+    config: BenchmarkConfig | None,
+    connections: int,
+    all_failed: bool,
+    has_spread: bool,
+) -> str:
+    """Render the Run details block as a ``<dl>`` (no table, no SVG).
+
+    Values come from the same dict the JSON file is built from, and are
+    formatted like the terminal summary. Optional rows are left out when they
+    carry no information: zero counters, an absent rate section, the default
+    ``--read-body``.
+    """
+    rows: list[tuple[str, str]] = [("Version", str(results.get("pywrkr_version", "")))]
+    snapshot = results.get("config") or {}
+    if config is not None:
+        rows.append(("Mode", describe_run_mode(config)))
+        if config.users:
+            rows.append(("Virtual Users", str(config.users)))
+        else:
+            rows.append(("Connections", str(connections)))
+    else:
+        rows.append(("Connections", str(connections)))
+    if snapshot.get("threads") is not None:
+        rows.append(("Threads", str(snapshot["threads"])))
+    if snapshot.get("timeout_sec") is not None:
+        rows.append(("Timeout", format_duration(snapshot["timeout_sec"])))
+    if config is not None and config.websocket is None:
+        rows.append(("Keep-Alive", "yes" if snapshot.get("keep_alive") else "no"))
+    if config is not None and not config.read_body:
+        rows.append(("Read Body", "no"))
+    success_rate = _format_success_rate(stats)
+    if success_rate is not None:
+        rows.append(("Success Rate", success_rate))
+    rows.append(("Total Transfer", format_bytes(stats.total_bytes)))
+    if stats.http_versions:
+        rows.append(("HTTP Versions", _format_http_versions(stats.http_versions)))
+    for label, key in (
+        ("Content-Len Errs", "content_length_errors"),
+        ("Extract Failures", "extract_failures"),
+        ("Template Errors", "template_errors"),
+    ):
+        if results.get(key):
+            rows.append((label, f"{results[key]:,}"))
+    if "target_rps" in results:
+        rows.append(("Target RPS", f"{results['target_rps']:,.2f}"))
+        if "ramp_target_rps" in results:
+            rows.append(("Ramp Target RPS", f"{results['ramp_target_rps']:,.2f}"))
+        if "traffic_profile" in results:
+            rows.append(("Traffic Profile", str(results["traffic_profile"])))
+        if "rate_limit_waits" in results:
+            rows.append(("Rate Limit Waits", f"{results['rate_limit_waits']:,}"))
+    lat = results.get("latency")
+    if lat:
+        for label, key in (("Min", "min"), ("Max", "max"), ("Mean", "mean"), ("Median", "median")):
+            rows.append((f"Latency {label}", "n/a" if all_failed else format_duration(lat[key])))
+        if has_spread:
+            rows.append(("Latency Stdev", "n/a" if all_failed else format_duration(lat["stdev"])))
+    tags = results.get("tags")
+    if tags:
+        rows.append(("Tags", ", ".join(f"{k}={v}" for k, v in tags.items())))
+    body = "\n".join(
+        f"  <div><dt>{_html_escape(label)}</dt><dd>{_html_escape(value)}</dd></div>"
+        for label, value in rows
+    )
+    return f'<dl class="run-details">\n{body}\n</dl>'
 
 
 def _websocket_html_table(section: dict) -> str:
@@ -2015,20 +2147,7 @@ def _print_console_results(
     print("  BENCHMARK RESULTS", file=out)
     print("=" * 70, file=out)
 
-    if config.websocket is not None:
-        mode = f"websocket, {config.duration}s duration"
-    elif config.scenario:
-        mode = f"scenario '{config.scenario.name}'"
-        if config.users:
-            mode += f", {config.users} virtual users, {config.duration}s"
-        elif config.duration:
-            mode += f", {config.duration}s duration"
-    elif config.users:
-        mode = f"{config.users} virtual users, {config.duration}s"
-    elif config.num_requests:
-        mode = f"{config.num_requests} requests"
-    else:
-        mode = f"{config.duration}s duration"
+    mode = describe_run_mode(config)
     print(f"\n  Target:            {loggable_url(config.url)}", file=out)
     print(f"  Mode:              {mode}", file=out)
     print(f"  Duration:          {format_duration(duration)}", file=out)
@@ -2059,15 +2178,10 @@ def _print_console_results(
         print(f"  Total Requests:    {stats.total_requests:,}", file=out)
     print(f"  Total Errors:      {stats.errors:,}", file=out)
     if stats.http_versions:
-        mix = ", ".join(f"{ver}: {n:,}" for ver, n in sorted(stats.http_versions.items()))
-        print(f"  HTTP Versions:     {mix}", file=out)
-    if stats.total_requests > 0:
-        ok = max(stats.total_requests - stats.errors, 0)
-        print(
-            f"  Success Rate:      {ok / stats.total_requests * 100:.2f}% "
-            f"({ok:,}/{stats.total_requests:,})",
-            file=out,
-        )
+        print(f"  HTTP Versions:     {_format_http_versions(stats.http_versions)}", file=out)
+    success_rate = _format_success_rate(stats)
+    if success_rate is not None:
+        print(f"  Success Rate:      {success_rate}", file=out)
     if stats.content_length_errors:
         print(f"  Content-Len Errs:  {stats.content_length_errors:,}", file=out)
     if stats.extract_failures:
@@ -2287,7 +2401,14 @@ def _write_output_files(
 
     if config.html_report:
         html = generate_gatling_html_report(
-            stats, duration, connections, config, rate_limiter, start_time, started_at
+            stats,
+            duration,
+            connections,
+            config,
+            rate_limiter,
+            start_time,
+            started_at,
+            export_errors,
         )
         if write_output(
             "HTML report",

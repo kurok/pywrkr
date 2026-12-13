@@ -570,5 +570,206 @@ class TestRpsTimelineRendering(unittest.TestCase):
         self.assertRegex(html, r"<title>\d+s: ")  # real second labels present
 
 
+class TestHtmlRunDetails(unittest.TestCase):
+    """The Run details block, the all-failed banner and the export warning (#374)."""
+
+    XSS = "<script>x</script>"
+
+    def _stats(self, total=2000, errors=10):
+        stats = WorkerStats()
+        stats.total_requests = total
+        stats.errors = errors
+        stats.total_bytes = 3 * 1024 * 1024
+        stats.latencies.extend([0.01 + i * 0.0001 for i in range(200)])
+        stats.status_codes[200] = total - errors
+        stats.http_versions["1.1"] = total - 10
+        stats.http_versions["2"] = 10
+        return stats
+
+    def _html(self, config, stats=None, **kwargs):
+        return generate_gatling_html_report(
+            stats or self._stats(), 10.0, 4, config, start_time=0.0, **kwargs
+        )
+
+    def _details(self, html):
+        m = re.search(r'<dl class="run-details">.*?</dl>', html, re.S)
+        self.assertIsNotNone(m, "no run details block")
+        return m.group(0)
+
+    def test_every_field_in_requests_mode(self):
+        from pywrkr import __version__
+
+        config = BenchmarkConfig(
+            url="http://localhost/",
+            num_requests=2000,
+            connections=4,
+            threads=2,
+            timeout_sec=7.0,
+            tags={"env": "ci", "run": "42"},
+        )
+        d = self._details(self._html(config))
+        self.assertIn(f"<dd>{__version__}</dd>", d)
+        self.assertIn("<dt>Mode</dt><dd>2000 requests</dd>", d)
+        self.assertIn("<dt>Connections</dt><dd>4</dd>", d)
+        self.assertNotIn("Virtual Users", d)
+        self.assertIn("<dt>Threads</dt><dd>2</dd>", d)
+        self.assertIn("<dt>Timeout</dt><dd>7.00s</dd>", d)
+        self.assertIn("<dt>Keep-Alive</dt><dd>", d)
+        self.assertIn("<dt>Success Rate</dt><dd>99.50% (1,990/2,000)</dd>", d)
+        self.assertIn("<dt>Total Transfer</dt><dd>3.00MB</dd>", d)
+        self.assertIn("<dt>HTTP Versions</dt><dd>1.1: 1,990, 2: 10</dd>", d)
+        for label in ("Min", "Max", "Mean", "Median", "Stdev"):
+            self.assertIn(f"<dt>Latency {label}</dt>", d)
+        self.assertIn("<dt>Tags</dt><dd>env=ci, run=42</dd>", d)
+
+    def test_optional_rows_absent_when_zero(self):
+        d = self._details(self._html(BenchmarkConfig(url="http://localhost/", duration=5.0)))
+        for label in (
+            "Target RPS",
+            "Ramp Target RPS",
+            "Traffic Profile",
+            "Rate Limit Waits",
+            "Content-Len Errs",
+            "Extract Failures",
+            "Template Errors",
+            "Read Body",
+            "Tags",
+        ):
+            self.assertNotIn(f"<dt>{label}</dt>", d)
+        stats = self._stats()
+        stats.http_versions.clear()
+        d = self._details(self._html(BenchmarkConfig(url="http://localhost/"), stats))
+        self.assertNotIn("HTTP Versions", d)
+
+    def test_counters_and_read_body_shown_when_set(self):
+        stats = self._stats()
+        stats.content_length_errors = 3
+        stats.extract_failures = 4
+        stats.template_errors = 5
+        config = BenchmarkConfig(url="http://localhost/", read_body=False)
+        d = self._details(self._html(config, stats))
+        self.assertIn("<dt>Content-Len Errs</dt><dd>3</dd>", d)
+        self.assertIn("<dt>Extract Failures</dt><dd>4</dd>", d)
+        self.assertIn("<dt>Template Errors</dt><dd>5</dd>", d)
+        self.assertIn("<dt>Read Body</dt><dd>no</dd>", d)
+
+    def test_users_mode(self):
+        config = BenchmarkConfig(url="http://localhost/", users=25, duration=30.0)
+        d = self._details(self._html(config))
+        self.assertIn("<dt>Mode</dt><dd>25 virtual users, 30.0s</dd>", d)
+        self.assertIn("<dt>Virtual Users</dt><dd>25</dd>", d)
+        self.assertNotIn("<dt>Connections</dt>", d)
+        self.assertNotIn("<dt>Threads</dt>", d)
+
+    def test_rate_mode_shows_rate_rows(self):
+        from pywrkr.traffic_profiles import RateLimiter
+
+        limiter = RateLimiter(100.0)
+        limiter.waits = 12
+        config = BenchmarkConfig(url="http://localhost/", rate=100.0, rate_ramp=200.0)
+        html = generate_gatling_html_report(self._stats(), 10.0, 4, config, limiter, start_time=0.0)
+        d = self._details(html)
+        self.assertIn("<dt>Target RPS</dt><dd>100.00</dd>", d)
+        self.assertIn("<dt>Ramp Target RPS</dt><dd>200.00</dd>", d)
+        self.assertIn("<dt>Rate Limit Waits</dt><dd>12</dd>", d)
+
+    def test_mode_matches_terminal(self):
+        from pywrkr.config import Scenario
+        from pywrkr.reporting import _print_console_results, describe_run_mode
+
+        configs = [
+            BenchmarkConfig(url="http://x/", duration=5.0),
+            BenchmarkConfig(url="http://x/", num_requests=7),
+            BenchmarkConfig(url="http://x/", users=3, duration=9.0),
+            BenchmarkConfig(url="http://x/", duration=4.0, scenario=Scenario(name="Login")),
+            BenchmarkConfig(
+                url="http://x/", users=2, duration=4.0, scenario=Scenario(name="Login")
+            ),
+        ]
+        for config in configs:
+            buf = io.StringIO()
+            _print_console_results(self._stats(), 5.0, 1, 0.0, config, file=buf)
+            mode = describe_run_mode(config)
+            self.assertIn(f"  Mode:              {mode}\n", buf.getvalue())
+            self.assertIn(f"<dt>Mode</dt><dd>{_esc(mode)}</dd>", self._details(self._html(config)))
+        self.assertEqual(describe_run_mode(configs[3]), "scenario 'Login', 4.0s duration")
+        self.assertEqual(describe_run_mode(configs[0]), "5.0s duration")
+
+    def test_all_failed_banner_and_na_latency(self):
+        stats = self._stats(total=50, errors=50)
+        html = self._html(BenchmarkConfig(url="http://localhost/"), stats)
+        self.assertIn('<div class="banner red">All 50 requests failed.</div>', html)
+        self.assertEqual(html.count(">n/a<"), 3 + 5)  # three indicators, five detail rows
+        self.assertIn("<dt>Success Rate</dt><dd>0.00% (0/50)</dd>", html)
+
+    def test_no_banner_on_a_clean_run(self):
+        html = self._html(BenchmarkConfig(url="http://localhost/"))
+        self.assertNotIn('class="banner', html)
+        self.assertNotIn(">n/a<", html)
+
+    def test_export_errors_one_warning_each(self):
+        errors = [
+            {"exporter": "otel", "endpoint": "http://c:4318/", "error": "boom"},
+            {"exporter": "prometheus", "endpoint": "http://p:9091/", "error": "refused"},
+        ]
+        html = self._html(BenchmarkConfig(url="http://localhost/"), export_errors=errors)
+        self.assertEqual(html.count('<div class="banner yellow">'), 2)
+        self.assertIn("otel http://c:4318/: boom", html)
+        self.assertIn("prometheus http://p:9091/: refused", html)
+        self.assertEqual(html.count("<svg"), 4)
+        self.assertNotIn("<table class", html)
+
+    def test_write_output_files_passes_export_errors(self):
+        from pywrkr.reporting import _write_output_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "r.html")
+            config = BenchmarkConfig(url="http://localhost/", html_report=path)
+            errors = [{"exporter": "otel", "endpoint": "http://c/", "error": "dead"}]
+            ok = _write_output_files(
+                self._stats(), 1.0, 1, 0.0, config, file=io.StringIO(), export_errors=errors
+            )
+            self.assertTrue(ok)
+            html = pathlib.Path(path).read_text(encoding="utf-8")
+        self.assertIn("otel http://c/: dead", html)
+
+    def test_every_value_is_escaped(self):
+        from pywrkr.config import Scenario
+        from pywrkr.reporting import describe_run_mode
+
+        stats = self._stats()
+        stats.http_versions[self.XSS] = 1
+        config = BenchmarkConfig(
+            url="http://localhost/",
+            duration=3.0,
+            scenario=Scenario(name=self.XSS),
+            tags={self.XSS: self.XSS},
+        )
+        self.assertIn(self.XSS, describe_run_mode(config))
+        errors = [{"exporter": self.XSS, "endpoint": self.XSS, "error": self.XSS}]
+        html = self._html(config, stats, export_errors=errors)
+        self.assertNotIn(self.XSS, html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+    def test_clean_run_keeps_its_structure(self):
+        html = self._html(BenchmarkConfig(url="http://localhost/"))
+        self.assertEqual(html.count("<svg"), 4)
+        self.assertNotIn("<table class", html)
+        self.assertEqual(html.count('<dl class="run-details">'), 1)
+
+    def test_without_config(self):
+        d = self._details(generate_gatling_html_report(self._stats(), 10.0, 4))
+        self.assertIn("<dt>Connections</dt><dd>4</dd>", d)
+        self.assertNotIn("<dt>Mode</dt>", d)
+        self.assertNotIn("<dt>Threads</dt>", d)
+
+
+def _esc(s):
+    from html import escape
+
+    return escape(s)
+
+
 if __name__ == "__main__":
     unittest.main()

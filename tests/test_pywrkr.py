@@ -516,14 +516,15 @@ class TestGatlingHtmlReport(unittest.TestCase):
         stats = self._make_stats()
         config = pywrkr.BenchmarkConfig(url="http://localhost/", rate=1000.0)
         html = pywrkr.generate_gatling_html_report(stats, 30.0, 50, config)
-        self.assertIn("Rate:", html)
+        self.assertIn("Target RPS", html)
+        self.assertIn("1,000.00", html)
 
     def test_request_count_mode_label(self):
         """Report shows request count for -n mode."""
         stats = self._make_stats()
         config = pywrkr.BenchmarkConfig(url="http://localhost/", num_requests=5000)
         html = pywrkr.generate_gatling_html_report(stats, 10.0, 50, config)
-        self.assertIn("5,000 requests", html)
+        self.assertIn("5000 requests", html)
 
     def test_empty_latencies(self):
         """Report handles empty latencies gracefully."""
