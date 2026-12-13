@@ -43,7 +43,7 @@ from pywrkr.config import (
     merge_stats,
     parse_extract_spec,
 )
-from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
+from pywrkr.exit_codes import EXIT_EXPORT_FAILED, EXIT_FAILED, combine_exit_codes
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
     FEEDER_STRATEGIES,
@@ -56,8 +56,10 @@ from pywrkr.reporting import (
     print_results,
     print_threshold_results,
     run_baseline_gate,
+    run_observability_exports,
     started_at_now,
 )
+from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
 from pywrkr.websockets import WS_SCHEMES
 from pywrkr.workers import run_benchmark, run_user_simulation
@@ -1030,6 +1032,16 @@ class _MasterExporter:
         self._stop = asyncio.Event()
         self.exported = 0
         self.failed = 0
+        self._push_log = PushFailureLog()
+
+    def export_errors(self) -> list[dict[str, str]]:
+        """``export_errors`` entries for the master's streaming, redacted.
+
+        One per (exporter, endpoint) that failed a push, so a collector that
+        refused every interval but accepted the closing snapshot still fails the
+        run. Call after :meth:`aclose`.
+        """
+        return self._push_log.entries()
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
@@ -1068,18 +1080,13 @@ class _MasterExporter:
                 ", ".join(str(i) for i in stale),
                 self._interval * 3,
             )
-        from pywrkr.reporting import export_to_otel, export_to_prometheus
-
         results = snapshot.to_results_dict()
         tags = dict(self._config.tags)
         tags["export"] = "final" if final else "interval"
         tags["role"] = "master"
         tags["workers_reporting"] = str(self._aggregator.reporting - len(stale))
-        ok = True
-        if self._config.otel_endpoint:
-            ok = export_to_otel(results, self._config.otel_endpoint, tags) and ok
-        if self._config.prom_remote_write:
-            ok = export_to_prometheus(results, self._config.prom_remote_write, tags) and ok
+        # NOTE: blocking HTTP on the event loop; tracked as a follow-up to #375.
+        ok = push_results(results, tags, self._config, self._push_log)
         if ok:
             self.exported += 1
         else:
@@ -1496,6 +1503,20 @@ async def run_master(
     # Worker timelines are rebased to per-worker [0, duration) offsets in
     # merge_worker_stats, so the master buckets them from start=0.0 rather than
     # against its own (unrelated) monotonic clock.
+    # The workers no longer export (see run_worker_node), so the merged result
+    # is exported here -- with or without --export-interval -- before the report
+    # so a failure reaches the footer and the --json file. Off the loop thread:
+    # the HTTP is synchronous.
+    export_errors = master_exporter.export_errors() if master_exporter is not None else []
+    export_errors += await asyncio.to_thread(
+        run_observability_exports,
+        merged,
+        actual_duration,
+        report_config.connections,
+        report_config,
+        None,
+        extra_tags={"role": "master"},
+    )
     outputs_ok = print_results(
         merged,
         actual_duration,
@@ -1503,6 +1524,7 @@ async def run_master(
         0.0,
         report_config,
         started_at=started_at,
+        export_errors=export_errors,
     )
 
     exit_code = 0
@@ -1555,6 +1577,10 @@ async def run_master(
     # run only after the gates above.
     if not outputs_ok:
         exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
+
+    # Weakest signal: it only decides an otherwise clean run (see exit_codes).
+    if export_errors:
+        exit_code = combine_exit_codes(exit_code, EXIT_EXPORT_FAILED)
 
     return merged, exit_code
 
@@ -1783,6 +1809,12 @@ async def run_worker_node(
                 await _send_msg(writer, {"type": "error", "error": refusal})
             return 1
         logger.info("Worker: received config. Target: %s", loggable_url(config.url))
+        # The master exports the merged cluster result. A worker pushing its own
+        # partial, untagged stats to the same collector would duplicate or
+        # collide with it, and its exit code is never seen. The interval stays:
+        # the progress snapshots that flow to the master are driven by it.
+        config.otel_endpoint = None
+        config.prom_remote_write = None
 
         # The master decides the protocol, but each worker needs the backend
         # installed locally. Fail here with the fix, rather than silently

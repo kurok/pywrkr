@@ -25,6 +25,7 @@ import contextlib
 import logging
 import math
 import statistics
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Sequence
@@ -40,7 +41,9 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "MIN_EXPORT_INTERVAL",
     "Snapshot",
+    "PushFailureLog",
     "StreamingExporter",
+    "push_results",
     "window_percentiles",
 ]
 
@@ -127,6 +130,76 @@ class Snapshot:
         return results
 
 
+class PushFailureLog:
+    """Aggregates streaming push outcomes into ``export_errors`` entries.
+
+    One entry per (exporter, redacted endpoint), however many pushes failed, so
+    a 30-minute soak against a dead collector adds two lines to the report, not
+    two hundred. :meth:`record` is called from an executor thread, hence the
+    lock.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # (exporter, redacted endpoint) -> [pushes, failures, last redacted reason]
+        self._stats: dict[tuple[str, str], list] = {}
+
+    def record(self, exporter: str, endpoint: str, ok: bool, reason: str = "") -> None:
+        from pywrkr.config import loggable_url
+        from pywrkr.reporting import _redact_error
+
+        key = (exporter, loggable_url(endpoint))
+        with self._lock:
+            entry = self._stats.setdefault(key, [0, 0, ""])
+            entry[0] += 1
+            if not ok:
+                entry[1] += 1
+                entry[2] = _redact_error(reason or "export failed", endpoint)
+
+    @property
+    def failures(self) -> int:
+        with self._lock:
+            return sum(entry[1] for entry in self._stats.values())
+
+    def entries(self) -> list[dict[str, str]]:
+        with self._lock:
+            return [
+                {
+                    "exporter": exporter,
+                    "endpoint": endpoint,
+                    "error": f"{failed} of {pushes} streaming pushes failed (last: {last})",
+                    "phase": "streaming",
+                }
+                for (exporter, endpoint), (pushes, failed, last) in self._stats.items()
+                if failed
+            ]
+
+
+def push_results(
+    results: dict, tags: dict[str, str], config: "BenchmarkConfig", log: PushFailureLog
+) -> bool:
+    """Push one snapshot to every configured endpoint, recording each outcome.
+
+    Shared by the single-node exporter and the distributed master's, so both
+    count and redact failures the same way. Blocking; call it off the loop.
+    """
+    from pywrkr.reporting import export_to_otel, export_to_prometheus
+
+    ok = True
+    targets = (
+        ("otel", config.otel_endpoint, export_to_otel),
+        ("prometheus", config.prom_remote_write, export_to_prometheus),
+    )
+    for exporter, endpoint, export in targets:
+        if not endpoint:
+            continue
+        sink: list[str] = []
+        pushed = export(results, endpoint, tags, error_sink=sink)
+        log.record(exporter, endpoint, pushed, sink[-1] if sink else "")
+        ok = pushed and ok
+    return ok
+
+
 class StreamingExporter:
     """Pushes periodic snapshots to the configured OTel/Prometheus endpoints.
 
@@ -181,6 +254,7 @@ class StreamingExporter:
         self.dropped = 0
         self.sent = 0
         self.failed = 0
+        self._push_log = PushFailureLog()
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -336,17 +410,10 @@ class StreamingExporter:
 
     def _push(self, snapshot: Snapshot) -> bool:
         """Blocking push, always called in an executor thread."""
-        from pywrkr.reporting import export_to_otel, export_to_prometheus
-
         results = snapshot.to_results_dict()
         tags = dict(self._config.tags)
         tags["export"] = "final" if snapshot.final else "interval"
-        ok = True
-        if self._config.otel_endpoint:
-            ok = export_to_otel(results, self._config.otel_endpoint, tags) and ok
-        if self._config.prom_remote_write:
-            ok = export_to_prometheus(results, self._config.prom_remote_write, tags) and ok
-        return ok
+        return push_results(results, tags, self._config, self._push_log)
 
     # -- reporting ---------------------------------------------------------
 
@@ -364,6 +431,48 @@ class StreamingExporter:
     @property
     def all_delivered(self) -> bool:
         return not (self.failed or self.dropped or self.undelivered)
+
+    def export_errors(self) -> list[dict[str, str]]:
+        """``export_errors`` entries for this run's streaming, redacted.
+
+        One per (exporter, endpoint) that failed a push, plus one aggregate
+        entry for snapshots that were dropped or never delivered -- a collector
+        that hangs is as much a failed export as one that refuses. Forwarding to
+        a distributed master (the ``on_snapshot`` sink) is not an export and
+        never appears here. Call after :meth:`aclose`.
+        """
+        from pywrkr.config import loggable_url
+        from pywrkr.reporting import _redact_error
+
+        entries = self._push_log.entries()
+        endpoints = [e for e in (self._config.otel_endpoint, self._config.prom_remote_write) if e]
+        if not endpoints:
+            return entries
+        if self.failed and not self._push_log.failures:
+            # A snapshot failed without a recorded push (a sink raised).
+            entries.append(
+                {
+                    "exporter": "streaming",
+                    "endpoint": ", ".join(loggable_url(e) for e in endpoints),
+                    "error": f"{self.failed} snapshot(s) failed to export",
+                    "phase": "streaming",
+                }
+            )
+        lost = []
+        if self.dropped:
+            lost.append(f"{self.dropped} snapshot(s) dropped (collector too slow)")
+        if self.undelivered:
+            lost.append(f"{self.undelivered} never delivered (collector unresponsive)")
+        if lost:
+            entries.append(
+                {
+                    "exporter": "streaming",
+                    "endpoint": ", ".join(loggable_url(e) for e in endpoints),
+                    "error": _redact_error(", ".join(lost), endpoints[0]),
+                    "phase": "streaming",
+                }
+            )
+        return entries
 
     def summary(self) -> "str | None":
         """One line describing what happened, or None when nothing was streamed."""

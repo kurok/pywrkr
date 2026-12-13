@@ -157,6 +157,8 @@ class TestFinalizeRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(data["export_errors"]), 1)
         err = data["export_errors"][0]
         self.assertEqual(err["exporter"], "prometheus")
+        # #375: entries say whether the final export or a streaming push failed.
+        self.assertEqual(err["phase"], "final")
         self.assertIn("/gw", err["endpoint"])
         self.assertTrue(err["error"])
         self.assertNotIn("hunter2", raw)

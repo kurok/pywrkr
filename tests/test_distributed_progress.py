@@ -269,7 +269,14 @@ class TestExporterSinks(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen)
 
     async def test_an_endpoint_and_a_sink_both_get_the_snapshot(self):
-        """A worker with its own endpoint must not lose it by also reporting up."""
+        """The exporter can feed an endpoint and a sink at once.
+
+        A distributed worker no longer has an endpoint of its own (the master
+        exports the merged result, #375), so this combination is not what a
+        worker runs. It stays supported because the endpoint push and the sinks
+        are independent paths in the one class, and a regression where adding a
+        sink silently disabled the push would be invisible elsewhere.
+        """
         from pywrkr.config import WorkerStats
         from pywrkr.streaming import StreamingExporter
 
@@ -418,7 +425,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await asyncio.sleep(0.35)
@@ -432,7 +439,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await exporter.aclose(now=999.0)
@@ -443,7 +450,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await asyncio.sleep(0.25)
@@ -460,7 +467,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await exporter.aclose(now=100.0)
@@ -616,7 +623,17 @@ class TestDistributedStreamingEndToEnd(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(result)
         merged, _ = result
-        master_exports = [e for e in exports if e["role"] == "master"]
+        # Workers no longer export (#375): every push in the run is the master's,
+        # streamed during the run or the one merged export at the end.
+        self.assertTrue(all(e["role"] == "master" for e in exports), exports)
+        master_exports = [e for e in exports if e["export"] is not None]
+        merged_exports = [e for e in exports if e["export"] is None]
+
+        # The merged cluster result is exported once, after the run, tagged
+        # role=master, and it is the authoritative number.
+        self.assertEqual(len(merged_exports), 1, exports)
+        self.assertIs(exports[-1], merged_exports[0])
+        self.assertEqual(merged_exports[0]["total"], merged.total_requests)
 
         # Exported during the run, not only at the end.
         intervals = [e for e in master_exports if e["export"] == "interval"]

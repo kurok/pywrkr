@@ -1723,18 +1723,24 @@ def run_observability_exports(
     connections: int,
     config: BenchmarkConfig,
     rate_limiter: "RateLimiter | None" = None,
+    *,
+    extra_tags: "Mapping[str, str] | None" = None,
 ) -> list[dict[str, str]]:
     """Run configured OTel/Prometheus exports.
 
+    *extra_tags* are added to the exported series only (a distributed master
+    passes ``role=master``); the results' own ``tags`` are unchanged.
+
     Returns:
         One ``{"exporter": "otel"|"prometheus", "endpoint": <redacted>,
-        "error": <reason>}`` entry per failed export; ``[]`` when everything
-        succeeded or nothing was configured. Endpoints can carry tokens, so
-        they pass through :func:`pywrkr.config.loggable_url`.
+        "error": <reason>, "phase": "final"}`` entry per failed export; ``[]``
+        when everything succeeded or nothing was configured. Endpoints can
+        carry tokens, so they pass through :func:`pywrkr.config.loggable_url`.
     """
     if not (config.otel_endpoint or config.prom_remote_write):
         return []
     results = build_results_dict(stats, duration, connections, config, rate_limiter)
+    tags = {**config.tags, **(extra_tags or {})}
     errors: list[dict[str, str]] = []
 
     def record(exporter: str, endpoint: str, ok: bool, sink: list[str]) -> None:
@@ -1746,16 +1752,17 @@ def run_observability_exports(
                 "exporter": exporter,
                 "endpoint": loggable_url(endpoint),
                 "error": _redact_error(reason, endpoint),
+                "phase": "final",
             }
         )
 
     if config.otel_endpoint:
         sink: list[str] = []
-        ok = export_to_otel(results, config.otel_endpoint, config.tags, error_sink=sink)
+        ok = export_to_otel(results, config.otel_endpoint, tags, error_sink=sink)
         record("otel", config.otel_endpoint, ok, sink)
     if config.prom_remote_write:
         sink = []
-        ok = export_to_prometheus(results, config.prom_remote_write, config.tags, error_sink=sink)
+        ok = export_to_prometheus(results, config.prom_remote_write, tags, error_sink=sink)
         record("prometheus", config.prom_remote_write, ok, sink)
     return errors
 
