@@ -595,6 +595,51 @@ _TOTAL_TIMEOUT_MARGIN = 0.5
 _MIN_READ_TIMEOUT = 0.001
 
 
+_OVER_RELEASE_MESSAGE = "semaphore released too many times"
+
+
+class H2StreamSlotError(Exception):
+    """httpcore's h2 stream semaphore was released more often than it was taken.
+
+    The name is what appears in ``error_types``. httpcore raises a bare
+    ``ValueError``, which the workers do not treat as a transport error.
+    """
+
+
+class H2ConnectionError(Exception):
+    """A raw h2 or anyio error escaped httpcore on an HTTP/2 connection.
+
+    httpcore's connection set-up re-raises h2's own ``ProtocolError`` (for
+    example ``SEND_SETTINGS in state CLOSED`` after eviction closed the
+    connection) instead of wrapping it in an ``httpx.HTTPError``, so no worker
+    would count it and the worker would crash. The name is what appears in
+    ``error_types``.
+    """
+
+
+def _raw_h2_errors() -> "tuple[type[BaseException], ...]":
+    """Exception types from h2/anyio internals that httpx does not wrap."""
+    types: "list[type[BaseException]]" = []
+    try:
+        import h2.exceptions
+
+        types.append(h2.exceptions.H2Error)
+    except ImportError:  # pragma: no cover - h2 is required for the backend
+        pass
+    try:
+        import anyio
+
+        types.extend((anyio.BrokenResourceError, anyio.ClosedResourceError, anyio.EndOfStream))
+    except (ImportError, AttributeError):  # pragma: no cover
+        pass
+    return tuple(types)
+
+
+def _is_semaphore_over_release(exc: BaseException) -> bool:
+    """True for httpcore's h2 stream semaphore being released more often than acquired."""
+    return isinstance(exc, ValueError) and _OVER_RELEASE_MESSAGE in str(exc)
+
+
 class HttpxSession(BackendSession):
     """httpx AsyncClient wrapper.
 
@@ -679,6 +724,29 @@ class HttpxSession(BackendSession):
             except self._httpx.TimeoutException as exc:
                 # Name every timeout TimeoutError, as on aiohttp.
                 raise TimeoutError(f"{type(exc).__name__}: {exc}") from exc
+            except ValueError as exc:
+                # httpcore's h2 stream semaphore was over-released: the
+                # connection's accounting is broken. Count it as a transport
+                # error and retire the pool without closing, so streams still
+                # running finish. Not retried: a request that failed this way
+                # may already have been sent.
+                if not _is_semaphore_over_release(exc):
+                    raise
+                if self._backend is not None:
+                    await asyncio.shield(self._backend.evict_connections(generation, close=False))
+                raise H2StreamSlotError(str(exc)) from exc
+            except _raw_h2_errors() as exc:
+                # An h2/anyio error that httpcore did not wrap. Eviction can
+                # close a connection before its set-up ran, and that set-up then
+                # fails with "SEND_SETTINGS in state CLOSED": nothing was sent,
+                # so one more try on a fresh connection is safe. Anything else
+                # may have been sent. Either way it is counted, not crashed on.
+                message = str(exc)
+                if attempt == 0 and "SEND_SETTINGS in state" in message and "CLOSED" in message:
+                    continue
+                if self._backend is not None:
+                    await asyncio.shield(self._backend.evict_connections(generation, close=False))
+                raise H2ConnectionError(f"{type(exc).__name__}: {exc}") from exc
             except self._httpx.LocalProtocolError as exc:
                 # Evicting a connection can close it under a request that was
                 # just handed to it, before any byte was sent. That is the one
@@ -692,6 +760,7 @@ class HttpxSession(BackendSession):
                 # The last-resort timeout (httpx's own were translated above).
                 # The cleanup is shielded so a cancel cannot interrupt it.
                 if self._backend is not None:
+                    await asyncio.shield(self._backend.retire_cut_off_setups())
                     await asyncio.shield(self._backend.evict_connections(generation))
                 raise
             except asyncio.CancelledError:
@@ -699,6 +768,7 @@ class HttpxSession(BackendSession):
                 # workers may still be sending: retire the connection without
                 # closing it, so their requests are not caught in the teardown.
                 if self._backend is not None:
+                    await asyncio.shield(self._backend.retire_cut_off_setups(close=False))
                     await asyncio.shield(self._backend.evict_connections(generation, close=False))
                 raise
         if self._drop_cookies:
@@ -721,6 +791,7 @@ class HttpxSession(BackendSession):
         # httpcore reads this dict anew before every network read, so updating
         # it moves the timeout of the next read.
         read_timeouts = request.extensions.get("timeout")
+        over_released = False
         try:
             self._limit_read(read_timeouts, deadline)
             async for chunk in resp.aiter_bytes():
@@ -729,7 +800,19 @@ class HttpxSession(BackendSession):
                 chunks.append(chunk)
                 self._limit_read(read_timeouts, deadline)
         finally:
-            await resp.aclose()
+            try:
+                await resp.aclose()
+            except ValueError as exc:
+                # Raised by the close itself, after the body was read: the
+                # response is good and only the pool's slot count is wrong.
+                # (If the body read failed, that error is already propagating.)
+                if not _is_semaphore_over_release(exc):
+                    raise
+                over_released = True
+        if over_released and self._backend is not None:
+            await asyncio.shield(
+                self._backend.evict_connections(self._backend.generation, close=False)
+            )
         end = time.monotonic()
         if collect_phases:
             if first_byte is None:  # empty body: first byte is the end of the response
@@ -777,7 +860,13 @@ class HttpxBackend(Backend):
         self.generation = 0
         self._cleartext = urlparse(config.url).scheme != "https"
         self.phases = HTTPX_PHASES
-        self.transport_errors = (self._httpx.HTTPError, asyncio.TimeoutError, OSError)
+        self.transport_errors = (
+            self._httpx.HTTPError,
+            asyncio.TimeoutError,
+            OSError,
+            H2StreamSlotError,
+            H2ConnectionError,
+        )
         self._limits = self._httpx.Limits(
             max_connections=max(1, pool_limit),
             max_keepalive_connections=0 if not config.keepalive else max(1, pool_limit),
@@ -820,6 +909,53 @@ class HttpxBackend(Backend):
             drop_cookies=not self._config.session_cookies,
             backend=self,
         )
+
+    async def retire_cut_off_setups(self, close: bool = True) -> None:
+        """Retire h2 connections whose set-up was cut off by a cancellation.
+
+        Upstream cause (httpcore 1.0.9, ``AsyncHTTP2Connection.handle_async_request``):
+        the first request sets ``_sent_connection_init = True``, creates the
+        stream semaphore with the local limit (100) and then takes 99 slots in
+        ``for _ in range(...): await sem.acquire()``, unshielded. Cancelling it
+        inside that loop leaves slots untaken, and when the server's SETTINGS
+        raise the limit the semaphore is released past its bound ("semaphore
+        released too many times", #377). The signs are the flag set,
+        ``_max_streams`` still 1, the init lock free and a slot count above
+        ``_max_streams`` minus the running streams. Such a connection is
+        marked errored so the pool stops handing it out and is closed unless
+        streams are running on it, as in ``evict_connections``. This does not
+        use the generation counter: a connection opened after the last eviction
+        must be retired too.
+        """
+        import httpcore
+
+        pool = getattr(self._transport, "_pool", None)
+        for conn in list(getattr(pool, "connections", ())):
+            inner = getattr(conn, "_connection", None)
+            if not isinstance(inner, httpcore.AsyncHTTP2Connection):
+                continue
+            try:
+                lock = getattr(inner._init_lock, "_anyio_lock", None)
+                sem = inner._max_streams_semaphore._anyio_semaphore
+                cut_off = (
+                    inner._sent_connection_init
+                    and inner._max_streams == 1
+                    and not (lock is not None and lock.locked())
+                    # A healthy connection waiting for the server's SETTINGS
+                    # looks the same until the slot count is checked: the
+                    # semaphore must hold more than the streams left to run.
+                    and sem.value + len(inner._events) > inner._max_streams
+                )
+            except (AttributeError, TypeError):  # httpcore internals changed
+                continue
+            if not cut_off:
+                continue
+            inner._connection_error = True
+            events = getattr(inner, "_events", None)
+            if not close or (isinstance(events, dict) and events):
+                continue
+            with contextlib.suppress(Exception):
+                await conn.aclose()
 
     async def evict_connections(self, seen_generation: int, close: bool = True) -> None:
         """Retire every pooled connection, unless that already happened since *seen_generation*.
