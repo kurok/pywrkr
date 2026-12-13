@@ -1051,7 +1051,7 @@ class _MasterExporter:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), timeout=self._interval)
                 return
-            self._export(asyncio.get_running_loop().time(), final=False)
+            await self._export(asyncio.get_running_loop().time(), final=False)
 
     async def aclose(self, now: float) -> None:
         """Emit a final cluster snapshot and stop.
@@ -1062,13 +1062,19 @@ class _MasterExporter:
         if self._task is None:
             return
         self._stop.set()
-        self._export(now, final=True)
-        self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            _ = await self._task
+        # Let an in-flight interval push finish (it records its outcome as it
+        # goes) before the final one, so the two never interleave.
+        task = self._task
         self._task = None
+        try:
+            _ = await task
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            await self._export(now, final=True)
 
-    def _export(self, now: float, final: bool) -> None:
+    async def _export(self, now: float, final: bool) -> None:
         snapshot = self._aggregator.build(now, elapsed=now - self._start, final=final)
         if snapshot is None:
             return
@@ -1085,8 +1091,9 @@ class _MasterExporter:
         tags["export"] = "final" if final else "interval"
         tags["role"] = "master"
         tags["workers_reporting"] = str(self._aggregator.reporting - len(stale))
-        # NOTE: blocking HTTP on the event loop; tracked as a follow-up to #375.
-        ok = push_results(results, tags, self._config, self._push_log)
+        # In a thread: the push is synchronous HTTP (up to ~20s against a dead
+        # OTel collector), and this loop is also servicing the workers.
+        ok = await asyncio.to_thread(push_results, results, tags, self._config, self._push_log)
         if ok:
             self.exported += 1
         else:

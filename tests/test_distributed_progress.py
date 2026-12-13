@@ -473,6 +473,37 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
             await exporter.aclose(now=100.0)
         self.assertEqual(calls[-1]["workers_reporting"], "2")
 
+    async def test_a_slow_push_does_not_block_the_event_loop(self):
+        """A dead collector stalls a push for seconds; the loop must keep serving workers."""
+        import time
+
+        config, agg, exporter = self.make()
+        agg.record(0, progress(seq=1, at=999.0))
+        ticks = []
+        during = []
+
+        def slow_push(results, tags, cfg, log):
+            before = len(ticks)
+            time.sleep(0.6)
+            during.append(len(ticks) - before)
+            return True
+
+        async def ticker():
+            while True:
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.02)
+
+        with patch("pywrkr.distributed.push_results", slow_push):
+            tick_task = asyncio.create_task(ticker())
+            await exporter.start()
+            await asyncio.sleep(0.5)  # an interval push is now sleeping in its thread
+            await exporter.aclose(now=999.0)
+            tick_task.cancel()
+        # A blocked loop records no ticks while a push sleeps; a free one records
+        # ~30. Compared against a floor far below that, so jitter cannot trip it.
+        self.assertGreater(during[0], 5, during)
+        self.assertGreaterEqual(exporter.exported, 2)
+
     async def test_a_failed_export_is_counted_not_raised(self):
         config, agg, exporter = self.make()
         agg.record(0, progress(seq=1, at=999.0))
