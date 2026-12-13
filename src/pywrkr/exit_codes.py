@@ -76,7 +76,7 @@ class _StepLike(Protocol):
 def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
     """Return the exit code of an ``--autofind`` run from its step results.
 
-    * 1 when every step's requests all failed (the target never responded).
+    * 1 when every request in every step failed (connection errors or HTTP 4xx/5xx).
       A step with no requests is not counted as all-failed.
     * 0 when some step passed the ``--max-p95``/``--max-error-rate`` gate.
     * 2 when the target responded but no step passed (no sustainable load).
