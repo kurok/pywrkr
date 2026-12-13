@@ -416,12 +416,8 @@ class TestGatlingHtmlReport(unittest.TestCase):
         config = BenchmarkConfig(url="http://localhost:8080/", method="GET")
         html = generate_gatling_html_report(stats, 10.0, 4, config, start_time=1000.0)
 
-        # Anchored on the series label, not on "data:" -- the chart's outer
-        # data object comes first, so a looser pattern matches the wrong array
-        # and the assertion passes against the spike it is meant to catch.
-        match = re.search(r"label: 'Req/s',\s*data:\s*(\[[^\]]*\])", html)
-        self.assertIsNotNone(match, "the RPS chart must carry its data series")
-        values = json.loads(match.group(1))
+        # Read the RPS chart's point tooltips (the only titles in req/s).
+        values = [float(v.replace(",", "")) for v in re.findall(r": ([\d,.]+) req/s</title>", html)]
         self.assertTrue(values, "timeline must not be empty")
         self.assertTrue(
             all(v <= 200 for v in values),
@@ -444,9 +440,8 @@ class TestGatlingHtmlReport(unittest.TestCase):
 
         html = generate_gatling_html_report(stats, 10.0, 4, config, start_time=1000.0)
 
-        match = re.search(r"histChart.*?label: '[^']*',\s*data:\s*(\[[^\]]*\])", html, re.S)
-        self.assertIsNotNone(match, "the histogram must carry its counts")
-        counts = json.loads(match.group(1))
+        counts = [int(c) for c in re.findall(r": ([\d,]+) requests</title>", html)]
+        self.assertTrue(counts, "the histogram must carry its counts")
         self.assertEqual(
             sum(counts), 3, f"only the finite samples belong in the histogram: {counts}"
         )
@@ -477,10 +472,8 @@ class TestGatlingHtmlReport(unittest.TestCase):
         stats = self._make_stats()
         config = BenchmarkConfig(url="http://localhost:8080/", method="GET")
         html = generate_gatling_html_report(stats, 10.0, 4, config, start_time=1000.0)
-        self.assertIn("histChart", html)
-        self.assertIn("pctChart", html)
-        self.assertIn("rpsChart", html)
-        self.assertIn("scChart", html)
+        self.assertEqual(html.count("<svg"), 4)
+        self.assertNotIn("<canvas", html)
 
     def test_contains_indicators(self):
         stats = self._make_stats()
@@ -520,8 +513,7 @@ class TestGatlingHtmlReport(unittest.TestCase):
         # samples at the actual 5 ms value. Previously the code emitted
         # ~10 buckets with the entire count piled into the first and
         # stretched the chart across whole seconds.
-        self.assertIn("data: [50]", html)
-        self.assertIn('labels: ["5"]', html)
+        self.assertEqual(re.findall(r"<title>([^<]*requests)</title>", html), ["5: 50 requests"])
 
 
 class TestBuildResultsDictRpsTimeline(unittest.TestCase):
@@ -574,8 +566,8 @@ class TestRpsTimelineRendering(unittest.TestCase):
         stats.latencies = [0.01] * 10
         stats.rps_timeline = [(0.0, 100), (1.0, 100), (2.0, 100)]
         html = generate_gatling_html_report(stats, 3.0, 10, start_time=99999.0)
-        self.assertEqual(re.findall(r'"-\d+s"', html), [])  # no negative labels
-        self.assertRegex(html, r'"\d+s"')  # real second labels present
+        self.assertEqual(re.findall(r"<title>-\d+s:", html), [])  # no negative labels
+        self.assertRegex(html, r"<title>\d+s: ")  # real second labels present
 
 
 if __name__ == "__main__":

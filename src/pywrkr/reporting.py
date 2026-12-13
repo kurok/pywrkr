@@ -30,6 +30,7 @@ from pywrkr.config import (
     WorkerStats,
     loggable_url,
 )
+from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.traffic_profiles import RateLimiter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -847,13 +848,14 @@ def generate_gatling_html_report(
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
-    Produces a self-contained HTML file using Chart.js (loaded from CDN)
-    with:
+    Produces a fully self-contained HTML file: the charts are inline SVG
+    (see :mod:`pywrkr.svg_charts`), so the report needs no network access,
+    script or external asset and renders offline. It contains:
     - Summary indicators (requests, errors, RPS, mean/p95/p99 latency)
     - Response time distribution histogram
     - Response time percentiles chart
     - Requests per second timeline
-    - Status code breakdown (pie chart)
+    - Status code breakdown (donut chart)
     - Latency breakdown by phase (if available)
     """
     results = build_results_dict(stats, duration, connections, config, rate_limiter)
@@ -964,7 +966,50 @@ def generate_gatling_html_report(
     method = config.method if config else "GET"
     timestamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    import json as _json
+    # Inline SVG charts; each point carries a <title> tooltip.
+    hist_svg = bar_chart(
+        hist_labels,
+        [float(c) for c in hist_counts],
+        hist_colors,
+        x_title="Response Time (ms)",
+        y_title="Count",
+        unit=" requests",
+    )
+    pct_svg = line_chart(
+        pct_labels,
+        pct_values,
+        "#e94560",
+        "rgba(233,69,96,0.15)",
+        y_title="Response Time (ms)",
+        unit=" ms",
+        point_radius=5,
+    )
+    rps_svg = line_chart(
+        rps_labels,
+        rps_values,
+        "#4caf50",
+        "rgba(76,175,80,0.12)",
+        x_title="Time",
+        y_title="Requests/sec",
+        unit=" req/s",
+        point_radius=2,
+        width=1200,
+        height=320,
+        max_labels=20,
+    )
+    sc_svg = donut_chart(sc_labels, [float(v) for v in sc_values], sc_colors)
+    bd_svg = (
+        bar_chart(
+            bd_labels,
+            bd_values,
+            [COLOR_BLUE, COLOR_GREEN, COLOR_PURPLE, COLOR_ORANGE, COLOR_CYAN],
+            x_title="Time (ms)",
+            horizontal=True,
+            unit=" ms",
+        )
+        if has_breakdown
+        else ""
+    )
 
     # Pre-compute conditional CSS classes and display values
     errors_class = "red" if stats.errors else "green"
@@ -1042,23 +1087,12 @@ def generate_gatling_html_report(
         "p99_latency": format_duration(percentiles.get("p99", 0)),
         "p99_class": p99_class,
         "transfer_rate": format_bytes(results.get("transfer_per_sec_bytes", 0)),
-        "hist_labels_json": _json.dumps(hist_labels),
-        "hist_counts_json": _json.dumps(hist_counts),
-        "hist_colors_json": _json.dumps(hist_colors),
-        "pct_labels_json": _json.dumps(pct_labels),
-        "pct_values_json": _json.dumps(pct_values),
-        "rps_labels_json": _json.dumps(rps_labels),
-        "rps_values_json": _json.dumps(rps_values),
-        "sc_labels_json": _json.dumps(sc_labels),
-        "sc_values_json": _json.dumps(sc_values),
-        "sc_colors_json": _json.dumps(sc_colors),
-        "bd_labels_json": _json.dumps(bd_labels),
-        "bd_values_json": _json.dumps(bd_values),
-        "has_breakdown_json": _json.dumps(has_breakdown),
+        "hist_svg": hist_svg,
+        "pct_svg": pct_svg,
+        "rps_svg": rps_svg,
+        "sc_svg": sc_svg,
+        "bd_svg": bd_svg,
         "bd_card_display": bd_card_display,
-        "bd_bar_colors_json": _json.dumps(
-            [COLOR_BLUE, COLOR_GREEN, COLOR_PURPLE, COLOR_ORANGE, COLOR_CYAN]
-        ),
         "error_table_html": error_table_html,
     }
 
