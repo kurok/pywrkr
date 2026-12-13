@@ -244,3 +244,41 @@ def test_the_known_steps_error_is_redacted(tmp_path, capsys):
     assert "Known steps" in err
     assert "GET /x?<redacted>" in err
     assert "TOPSECRETVAL" not in err
+
+
+def test_a_har_entry_with_a_token_gets_a_redacted_step_name_but_a_raw_path(tmp_path):
+    import json
+
+    from pywrkr.har_import import convert_har
+
+    har = {
+        "log": {
+            "entries": [
+                {
+                    "startedDateTime": "2024-01-01T00:00:00.000Z",
+                    "time": 10,
+                    "request": {
+                        "method": "GET",
+                        "url": "https://api.example.com/x?token=TOPSECRETVAL",
+                        "headers": [],
+                        "queryString": [],
+                    },
+                    "response": {"status": 200, "headers": [], "content": {"size": 0}},
+                }
+            ]
+        }
+    }
+    f = tmp_path / "t.har"
+    f.write_text(json.dumps(har))
+    step = json.loads(convert_har(str(f), output_format="scenario"))["steps"][0]
+    assert "TOPSECRETVAL" not in step["name"]
+    assert step["path"] == "/x?token=TOPSECRETVAL"
+
+
+def test_a_worker_extract_error_does_not_show_the_raw_path_of_an_unnamed_step():
+    from pywrkr.distributed import _deserialize_scenario_step
+
+    data = {"path": "/x?token=TOPSECRETVAL", "extract": {"v": {"bogus": 1}}}
+    with pytest.raises(ValueError) as exc:
+        _deserialize_scenario_step(data)
+    assert "TOPSECRETVAL" not in str(exc.value)

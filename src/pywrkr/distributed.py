@@ -35,6 +35,7 @@ from pywrkr.config import (
     Threshold,
     WorkerStats,
     check_url_scheme,
+    default_step_name,
     loggable_url,
     merge_stats,
     parse_extract_spec,
@@ -348,6 +349,7 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
 
 
 def _deserialize_scenario_step(data: dict) -> ScenarioStep:
+    step_label = data.get("name") or default_step_name(data.get("method", "GET"), data["path"])
     return ScenarioStep(
         path=data["path"],
         method=data.get("method", "GET"),
@@ -357,7 +359,10 @@ def _deserialize_scenario_step(data: dict) -> ScenarioStep:
         assert_body_contains=data.get("assert_body_contains"),
         think_time=data.get("think_time"),
         name=data.get("name"),
-        extract=parse_extract_spec(data.get("extract"), f"Step {data.get('name') or data['path']}"),
+        extract=parse_extract_spec(
+            data.get("extract"),
+            f"Step {step_label}",
+        ),
         ws=data.get("ws"),
         send=data.get("send"),
         expect_message_contains=data.get("expect_message_contains"),
