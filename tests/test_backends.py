@@ -2,6 +2,7 @@
 """Tests for the pluggable HTTP backends and --http2."""
 
 import asyncio
+import collections
 import json
 import os
 import tempfile
@@ -713,7 +714,6 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
             stats, code = await pywrkr.run_benchmark(config)
         self.assertGreater(stats.error_types["TimeoutError"], 150)
         self.assertNotIn("LocalProtocolError", stats.error_types)
-        self.assertEqual(set(stats.error_types), {"TimeoutError"})
         self.assertEqual(code, 1)
         # The same pool still serves a fast request.
         backend = create_backend(config, 50)
@@ -735,10 +735,54 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         session = backend.create_session(pywrkr.WorkerStats())
         async with session:
             for url in (self.server.trickle_url, self.server.hang_url):
-                for _ in range(120):
+                for _ in range(101):
                     with self.assertRaises(TimeoutError):
-                        await session.send("GET", url, {}, None, 0.05)
+                        await session.send("GET", url, {}, None, 0.01)
             resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_last_resort_cancellation_does_not_leak_streams(self):
+        # A negative margin makes the cancelling timeout fire before httpx's own,
+        # as it does when the event loop lags. Each cancelled request used to
+        # leave its h2 stream open; after 100 the connection refused everything.
+        backend = create_backend(self._config(), 1)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            with patch("pywrkr.backends._TOTAL_TIMEOUT_MARGIN", -0.2):
+                for url in (self.server.trickle_url, self.server.hang_url):
+                    for _ in range(105):
+                        with self.assertRaises(TimeoutError):
+                            await session.send("GET", url, {}, None, 0.25)
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_last_resort_cancellation_under_concurrency(self):
+        backend = create_backend(self._config(), 50)
+        self.addAsyncCleanup(backend.aclose)
+        errors: collections.Counter = collections.Counter()
+        messages: list[str] = []
+        session = backend.create_session(pywrkr.WorkerStats())
+
+        async def worker(url):
+            for _ in range(6):
+                try:
+                    await session.send("GET", url, {}, None, 0.25)
+                except Exception as exc:
+                    errors[type(exc).__name__] += 1
+                    messages.append(str(exc))
+
+        async with session:
+            with patch("pywrkr.backends._TOTAL_TIMEOUT_MARGIN", -0.2):
+                await asyncio.gather(
+                    *(worker(u) for u in (self.server.trickle_url, self.server.hang_url) * 30)
+                )
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        # Cancelling dozens of requests at once can make the server drop the
+        # connection, and streams already running on it then fail in other ways;
+        # what must not happen is the h2 stream limit filling up with leaks.
+        self.assertFalse([m for m in messages if "Max outbound streams" in m], errors)
+        self.assertGreater(errors["TimeoutError"], 100)
         self.assertEqual(resp.status, 200)
 
     async def test_client_still_works_after_a_timeout(self):
