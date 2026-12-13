@@ -17,7 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from pywrkr.api import EXIT_THRESHOLD_BREACH, Result, ThresholdVerdict
-from pywrkr.config import BenchmarkConfig, WorkerStats
+from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WorkerStats
 from pywrkr.distributed import run_master, run_worker_node
 from pywrkr.reporting import all_requests_failed, parse_threshold, print_results
 from pywrkr.workers import run_benchmark, run_user_simulation
@@ -127,6 +127,88 @@ class TestSingleUrlExitCode(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats.total_requests, 6)
         self.assertEqual(stats.errors, 3)
         self.assertEqual(code, 0)
+
+
+class TestScenarioAccounting(unittest.IsolatedAsyncioTestCase):
+    """errors <= total_requests, and all-failed means nothing succeeded."""
+
+    async def _run(self, steps, status=200):
+        calls = [0]
+
+        async def handler(request):
+            calls[0] += 1
+            return web.Response(status=status(calls[0]) if callable(status) else status)
+
+        app = web.Application()
+        app.router.add_get("/ok", handler)
+        async with TestServer(app) as server:
+            base = f"http://127.0.0.1:{server.port}"
+            config = BenchmarkConfig(
+                url=base + "/",
+                users=1,
+                duration=0.6,
+                connections=1,
+                _quiet=True,
+                scenario=Scenario(base_url=base, steps=steps),
+            )
+            stats, code = await run_user_simulation(config, install_signal_handlers=False)
+            return base, stats, code
+
+    async def test_http_ok_with_failed_ws_step_is_not_all_failed(self):
+        steps = [
+            ScenarioStep(path="/ok", name="login"),
+        ]
+
+        # The ws step needs the live port, so build it after the server is up.
+        async def handler(request):
+            return web.Response(status=200)
+
+        app = web.Application()
+        app.router.add_get("/ok", handler)
+        async with TestServer(app) as server:
+            base = f"http://127.0.0.1:{server.port}"
+            ws = f"ws://127.0.0.1:{server.port}/nope"
+            steps.append(ScenarioStep(path=ws, ws=ws, name="feed"))
+            config = BenchmarkConfig(
+                url=base + "/",
+                users=1,
+                duration=0.6,
+                connections=1,
+                _quiet=True,
+                scenario=Scenario(base_url=base, steps=steps),
+            )
+            stats, code = await run_user_simulation(config, install_signal_handlers=False)
+        self.assertGreater(stats.errors, 0)
+        self.assertLessEqual(stats.errors, stats.total_requests)
+        self.assertFalse(all_requests_failed(stats))
+        self.assertEqual(code, 0)
+
+    async def test_every_iteration_aborting_before_a_request_exits_one(self):
+        _, stats, code = await self._run([ScenarioStep(path="/${missing}", name="t")])
+        self.assertGreater(stats.total_requests, 0)
+        self.assertEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
+
+    async def test_5xx_mixed_with_aborts_never_exceeds_total_or_goes_negative(self):
+        steps = [ScenarioStep(path="/ok", name="a"), ScenarioStep(path="/${missing}", name="b")]
+        _, stats, code = await self._run(steps, status=500)
+        self.assertLessEqual(stats.errors, stats.total_requests)
+        # Scenario errors are counted once per failed iteration, so a 5xx step
+        # followed by an abort is one error for two requests: not "all failed".
+        self.assertGreater(stats.errors, 0)
+        self.assertEqual(code, 0)
+        buf = io.StringIO()
+        print_results(stats, 1.0, 1, 0.0, BenchmarkConfig(url="http://x/", users=1), file=buf)
+        self.assertNotIn("Success Rate:      -", buf.getvalue())
+
+    def test_predicate_is_robust_to_errors_above_total(self):
+        self.assertTrue(all_requests_failed(WorkerStats(total_requests=3, errors=4)))
+
+    def test_success_rate_is_clamped_at_zero(self):
+        buf = io.StringIO()
+        config = BenchmarkConfig(url="http://x/", num_requests=3, connections=1)
+        print_results(WorkerStats(total_requests=3, errors=4), 1.0, 1, 0.0, config, file=buf)
+        self.assertIn("Success Rate:      0.00% (0/3)", buf.getvalue())
 
 
 class TestDistributedExitCode(unittest.IsolatedAsyncioTestCase):

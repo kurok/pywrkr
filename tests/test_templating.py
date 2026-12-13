@@ -955,8 +955,9 @@ class TestCorrelationIntegration(_CorrelationServerMixin, AioHTTPTestCase):
         )
         self.assertGreater(stats.extract_failures, 0)
         self.assertGreater(stats.template_errors, 0)
-        # One iteration == one login request == one error.
-        self.assertEqual(stats.errors, stats.total_requests)
+        # One iteration == one error; the aborted "me" step counts as an
+        # attempted request (login + me), so errors never exceed total_requests.
+        self.assertLessEqual(abs(stats.errors * 2 - stats.total_requests), 1)
         self.assertLess(stats.errors, stats.extract_failures + stats.template_errors)
         self.assertEqual(self.me_calls, 0)
 

@@ -1031,6 +1031,9 @@ async def scenario_worker(
                             runtime.functions,
                         )
                     except TemplateError as exc:
+                        # An attempted step that never reached the wire still
+                        # counts as a request, so errors <= total_requests.
+                        stats.total_requests += 1
                         stats.template_errors += 1
                         stats.error_types[f"TemplateError: {exc}"] += 1
                         if not iteration_error_counted:
@@ -1045,6 +1048,7 @@ async def scenario_worker(
                         # Abort this iteration like a template error: the
                         # request is unsendable. The user lives on and its next
                         # iteration still carries load.
+                        stats.total_requests += 1
                         _record_step_error(stats, step_name)
                         key = f"HeaderInjection: {exc.header}"
                         stats.error_types[key] += 1
@@ -1066,6 +1070,7 @@ async def scenario_worker(
                         # the scenario's base_url prepended, and it opens its
                         # socket on this user's own session -- which is what
                         # carries the cookies an earlier login step set.
+                        errors_before_ws = stats.errors
                         outcome = await _run_ws_step(
                             step,
                             step_path,
@@ -1082,8 +1087,14 @@ async def scenario_worker(
                             stop_event,
                         )
                         if not outcome.ok:
+                            stats.total_requests += 1
                             _record_step_error(stats, step_name)
                             stats.error_types[outcome.error or "WsError"] += 1
+                            # A handshake failure is already counted in
+                            # stats.errors by the ws layer; charge the
+                            # iteration once, not twice.
+                            if stats.errors > errors_before_ws:
+                                iteration_error_counted = True
                             if not iteration_error_counted:
                                 stats.errors += 1
                                 iteration_error_counted = True
@@ -1537,7 +1548,8 @@ async def _finalize_run(
     # baseline (3) keep precedence via max().
     if all_requests_failed(merged):
         logger.warning(
-            "Every request failed (%d/%d); exiting non-zero.",
+            "Every request to %s failed (%d/%d); exiting non-zero.",
+            loggable_url(config.url),
             merged.errors,
             merged.total_requests,
         )

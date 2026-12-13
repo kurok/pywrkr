@@ -347,7 +347,7 @@ def all_requests_failed(stats: "WorkerStats") -> bool:
     assertions and extract failures, so this is the no-threshold counterpart of
     the "measured nothing" failure: the target was never successfully reached.
     """
-    return stats.total_requests > 0 and stats.errors == stats.total_requests
+    return stats.errors > 0 and stats.errors >= stats.total_requests
 
 
 def evaluate_thresholds(
@@ -1710,7 +1710,7 @@ def _print_console_results(
         print(f"  Total Requests:    {stats.total_requests:,}", file=out)
     print(f"  Total Errors:      {stats.errors:,}", file=out)
     if stats.total_requests > 0:
-        ok = stats.total_requests - stats.errors
+        ok = max(stats.total_requests - stats.errors, 0)
         print(
             f"  Success Rate:      {ok / stats.total_requests * 100:.2f}% "
             f"({ok:,}/{stats.total_requests:,})",

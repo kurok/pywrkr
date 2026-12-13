@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 
 from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
 from pywrkr.reporting import (
-    all_requests_failed,
     build_multi_url_json,
     print_multi_url_summary,
     write_json_output,
@@ -114,17 +113,6 @@ async def run_multi_url(
         else:
             stats, exit_code = await run_benchmark(config)
         duration = time.monotonic() - start
-
-        # The run itself exits 1 when every request failed (see _finalize_run);
-        # keep a per-endpoint warning so the offending URL is named.
-        if all_requests_failed(stats):
-            logger.warning(
-                "  Endpoint %s %s had 100%% errors (%s/%s); marking as failed.",
-                entry.method,
-                loggable_url(entry.url),
-                stats.errors,
-                stats.total_requests,
-            )
 
         results.append(
             MultiUrlResult(

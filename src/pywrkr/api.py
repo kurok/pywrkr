@@ -27,11 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
-from pywrkr.reporting import (
-    build_results_dict,
-    evaluate_thresholds,
-    parse_threshold,
-)
+from pywrkr.reporting import build_results_dict, evaluate_thresholds, parse_threshold
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
 __all__ = [
@@ -227,7 +223,7 @@ class Result:
 
         Independent of :attr:`passed`, which only reflects thresholds.
         """
-        return self.total_requests > 0 and self.total_errors == self.total_requests
+        return self.total_errors > 0 and self.total_errors >= self.total_requests
 
     @property
     def exit_code(self) -> int:

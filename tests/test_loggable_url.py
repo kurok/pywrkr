@@ -44,7 +44,7 @@ def test_a_multi_url_run_never_logs_or_prints_the_query_string(caplog):
 
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "http://127.0.0.1:9/v1?<redacted>" in logged
-    assert "had 100% errors" in logged
+    assert "Every request to" in logged
     assert "SECRET" not in logged
     assert "SECRET" not in table.getvalue()
 
