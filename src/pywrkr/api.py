@@ -27,7 +27,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
-from pywrkr.reporting import build_results_dict, evaluate_thresholds, parse_threshold
+from pywrkr.reporting import (
+    build_results_dict,
+    evaluate_thresholds,
+    parse_threshold,
+    started_at_now,
+)
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
 __all__ = [
@@ -326,6 +331,7 @@ async def arun(
     def _capture(stats: WorkerStats, duration: float, concurrency: int) -> None:
         reported.update(stats=stats, duration=duration, concurrency=concurrency)
 
+    started_at = started_at_now()
     runner = run_user_simulation if config.users is not None else run_benchmark
     stats, _ = await runner(
         config,
@@ -341,6 +347,7 @@ async def arun(
         config,
         float(reported.get("duration", config.duration or 0.0)),
         connections=reported.get("concurrency"),
+        started_at=started_at,
     )
 
 
@@ -373,6 +380,7 @@ def build_result(
     config: BenchmarkConfig,
     duration: float,
     connections: "int | None" = None,
+    started_at: "str | None" = None,
 ) -> Result:
     """Assemble a :class:`Result` from raw stats.
 
@@ -380,7 +388,7 @@ def build_result(
     want the typed result object.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
-    data = build_results_dict(stats, duration, concurrency, config)
+    data = build_results_dict(stats, duration, concurrency, config, started_at=started_at)
     verdicts = tuple(
         ThresholdVerdict(
             expression=threshold.raw_expr,

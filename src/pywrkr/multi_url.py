@@ -12,6 +12,7 @@ from pywrkr.reporting import (
     build_multi_url_json,
     output_write_message,
     print_multi_url_summary,
+    started_at_now,
     write_json_output,
 )
 from pywrkr.workers import run_benchmark, run_user_simulation
@@ -79,6 +80,7 @@ class MultiUrlResult:
     stats: WorkerStats
     duration: float
     exit_code: int
+    started_at: str | None = None
 
 
 async def run_multi_url(
@@ -130,6 +132,7 @@ async def _run_multi_url(
             json_output=None,
         )
 
+        started_at = started_at_now()
         start = time.monotonic()
         if config.users is not None:
             stats, exit_code = await run_user_simulation(config)
@@ -144,6 +147,7 @@ async def _run_multi_url(
                 stats=stats,
                 duration=duration,
                 exit_code=exit_code,
+                started_at=started_at,
             )
         )
 

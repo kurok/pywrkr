@@ -455,6 +455,11 @@ _CONFIG_FIELDS = (
     # thing: total_bytes counts only what was read, and a released response's
     # latency excludes receiving it.
     "read_body",
+    # Load shape recorded since #359. Older files lack these and are skipped
+    # (see config_differences), so existing baselines still compare cleanly.
+    "keep_alive",
+    "threads",
+    "timeout_sec",
 )
 
 
@@ -478,6 +483,9 @@ def config_differences(baseline: dict, current: dict) -> list[str]:
         if name not in base_cfg or name not in cur_cfg:
             continue
         before, after = base_cfg.get(name), cur_cfg.get(name)
+        # None means "does not apply to this mode", not a value to compare.
+        if name == "threads" and (before is None or after is None):
+            continue
         if before != after:
             differences.append(f"{name}: baseline {before!r} vs current {after!r}")
     return differences

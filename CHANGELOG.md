@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Reports say what was benchmarked and when. The terminal summary gains a `Target:` line (redacted URL) and, when responses were received, an `HTTP Versions:` line. The JSON gains `pywrkr_version`, `started_at` (ISO-8601 with UTC offset, captured at run start; also per endpoint in `--url-file` reports), `successful_requests`, `successful_requests_per_sec` and, in `config`, `url` (redacted), `keep_alive`, `threads` and `timeout_sec`. The HTML report's timestamp is the run start with its offset. `compare --strict-config` now also checks `keep_alive`, `threads` and `timeout_sec`; baselines without them still compare cleanly. All additions are additive: `schema_version` stays 1 and `requests_per_sec` keeps its meaning. `Result.to_dict()` carries the same keys. (#359)
 - A `yaml` extra (`pip install 'pywrkr[yaml]'`) for YAML scenario files and YAML OpenAPI specs; `all` includes it. The missing-pyyaml error now names it. (#340)
 
 ### Changed

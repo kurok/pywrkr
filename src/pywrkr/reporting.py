@@ -11,6 +11,7 @@ import re
 import statistics
 import sys
 from collections import defaultdict
+from datetime import datetime
 from string import Template
 from typing import TYPE_CHECKING, Callable, NamedTuple, Sequence, TextIO
 from urllib.parse import urlparse, urlunparse
@@ -649,6 +650,22 @@ def print_step_table(step_stats: dict, file: TextIO = sys.stdout) -> None:
         )
 
 
+def started_at_now() -> str:
+    """The current local time as ISO-8601 with a UTC offset, to the second.
+
+    Captured next to the monotonic ``start_time`` when a run starts, so a result
+    file can be tied to a build or an incident window.
+    """
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _pywrkr_version() -> str:
+    """The installed pywrkr version (imported lazily: the package imports this module)."""
+    from pywrkr import __version__
+
+    return __version__
+
+
 def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
     """Capture the load shape a run was asked for.
 
@@ -673,6 +690,17 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         "num_requests": config.num_requests,
         "rate": config.rate,
         "url_host": urlparse(config.url).netloc.rpartition("@")[2] or None,
+        # The full target, redacted like every other report sink (no userinfo,
+        # no query string). Unlike url_host it tells two endpoints of one host apart.
+        "url": loggable_url(config.url),
+        # Load shape. `compare --strict-config` checks these so a baseline taken
+        # with different keep-alive, thread or timeout settings is flagged.
+        "keep_alive": bool(config.keepalive),
+        # Worker groups for run_benchmark; user and WebSocket modes ignore it.
+        "threads": None
+        if config.users is not None or config.websocket is not None
+        else config.threads,
+        "timeout_sec": config.timeout_sec,
         # Whether bodies were read. Two runs that differ here are not measuring
         # the same thing -- total_bytes counts only what was read, and the
         # latency of a released response excludes receiving it -- so `compare`
@@ -687,19 +715,28 @@ def build_results_dict(
     connections: int,
     config: BenchmarkConfig | None = None,
     rate_limiter: RateLimiter | None = None,
+    started_at: str | None = None,
 ) -> dict:
-    """Build a structured results dict for JSON/HTML/programmatic use."""
+    """Build a structured results dict for JSON/HTML/programmatic use.
+
+    *started_at* is the ISO-8601 run start (see :func:`started_at_now`); ``None``
+    leaves the key out. New keys are additive and ``schema_version`` stays 1.
+    """
     rps = stats.total_requests / duration if duration > 0 else 0
+    successful = max(stats.total_requests - stats.errors, 0)
     transfer_rate = stats.total_bytes / duration if duration > 0 else 0
     result: dict = {
         # Lets `pywrkr compare` reject files it cannot read. Files written before
         # this key existed have the same shape and are read as version 1.
         "schema_version": SCHEMA_VERSION,
+        "pywrkr_version": _pywrkr_version(),
         "duration_sec": round(duration, 3),
         "connections": connections,
         "total_requests": stats.total_requests,
         "total_errors": stats.errors,
+        "successful_requests": successful,
         "requests_per_sec": round(rps, 2),
+        "successful_requests_per_sec": round(successful / duration if duration > 0 else 0, 2),
         "transfer_per_sec_bytes": round(transfer_rate, 2),
         "total_bytes": stats.total_bytes,
         "content_length_errors": stats.content_length_errors,
@@ -719,6 +756,8 @@ def build_results_dict(
         # by merge_stats(); see normalize_timeline.
         "rps_timeline": [[round(ts, 3), count] for ts, count in stats.rps_timeline],
     }
+    if started_at is not None:
+        result["started_at"] = started_at
     if config is not None:
         # Snapshot of what was asked for, so `pywrkr compare` can tell whether
         # two runs are even comparable.
@@ -891,6 +930,7 @@ def generate_gatling_html_report(
     config: BenchmarkConfig | None = None,
     rate_limiter: RateLimiter | None = None,
     start_time: float = 0.0,
+    started_at: str | None = None,
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
@@ -1010,7 +1050,8 @@ def generate_gatling_html_report(
 
     url = loggable_url(config.url) if config else "N/A"
     method = config.method if config else "GET"
-    timestamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # The run start (with its UTC offset) when known; the report time otherwise.
+    timestamp = started_at or datetime.now().astimezone().isoformat(timespec="seconds")
 
     # Inline SVG charts; each point carries a <title> tooltip.
     hist_svg = bar_chart(
@@ -1517,6 +1558,7 @@ def run_baseline_gate(
     config: BenchmarkConfig,
     rate_limiter: "RateLimiter | None" = None,
     file: TextIO | None = None,
+    started_at: str | None = None,
 ) -> int:
     """Write ``--save-baseline`` and apply ``--baseline`` in one pass.
 
@@ -1540,7 +1582,9 @@ def run_baseline_gate(
         return 0
 
     out = file if file is not None else sys.stdout
-    results = build_results_dict(stats, duration, connections, config, rate_limiter)
+    results = build_results_dict(
+        stats, duration, connections, config, rate_limiter, started_at=started_at
+    )
 
     if config.save_baseline:
         try:
@@ -1761,7 +1805,8 @@ def _print_console_results(
         mode = f"{config.num_requests} requests"
     else:
         mode = f"{config.duration}s duration"
-    print(f"\n  Mode:              {mode}", file=out)
+    print(f"\n  Target:            {loggable_url(config.url)}", file=out)
+    print(f"  Mode:              {mode}", file=out)
     print(f"  Duration:          {format_duration(duration)}", file=out)
     if config.users:
         print(f"  Virtual Users:     {config.users}", file=out)
@@ -1789,6 +1834,9 @@ def _print_console_results(
     else:
         print(f"  Total Requests:    {stats.total_requests:,}", file=out)
     print(f"  Total Errors:      {stats.errors:,}", file=out)
+    if stats.http_versions:
+        mix = ", ".join(f"{ver}: {n:,}" for ver, n in sorted(stats.http_versions.items()))
+        print(f"  HTTP Versions:     {mix}", file=out)
     if stats.total_requests > 0:
         ok = max(stats.total_requests - stats.errors, 0)
         print(
@@ -1947,6 +1995,7 @@ def _write_output_files(
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
+    started_at: str | None = None,
 ) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
 
@@ -1974,7 +2023,9 @@ def _write_output_files(
             ok = False
 
     if config.json_output:
-        results = build_results_dict(stats, duration, connections, config, rate_limiter)
+        results = build_results_dict(
+            stats, duration, connections, config, rate_limiter, started_at=started_at
+        )
         if write_output(
             "JSON results",
             config.json_output,
@@ -1990,7 +2041,7 @@ def _write_output_files(
 
     if config.html_report:
         html = generate_gatling_html_report(
-            stats, duration, connections, config, rate_limiter, start_time
+            stats, duration, connections, config, rate_limiter, start_time, started_at
         )
         if write_output(
             "HTML report",
@@ -2012,6 +2063,7 @@ def print_results(
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
+    started_at: str | None = None,
 ) -> bool:
     """Print full benchmark results to stdout and write any configured output files.
 
@@ -2021,7 +2073,9 @@ def print_results(
         own threshold and baseline gates.
     """
     _print_console_results(stats, duration, connections, start_time, config, rate_limiter, file)
-    return _write_output_files(stats, duration, connections, start_time, config, rate_limiter, file)
+    return _write_output_files(
+        stats, duration, connections, start_time, config, rate_limiter, file, started_at
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2126,7 +2180,7 @@ def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
     """Build a JSON-serializable dict for multi-URL results."""
     endpoints = []
     for i, r in enumerate(results, 1):
-        entry = build_results_dict(r.stats, r.duration, 0)
+        entry = build_results_dict(r.stats, r.duration, 0, started_at=r.started_at)
         entry["index"] = i
         entry["url"] = loggable_url(r.url)
         entry["method"] = r.method
