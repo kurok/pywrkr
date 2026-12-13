@@ -165,3 +165,65 @@ class TestCompareStrictConfig:
     def test_url_is_not_compared(self):
         base = {"config": {"url": "http://a/x"}}
         assert config_differences(base, {"config": {"url": "http://b/y"}}) == []
+
+
+class TestThreadsAndDistributedSnapshot:
+    def test_threads_is_null_where_it_is_ignored(self):
+        users = BenchmarkConfig(url="http://h/", connections=1, users=2, duration=1.0, threads=3)
+        assert build_results_dict(_stats(), 1.0, 2, users)["config"]["threads"] is None
+        plain = BenchmarkConfig(url="http://h/", connections=1, duration=1.0, threads=3)
+        assert build_results_dict(_stats(), 1.0, 1, plain)["config"]["threads"] == 3
+
+    def test_compare_skips_a_null_threads(self):
+        assert config_differences({"config": {"threads": None}}, {"config": {"threads": 4}}) == []
+        assert config_differences({"config": {"threads": 4}}, {"config": {"threads": None}}) == []
+
+    def test_master_snapshot_records_the_run_threads_and_timeout(self, tmp_path):
+        import asyncio
+
+        from pywrkr.distributed import run_master, run_worker_node
+
+        port = socket.socket()
+        port.bind(("127.0.0.1", 0))
+        master_port = port.getsockname()[1]
+        port.close()
+        out = tmp_path / "m.json"
+        with CollectorReceiver() as server:
+            config = BenchmarkConfig(
+                url=f"{server.url}/",
+                connections=1,
+                duration=1.0,
+                threads=1,
+                timeout_sec=5.0,
+                json_output=str(out),
+            )
+
+            async def go():
+                ready = asyncio.Event()
+                master = asyncio.create_task(
+                    run_master(config, "127.0.0.1", master_port, 1, ready=ready)
+                )
+                await asyncio.wait_for(ready.wait(), timeout=10)
+                await run_worker_node("127.0.0.1", master_port)
+                await master
+
+            asyncio.run(go())
+        cfg = json.loads(out.read_text())["config"]
+        assert cfg["threads"] == 1
+        assert cfg["timeout_sec"] == 5.0
+
+
+def test_autofind_json_carries_version_and_start(tmp_path):
+    from pywrkr.config import AutofindConfig
+    from pywrkr.workers import _write_autofind_json
+
+    path = tmp_path / "a.json"
+    _write_autofind_json(
+        AutofindConfig(url="http://h/", json_output=str(path)),
+        [],
+        None,
+        "2026-12-13T10:00:00+02:00",
+    )
+    data = json.loads(path.read_text())
+    assert data["pywrkr_version"] == pywrkr.__version__
+    assert data["started_at"] == "2026-12-13T10:00:00+02:00"

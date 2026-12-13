@@ -37,6 +37,7 @@ from pywrkr.reporting import (
     RICH_AVAILABLE,
     OutputWriteError,
     _format_latency_short,
+    _pywrkr_version,
     aggregate_breakdowns,
     all_requests_failed,
     compute_percentiles,
@@ -2139,6 +2140,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
             f"step_multiplier ({config.step_multiplier}) must be > 1.0; "
             "values <= 1.0 cause the autofind ramp to never terminate"
         )
+    started_at = started_at_now()
     if config.start_users < 1:
         raise ValueError(f"start_users ({config.start_users}) must be >= 1")
 
@@ -2215,7 +2217,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
         # Reached max_users without failure
         print_autofind_summary(steps, last_good)
         if config.json_output:
-            _write_autofind_json(config, steps, last_good)
+            _write_autofind_json(config, steps, last_good, started_at)
         return steps
 
     # Phase 2: Binary search refinement between last_good and first_bad
@@ -2245,15 +2247,19 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
 
     print_autofind_summary(steps, last_good)
     if config.json_output:
-        _write_autofind_json(config, steps, last_good)
+        _write_autofind_json(config, steps, last_good, started_at)
     return steps
 
 
 def _write_autofind_json(
-    config: AutofindConfig, steps: list[StepResult], max_users: int | None
+    config: AutofindConfig,
+    steps: list[StepResult],
+    max_users: int | None,
+    started_at: str | None = None,
 ) -> None:
     """Write autofind results to a JSON file."""
-    data = {
+    data: dict = {
+        "pywrkr_version": _pywrkr_version(),
         "url": loggable_url(config.url),
         "max_error_rate": config.max_error_rate,
         "max_p95": config.max_p95,
@@ -2277,6 +2283,8 @@ def _write_autofind_json(
             for s in steps
         ],
     }
+    if started_at is not None:
+        data["started_at"] = started_at
     if config.json_output is None:
         return
     try:

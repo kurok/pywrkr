@@ -527,7 +527,7 @@ Use `--json results.json` to save structured results:
     "url": "https://api.example.com/v1/items",
     "url_host": "api.example.com",
     "keep_alive": true,
-    "threads": 1,
+    "threads": 4,
     "timeout_sec": 30.0
   }
 }
@@ -538,7 +538,10 @@ ISO-8601 with UTC offset; omitted when unknown), `successful_requests` (`total_r
 `total_errors`, never below 0) and `successful_requests_per_sec`. `requests_per_sec` still counts
 every request, failed ones included, so an all-failed run has `requests_per_sec > 0` and
 `successful_requests_per_sec == 0`. `config` also records the target as `url` (credentials and the
-query string are redacted, as in every report), `keep_alive`, `threads` and `timeout_sec`. The
+query string are redacted, as in every report), `keep_alive`, `threads` and `timeout_sec`. `threads`
+is the number of worker groups (`-t`), not OS threads; it is `null` in user-simulation and WebSocket
+modes, which ignore it, and `compare` does not compare a `null`. The autofind JSON also carries
+`pywrkr_version` and `started_at`. The
 example shows the new keys with the existing ones abridged.
 
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is

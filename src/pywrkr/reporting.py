@@ -696,7 +696,10 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         # Load shape. `compare --strict-config` checks these so a baseline taken
         # with different keep-alive, thread or timeout settings is flagged.
         "keep_alive": bool(config.keepalive),
-        "threads": config.threads,
+        # Worker groups for run_benchmark; user and WebSocket modes ignore it.
+        "threads": None
+        if config.users is not None or config.websocket is not None
+        else config.threads,
         "timeout_sec": config.timeout_sec,
         # Whether bodies were read. Two runs that differ here are not measuring
         # the same thing -- total_bytes counts only what was read, and the

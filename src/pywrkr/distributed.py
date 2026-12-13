@@ -1451,6 +1451,10 @@ async def run_master(
         duration=config.duration,
         method=config.method,
         keepalive=config.keepalive,
+        # Recorded in the merged JSON and baseline, so they must be the run's
+        # values, not the defaults.
+        threads=config.threads,
+        timeout_sec=config.timeout_sec,
         users=config.users,
         ramp_up=config.ramp_up,
         think_time=config.think_time,
