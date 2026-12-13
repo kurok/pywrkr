@@ -402,7 +402,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | `-H` | `--header` | Custom header, e.g. `-H "Content-Type: application/json"` (repeatable) |
 | `-b` | `--body` | Request body string |
 | `-p` | `--post-file` | File containing POST body data |
-| `-A` | `--basic-auth` | Basic HTTP auth as `user:pass` |
+| `-A` | `--basic-auth` | Basic HTTP auth as `user:pass` (the password may be empty: `user:`); a value with no `:` is refused |
 | `-C` | `--cookie` | Cookie as `name=value` (repeatable) — always sent, in every mode |
 | | `--no-session-cookies` | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar |
 | | `--http2` | Use the HTTP/2 backend (needs `pywrkr[http2]`). `-c` then bounds concurrent streams, not connections |
@@ -417,7 +417,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--no-keepalive` | Disable keep-alive |
 | | `--no-read-body` | Release the connection instead of reading the response body (opt-in; changes what latency and `total_bytes` measure — see [Skipping the Response Body](#skipping-the-response-body)) |
 | `-l` | `--verify-length` | Verify response Content-Length consistency |
-| `-v` | `--verbosity` | 0=quiet, 2=warnings, 3=status codes, 4=full detail |
+| `-v` | `--verbosity` | 0=quiet (default; 1 is the same), 2=warnings, 3=status codes, 4=headers+body info (0-4) |
 | | `--timeout` | Request timeout in seconds (default: 30) |
 | `-e` | `--csv` | Write CSV percentile table to file |
 | `-w` | `--html` | Print results as HTML table |
@@ -1897,7 +1897,7 @@ pywrkr --url-file urls.txt -c 50 -d 30
 
 | Flag | Description |
 |------|-------------|
-| `--url-file` | Path to file containing URLs to test (one per line) |
+| `--url-file` | Path to file containing URLs to test, one `[METHOD] URL` per line. A space in a URL must be written as `%20`; any other text after the URL is an error |
 
 Requests are distributed across all URLs. Results include per-URL breakdowns alongside aggregate statistics.
 

@@ -111,6 +111,51 @@ def check_url_scheme(url: object, context: str = "", extra_schemes: tuple[str, .
         raise ValueError(f"Invalid URL scheme{context}: {shown}. Use {wanted}")
 
 
+def check_basic_auth(value: object) -> None:
+    """Refuse a ``--basic-auth`` value that is not ``user:pass``.
+
+    RFC 7617 splits the credentials on the first colon, so ``user:``, ``:pass``,
+    ``:`` and ``user:pa:ss`` are all valid. The value is never echoed: it holds
+    a password.
+
+    Raises:
+        ValueError: *value* is not a string or has no ``:``.
+    """
+    if not isinstance(value, str) or ":" not in value:
+        raise ValueError("--basic-auth (-A) expects user:pass (no ':' found)")
+
+
+def check_verbosity(value: object) -> None:
+    """Refuse a verbosity level outside 0-4 (a bool or a non-int is refused too).
+
+    Raises:
+        ValueError: *value* is not an int from 0 to 4.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+        raise ValueError(f"--verbosity (-v) must be between 0 and 4, got {value}")
+
+
+def check_url_chars(url: object, context: str = "") -> None:
+    """Refuse a URL that holds whitespace or a control character.
+
+    A space is percent-encoded by the HTTP client, but a tab or newline is
+    dropped silently, so the request goes to a different URL than the one typed.
+    The message gives the position only, never the URL, because a URL can hold
+    credentials. Anything that is not a string is left to the scheme check.
+
+    Raises:
+        ValueError: *url* has a character with a code of 0x20 or less, or 0x7f.
+    """
+    if not isinstance(url, str):
+        return
+    for position, char in enumerate(url):
+        if ord(char) <= 0x20 or ord(char) == 0x7F:
+            raise ValueError(
+                f"URL{context} contains whitespace or a control character at position "
+                f"{position}; percent-encode it (a space is %20)"
+            )
+
+
 T = TypeVar("T")
 
 # ---------------------------------------------------------------------------
@@ -1186,6 +1231,10 @@ def load_scenario(path: str) -> Scenario:
                 hold=step_data.get("hold", 0.0) or 0.0,
             )
         )
+
+    for i, step in enumerate(steps):
+        if isinstance(step.path, str) and "${" not in step.path:
+            check_url_chars(step.path, f" in scenario step {i} path")
 
     feeders = parse_data_spec(data.get("data"), os.path.dirname(os.path.abspath(path)))
     # Not strict about unknown data sets yet: --data may still supply one.
