@@ -222,6 +222,10 @@ class StreamingExporter:
         keep_samples: bool = False,
         max_samples: int = _MAX_WIRE_SAMPLES,
     ) -> None:
+        # Its debug tracebacks can quote a credentialed endpoint.
+        from pywrkr.reporting import _install_otel_log_redaction
+
+        _install_otel_log_redaction()
         self._config = config
         self._all_stats = all_stats
         self._interval = max(interval, MIN_EXPORT_INTERVAL)

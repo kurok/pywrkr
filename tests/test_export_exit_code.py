@@ -506,3 +506,116 @@ def test_otel_export_failure_logs_never_contain_the_secrets(caplog, monkeypatch)
     assert text.strip()
     assert "PWSECRET" not in text
     assert "SEKRET" not in text
+
+
+class TestOtelTracebackRedaction:
+    """The log filter also covers tracebacks and stack info (#378)."""
+
+    LOGGERS = (
+        "opentelemetry.exporter.otlp.proto.http",
+        "opentelemetry.sdk.metrics._internal.export",
+        "opentelemetry.sdk.metrics._internal",
+        "pywrkr.streaming",
+    )
+    SECRET_URL = "http://u:PWSECRET@h/v1/metrics?token=SEKRET"
+
+    @staticmethod
+    def _logged_exception(name, secret_url=None):
+        import logging
+
+        try:
+            raise RuntimeError(secret_url or "boom")
+        except RuntimeError:
+            logging.getLogger(name).debug("failed", exc_info=True, stack_info=True)
+
+    def test_raising_exporter_leaks_nothing(self, caplog, monkeypatch):
+        pytest.importorskip("opentelemetry.sdk.metrics")
+        import io
+        import logging
+
+        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+
+        from pywrkr.reporting import export_to_otel
+
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "1")
+
+        def boom(self, *a, **k):
+            raise RuntimeError(self_url)
+
+        self_url = self.SECRET_URL
+        monkeypatch.setattr(OTLPMetricExporter, "export", boom)
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        try:
+            with caplog.at_level(logging.DEBUG):
+                export_to_otel({"total_requests": 1, "duration_sec": 1.0}, self.SECRET_URL, {}, [])
+        finally:
+            root.removeHandler(handler)
+        out = stream.getvalue()
+        assert "RuntimeError" in out and "Traceback" in out
+        texts = [caplog.text, out]
+        for r in caplog.records:
+            texts += [r.getMessage(), r.exc_text or "", r.stack_info or ""]
+        for t in texts:
+            assert "PWSECRET" not in t and "SEKRET" not in t
+
+    def test_install_is_idempotent(self):
+        import logging
+
+        from pywrkr.reporting import _install_otel_log_redaction, _RedactUrlsFilter
+
+        _install_otel_log_redaction()
+        _install_otel_log_redaction()
+        for name in self.LOGGERS:
+            filters = logging.getLogger(name).filters
+            assert sum(isinstance(f, _RedactUrlsFilter) for f in filters) == 1
+
+    def test_clean_exception_keeps_exc_info(self, caplog):
+        import logging
+
+        from pywrkr.reporting import _install_otel_log_redaction
+
+        _install_otel_log_redaction()
+        with caplog.at_level(logging.DEBUG):
+            self._logged_exception("pywrkr.streaming")
+        rec = [r for r in caplog.records if r.getMessage() == "failed"][-1]
+        assert rec.exc_info is not None
+
+    def test_unrelated_logger_is_untouched(self, caplog):
+        import logging
+
+        from pywrkr.reporting import _install_otel_log_redaction
+
+        _install_otel_log_redaction()
+        with caplog.at_level(logging.DEBUG):
+            self._logged_exception("some.unrelated.logger", self.SECRET_URL)
+        rec = [r for r in caplog.records if r.name == "some.unrelated.logger"][-1]
+        assert rec.exc_info is not None
+        assert "PWSECRET" in caplog.text
+
+    def test_streaming_debug_traceback_is_redacted(self, caplog):
+        import asyncio
+        import logging
+
+        from pywrkr.config import BenchmarkConfig
+        from pywrkr.streaming import StreamingExporter
+
+        async def make():
+            return StreamingExporter(BenchmarkConfig(url="http://x/"), [], 1.0)
+
+        asyncio.run(make())
+        with caplog.at_level(logging.DEBUG, logger="pywrkr.streaming"):
+            self._logged_exception("pywrkr.streaming", self.SECRET_URL)
+        assert "RuntimeError" in caplog.text
+        assert "PWSECRET" not in caplog.text and "SEKRET" not in caplog.text
+
+    def test_unformattable_exc_info_does_not_raise(self):
+        import logging
+
+        from pywrkr.reporting import _RedactUrlsFilter
+
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "m", None, None)
+        rec.exc_info = ("not", "a", "tuple")  # type: ignore[assignment]
+        assert _RedactUrlsFilter().filter(rec) is True
