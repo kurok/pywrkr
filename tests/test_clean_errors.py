@@ -1,0 +1,324 @@
+"""Clean errors for unwritable output files and a bad --ca-bundle (#358)."""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pytest
+
+import pywrkr
+from pywrkr.backends import CABundleError, ssl_context_from, validate_ca_bundle
+from pywrkr.config import BenchmarkConfig, SSLConfig, WorkerStats
+from pywrkr.distributed import check_worker_target
+from pywrkr.main import main
+from pywrkr.openapi_import import SpecError, _fetch_remote
+from pywrkr.reporting import _write_output_files, print_results, write_output
+from tests.test_tls import OPENSSL, make_test_ca
+
+CAN_RESTRICT = os.name != "nt" and (not hasattr(os, "geteuid") or os.geteuid() != 0)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def server():
+    httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/"
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join(5)
+
+
+@pytest.fixture
+def ro_dir(tmp_path):
+    if not CAN_RESTRICT:
+        pytest.skip("needs a non-root POSIX user to make a directory read-only")
+    d = tmp_path / "ro"
+    d.mkdir()
+    d.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    yield d
+    d.chmod(stat.S_IRWXU)
+
+
+def run_cli(argv, capsys):
+    with patch.object(sys, "argv", ["pywrkr", *argv]):
+        with pytest.raises(SystemExit) as exc:
+            main()
+    out, err = capsys.readouterr()
+    assert "Traceback" not in err
+    return exc.value.code, out, err
+
+
+def test_write_output_returns_false_and_prints(capsys):
+    def boom():
+        raise PermissionError(13, "Permission denied")
+
+    assert write_output("JSON results", "/x/y.json", boom) is False
+    err = capsys.readouterr().err
+    assert err == "Error: cannot write JSON results to /x/y.json: Permission denied\n"
+    assert write_output("JSON results", "/x/y.json", lambda: None) is True
+
+
+def test_write_output_does_not_swallow_value_errors():
+    def bad():
+        raise ValueError("Out of range float values are not JSON compliant")
+
+    with pytest.raises(ValueError):
+        write_output("JSON results", "/x", bad)
+
+
+def _stats() -> WorkerStats:
+    s = WorkerStats()
+    s.total_requests = 1
+    s.latencies = [0.01]
+    return s
+
+
+def test_write_output_files_keeps_writing_after_a_failure(tmp_path, capsys):
+    csv_path = tmp_path / "p.csv"
+    config = BenchmarkConfig(
+        url="http://x/", json_output=str(tmp_path / "missing" / "r.json"), csv_output=str(csv_path)
+    )
+    ok = _write_output_files(_stats(), 1.0, 1, 0.0, config, file=StringIO())
+    assert ok is False
+    assert csv_path.exists()
+    assert "cannot write JSON results" in capsys.readouterr().err
+
+
+def test_print_results_returns_true_when_fine(tmp_path):
+    config = BenchmarkConfig(url="http://x/", json_output=str(tmp_path / "r.json"))
+    assert print_results(_stats(), 1.0, 1, 0.0, config, file=StringIO()) is True
+
+
+@pytest.mark.skipif(OPENSSL is None, reason="needs openssl")
+class TestValidateCaBundle(unittest.TestCase):
+    def test_cases(self):
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            ca = make_test_ca(d)
+            validate_ca_bundle(str(ca))
+            bogus = d / "bogus.txt"
+            bogus.write_text("not a certificate\n")
+            for path, reason in (
+                (str(d / "nope.pem"), "no such file"),
+                (str(d), "directory"),
+                (str(bogus), "not a valid CA bundle"),
+            ):
+                with self.subTest(path=path):
+                    with self.assertRaises(CABundleError) as ctx:
+                        validate_ca_bundle(path, "--ca-bundle")
+                    self.assertTrue(str(ctx.exception).startswith(f"--ca-bundle {path}: "))
+                    self.assertIn(reason, str(ctx.exception))
+                    with self.assertRaises(CABundleError):
+                        ssl_context_from(SSLConfig(verify=True, ca_bundle=path))
+
+    def test_run_raises_cabundle_error(self):
+        with self.assertRaises(CABundleError):
+            pywrkr.run(
+                "https://127.0.0.1:1/",
+                duration=0.2,
+                ssl_config=SSLConfig(verify=True, ca_bundle="/nope.pem"),
+            )
+
+    def test_fetch_remote_raises_spec_error(self):
+        with self.assertRaises(SpecError) as ctx:
+            _fetch_remote(
+                "https://127.0.0.1:1/spec.json", SSLConfig(verify=True, ca_bundle="/nope.pem")
+            )
+        self.assertIn("no such file", str(ctx.exception))
+
+    def test_worker_refuses_a_bad_bundle_only_when_it_would_use_it(self):
+        bad = SSLConfig(verify=True, ca_bundle="/only/on/master.pem")
+        with self.assertRaises(CABundleError):
+            check_worker_target(BenchmarkConfig(url="https://10.0.0.1/", ssl_config=bad))
+        check_worker_target(BenchmarkConfig(url="http://10.0.0.1/", ssl_config=bad))
+        check_worker_target(
+            BenchmarkConfig(
+                url="https://10.0.0.1/", ssl_config=SSLConfig(verify=False, ca_bundle="/x.pem")
+            )
+        )
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["--json", "--csv", "--html-report"])
+def test_preflight_missing_parent_directory(flag, server, capsys):
+    code, out, err = run_cli([server, "-n", "5", flag, "/nonexistent-dir-358/x"], capsys)
+    assert code == 1
+    assert "parent directory does not exist" in err
+    assert "Requests per second" not in out and "Total Requests" not in out
+
+
+def test_runtime_write_failure_keeps_report_and_exits_1(server, ro_dir, capsys):
+    target = ro_dir / "r.json"
+    code, out, err = run_cli([server, "-n", "5", "--json", str(target)], capsys)
+    assert code == 1
+    assert "Total Requests" in out or "Requests" in out
+    assert f"Error: cannot write JSON results to {target}" in err
+
+
+def test_threshold_breach_beats_write_failure(server, ro_dir, capsys):
+    target = ro_dir / "r.json"
+    code, out, err = run_cli(
+        [server, "-n", "5", "--json", str(target), "--threshold", "p95 < 0.0001ms"], capsys
+    )
+    assert code == 2
+    assert "cannot write JSON results" in err
+    assert "p95" in out
+
+
+def test_users_mode_write_failure(server, ro_dir, capsys):
+    target = ro_dir / "r.csv"
+    code, out, err = run_cli([server, "-u", "2", "-d", "1", "--csv", str(target)], capsys)
+    assert code == 1
+    assert "cannot write CSV percentile data" in err
+
+
+def test_html_report_write_failure(server, ro_dir, capsys):
+    code, _, err = run_cli([server, "-n", "5", "--html-report", str(ro_dir / "r.html")], capsys)
+    assert code == 1
+    assert "cannot write HTML report" in err
+
+
+def test_url_file_write_failure_reported_once(server, ro_dir, tmp_path, capsys):
+    url_file = tmp_path / "urls.txt"
+    url_file.write_text(f"{server}a\n{server}b\n")
+    target = ro_dir / "r.json"
+    code, _, err = run_cli(["--url-file", str(url_file), "-n", "3", "--json", str(target)], capsys)
+    assert code == 1
+    assert err.count("cannot write JSON results") == 1
+
+
+def test_autofind_write_failure(server, ro_dir, capsys):
+    target = ro_dir / "r.json"
+    code, _, err = run_cli(
+        [
+            "--autofind",
+            server,
+            "--start-users",
+            "1",
+            "--max-users",
+            "2",
+            "--step-duration",
+            "1",
+            "--json",
+            str(target),
+        ],
+        capsys,
+    )
+    assert code in (1, 2)
+    assert "cannot write JSON results" in err
+
+
+@pytest.mark.skipif(OPENSSL is None, reason="needs openssl")
+@pytest.mark.parametrize("kind", ["missing", "dir", "bogus"])
+def test_bad_ca_bundle_with_https_exits_1(kind, tmp_path, capsys):
+    path = {
+        "missing": tmp_path / "nope.pem",
+        "dir": tmp_path,
+        "bogus": tmp_path / "bogus.txt",
+    }[kind]
+    if kind == "bogus":
+        path.write_text("junk\n")
+    code, out, err = run_cli(
+        ["https://127.0.0.1:1/", "-n", "1", "--ssl-verify", "--ca-bundle", str(path)], capsys
+    )
+    assert code == 1
+    assert f"Error: --ca-bundle {path}: " in err
+    assert "Total Requests" not in out
+
+
+def test_bad_ca_bundle_from_env_names_the_variable(monkeypatch, capsys):
+    monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
+    code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
+    assert code == 1
+    assert "Error: PYWRKR_CA_BUNDLE /nope.pem: no such file" in err
+
+
+def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
+    code, _, err = run_cli([server, "-n", "3", "--ssl-verify", "--ca-bundle", "/nope.pem"], capsys)
+    assert code == 0
+    assert "--ca-bundle" not in err
+    code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ca-bundle", "/nope.pem"], capsys)
+    assert "--ca-bundle /nope.pem" not in err
+
+
+@pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
+def test_url_file_csv_html_failure_reported_once(flag, kind, server, ro_dir, tmp_path, capsys):
+    url_file = tmp_path / "urls.txt"
+    url_file.write_text(f"{server}a\n{server}b\n{server}c\n")
+    target = ro_dir / "out"
+    code, _, err = run_cli(["--url-file", str(url_file), "-n", "3", flag, str(target)], capsys)
+    assert code == 1
+    assert err.count(f"cannot write {kind}") == 1
+
+
+def test_scenario_wss_step_under_http_base_checks_the_bundle(server, tmp_path, capsys):
+    scenario = tmp_path / "s.json"
+    scenario.write_text(
+        '{"base_url": "%s", "steps": [{"ws": "wss://127.0.0.1:1/x"}]}' % server.rstrip("/")
+    )
+    code, _, err = run_cli(
+        [
+            "--scenario",
+            str(scenario),
+            "-u",
+            "1",
+            "-d",
+            "1",
+            "--ssl-verify",
+            "--ca-bundle",
+            "/nope.pem",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "Error: --ca-bundle /nope.pem: no such file" in err
+
+
+def test_mid_run_ca_bundle_error_is_a_clean_exit(server, capsys):
+    async def boom(config):
+        raise CABundleError("ca_bundle /gone.pem: no such file")
+
+    with patch("pywrkr.main.run_benchmark", boom):
+        code, _, err = run_cli([server, "-n", "1"], capsys)
+    assert code == 1
+    assert "Error: ca_bundle /gone.pem: no such file" in err
+
+
+def test_save_baseline_preflight(server, capsys):
+    code, _, err = run_cli(
+        [server, "-n", "1", "--save-baseline", "/nonexistent-358/b.json"], capsys
+    )
+    assert code == 1
+    assert "parent directory does not exist" in err
+
+
+def test_missing_env_bundle_is_reported_once(monkeypatch, caplog, capsys):
+    monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
+    code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
+    assert code == 1
+    assert "PYWRKR_CA_BUNDLE path does not exist" not in caplog.text + err

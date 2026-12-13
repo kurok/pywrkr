@@ -56,6 +56,7 @@ __all__ = [
     "BackendResponse",
     "BackendSession",
     "BackendUnavailableError",
+    "CABundleError",
     "HttpxBackend",
     "create_backend",
     "http2_available",
@@ -133,6 +134,7 @@ __all__ = [
     "print_autofind_summary",
     "print_multi_url_summary",
     "build_multi_url_json",
+    "OutputWriteError",
     "aggregate_breakdowns",
     # pywrkr.workers
     "merge_stats",
@@ -184,6 +186,7 @@ from pywrkr.backends import (
     BackendResponse,
     BackendSession,
     BackendUnavailableError,
+    CABundleError,
     HttpxBackend,
     create_backend,
     http2_available,
@@ -255,6 +258,7 @@ from pywrkr.multi_url import (
 from pywrkr.reporting import (
     OTEL_AVAILABLE,
     RICH_AVAILABLE,
+    OutputWriteError,
     aggregate_breakdowns,
     build_multi_url_json,
     build_results_dict,

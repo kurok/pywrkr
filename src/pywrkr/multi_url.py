@@ -7,7 +7,10 @@ from dataclasses import dataclass, replace
 
 from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
 from pywrkr.reporting import (
+    OutputWriteError,
+    _reported_write_failures,
     build_multi_url_json,
+    output_write_message,
     print_multi_url_summary,
     write_json_output,
 )
@@ -82,7 +85,23 @@ async def run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
 ) -> list[MultiUrlResult]:
-    """Run benchmarks sequentially for each URL and collect results."""
+    """Run benchmarks sequentially for each URL and collect results.
+
+    Raises:
+        OutputWriteError: The combined ``--json`` file could not be written; the
+            results are in its ``result`` attribute.
+    """
+    token = _reported_write_failures.set(set())
+    try:
+        return await _run_multi_url(url_entries, base_config)
+    finally:
+        _reported_write_failures.reset(token)
+
+
+async def _run_multi_url(
+    url_entries: list[UrlEntry],
+    base_config: BenchmarkConfig,
+) -> list[MultiUrlResult]:
     results: list[MultiUrlResult] = []
 
     for i, entry in enumerate(url_entries, 1):
@@ -105,6 +124,10 @@ async def run_multi_url(
             tags=dict(base_config.tags),
             thresholds=list(base_config.thresholds),
             ssl_config=replace(base_config.ssl_config),
+            # The combined file is written once, below. Leaving the path on the
+            # endpoint would rewrite it per endpoint with that endpoint's data
+            # (the last write wins anyway) and report a bad path once per URL.
+            json_output=None,
         )
 
         start = time.monotonic()
@@ -130,7 +153,13 @@ async def run_multi_url(
     # JSON output
     if base_config.json_output:
         data = build_multi_url_json(results)
-        write_json_output(base_config.json_output, data)
+        try:
+            write_json_output(base_config.json_output, data)
+        except OSError as exc:
+            raise OutputWriteError(
+                output_write_message("JSON results", base_config.json_output, exc),
+                result=results,
+            ) from exc
         logger.info("  JSON results written to: %s", base_config.json_output)
 
     return results

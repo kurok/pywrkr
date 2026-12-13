@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from pywrkr.backends import HTTP2_INSTALL_HINT, http2_available
+from pywrkr.backends import HTTP2_INSTALL_HINT, http2_available, validate_ca_bundle
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
     DEFAULT_CONNECTIONS,
@@ -249,10 +249,20 @@ def check_worker_target(config: BenchmarkConfig) -> None:
         config: The configuration received from the master.
 
     Raises:
-        ValueError: A URL in *config* is one the worker will not contact.
+        ValueError: A URL in *config* is one the worker will not contact, or
+            (``CABundleError``) the CA bundle for a verified TLS target cannot
+            be loaded on this node.
     """
     check_url_scheme(config.url, " from master")
     _warn_if_link_local(config.url, "target")
+    # The bundle is the master's setting. It is read here only when this run
+    # would open it: a TLS target with verification on.
+    if (
+        config.ssl_config.verify
+        and config.ssl_config.ca_bundle
+        and urlparse(config.url).scheme.lower() in ("https", "wss")
+    ):
+        validate_ca_bundle(config.ssl_config.ca_bundle, "ca_bundle from master")
     if config.scenario is not None:
         base = urlparse(config.url)
         for i, step in enumerate(config.scenario.steps, 1):
@@ -1465,7 +1475,7 @@ async def run_master(
     # Worker timelines are rebased to per-worker [0, duration) offsets in
     # merge_worker_stats, so the master buckets them from start=0.0 rather than
     # against its own (unrelated) monotonic clock.
-    print_results(
+    outputs_ok = print_results(
         merged,
         actual_duration,
         report_config.connections,
@@ -1518,6 +1528,11 @@ async def run_master(
             merged.errors,
             merged.total_requests,
         )
+        exit_code = max(exit_code, 1)
+
+    # An unwritable output file was reported by print_results; it fails the
+    # run only after the gates above.
+    if not outputs_ok:
         exit_code = max(exit_code, 1)
 
     return merged, exit_code

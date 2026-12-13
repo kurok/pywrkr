@@ -198,9 +198,12 @@ def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
     context: "ssl_module.SSLContext | None" = None
     if urlparse(url).scheme == "https":
         if ssl_config is not None:
-            from pywrkr.backends import ssl_context_from
+            from pywrkr.backends import CABundleError, ssl_context_from
 
-            context = ssl_context_from(ssl_config)
+            try:
+                context = ssl_context_from(ssl_config)
+            except CABundleError as e:
+                raise SpecError(str(e)) from None
         else:
             context = ssl_module.create_default_context()
     request = urllib.request.Request(url, headers={"Accept": "application/json, text/yaml, */*"})

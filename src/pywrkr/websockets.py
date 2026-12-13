@@ -568,8 +568,9 @@ async def run_websocket_benchmark(
     merged_ws.peak_concurrent = fleet.peak
     merged.ws = merged_ws
 
+    outputs_ok = True
     if not quiet:
-        print_results(merged, duration, count, start_time, config)
+        outputs_ok = print_results(merged, duration, count, start_time, config)
 
     exit_code = 0
     if config.thresholds:
@@ -584,6 +585,10 @@ async def run_websocket_benchmark(
         exit_code = baseline_code
 
     if worker_crashed:
+        exit_code = max(exit_code, 1)
+
+    # Reported by print_results; it fails the run only after the gates above.
+    if not outputs_ok:
         exit_code = max(exit_code, 1)
 
     # Every socket failing its handshake is a failed run, not a clean one that

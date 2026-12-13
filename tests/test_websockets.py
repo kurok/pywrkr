@@ -736,6 +736,19 @@ class TestWebSocketBenchmark(WsServerCase):
         self.assertNotIn("Keep-Alive", text)
 
 
+class TestWebSocketOutputFailure(WsServerCase):
+    async def test_an_unwritable_json_path_exits_1_not_a_traceback(self):
+        config = self.config(
+            "/echo", ws_messages=["x"], ws_message_interval=0.05, json_output="/nonexistent-358/x"
+        )
+        config._quiet = False
+        with patch("sys.stderr") as err:
+            _, exit_code = await run_websocket_benchmark(config, install_signal_handlers=False)
+        self.assertEqual(exit_code, 1)
+        written = "".join(c.args[0] for c in err.write.call_args_list)
+        self.assertIn("cannot write JSON results to /nonexistent-358/x", written)
+
+
 class TestRttResync(WsServerCase):
     """One slow reply must not skew every RTT that follows it."""
 
