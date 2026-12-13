@@ -636,16 +636,22 @@ class HttpxSession(BackendSession):
         request = self._client.build_request(
             method, url, headers=headers, content=body, timeout=timeout
         )
-        if self._collect_phases and trace_ctx is not None:
-            response = await self._send_streaming(request)
-        else:
-            resp = await self._client.send(request)
-            response = BackendResponse(
-                status=resp.status_code,
-                body=resp.content,
-                headers=dict(resp.headers),
-                http_version=normalize_http_version(resp.http_version),
-            )
+        # httpx.Timeout caps each phase (connect, write, read, pool) separately,
+        # so a body that trickles in with small gaps never trips it. The outer
+        # asyncio.timeout makes timeout_sec a cap on the whole request, as
+        # aiohttp's ClientTimeout(total=...) does. On expiry it raises the
+        # builtin TimeoutError, which is counted like aiohttp's.
+        async with asyncio.timeout(timeout_sec):
+            if self._collect_phases and trace_ctx is not None:
+                response = await self._send_streaming(request)
+            else:
+                resp = await self._client.send(request)
+                response = BackendResponse(
+                    status=resp.status_code,
+                    body=resp.content,
+                    headers=dict(resp.headers),
+                    http_version=normalize_http_version(resp.http_version),
+                )
         if self._drop_cookies:
             # No DummyCookieJar equivalent in httpx, so emulate one.
             self._client.cookies.clear()
