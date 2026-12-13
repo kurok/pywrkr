@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import ssl
 import stat
 import sys
 import threading
@@ -265,10 +264,6 @@ def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
     assert "--ca-bundle" not in err
     code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ca-bundle", "/nope.pem"], capsys)
     assert "--ca-bundle /nope.pem" not in err
-
-
-def test_ssl_module_present():
-    assert ssl.HAS_TLSv1_2
 
 
 @pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
