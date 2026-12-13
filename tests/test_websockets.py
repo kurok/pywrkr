@@ -1112,6 +1112,28 @@ class TestScenarioWsStep(WsServerCase):
         )
         self.assertGreater(stats.ws.messages_received, 5)
 
+    async def test_a_peer_drop_during_hold_with_an_extract_failure_is_charged_once(self):
+        from pywrkr.config import parse_extract_spec
+        from pywrkr.workers import run_user_simulation
+
+        steps = [
+            ScenarioStep(
+                path=self.ws_url("/hangup"),
+                ws=self.ws_url("/hangup"),
+                name="listen",
+                hold=0.5,
+                extract=parse_extract_spec({"sid": {"json": "$.sid"}}, "step"),
+            )
+        ]
+        stats, _ = await run_user_simulation(
+            self.scenario_config(steps, duration=1.0), install_signal_handlers=False
+        )
+        self.assertGreater(stats.error_types["ws_closed_by_peer"], 0)
+        self.assertGreater(stats.extract_failures, 0)
+        # One attempt, one error: the drop and the failed extraction are the
+        # same attempt, so errors never exceed total_requests.
+        self.assertEqual(stats.errors, stats.total_requests)
+
     async def test_a_ws_step_closes_its_socket(self):
         from pywrkr.workers import run_user_simulation
 

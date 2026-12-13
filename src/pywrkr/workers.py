@@ -1103,7 +1103,13 @@ async def scenario_worker(
                             values, failures = apply_extractors(step.extract, outcome.body, {})
                             variables.update(values)
                             if failures:
-                                _record_extract_failures(stats, failures, step_name, user_id, False)
+                                _record_extract_failures(
+                                    stats,
+                                    failures,
+                                    step_name,
+                                    user_id,
+                                    stats.errors > errors_before_ws,
+                                )
                                 if abort_on_extract_failure:
                                     iteration_aborted = True
                                     break
