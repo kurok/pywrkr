@@ -2,6 +2,7 @@
 """Tests for the pluggable HTTP backends and --http2."""
 
 import asyncio
+import collections
 import json
 import os
 import tempfile
@@ -400,6 +401,13 @@ class _H2Server:
             message = await receive()
             if message["type"] != "http.request" or not message.get("more_body"):
                 break
+        if scope.get("path") == "/trickle":
+            await self._trickle(send)
+            return
+        if scope.get("path") == "/hang":
+            # Never answers; ends on shutdown.
+            await self._shutdown.wait()
+            return
         body = b'{"ok": true}'
         await send(
             {
@@ -412,6 +420,30 @@ class _H2Server:
             }
         )
         await send({"type": "http.response.body", "body": body})
+
+    async def _trickle(self, send) -> None:
+        """Send 1 byte every 0.3 s for about 30 s, stopping early on shutdown.
+
+        The gaps are far below any per-phase read timeout, so only a cap on the
+        whole request can end it.
+        """
+        count = 100
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-length", str(count).encode())],
+            }
+        )
+        try:
+            for i in range(count):
+                await send({"type": "http.response.body", "body": b"x", "more_body": i < count - 1})
+                with __import__("contextlib").suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._shutdown.wait(), timeout=0.3)
+                if self._shutdown.is_set():
+                    return
+        except Exception:  # client went away mid-body; nothing to clean up
+            return
 
     async def start(self) -> None:
         import socket
@@ -453,6 +485,14 @@ class _H2Server:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
+
+    @property
+    def hang_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/hang"
+
+    @property
+    def trickle_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/trickle"
 
 
 @requires_http2
@@ -578,6 +618,317 @@ class TestHttp2Integration(unittest.IsolatedAsyncioTestCase):
         with open(path, encoding="utf-8") as handle:
             results = json.load(handle)
         self.assertEqual(results["http_versions"], {"2": 20})
+
+
+@requires_http2
+class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
+    """--timeout caps the whole request on httpx, as it does on aiohttp (#377)."""
+
+    async def asyncSetUp(self):
+        self.server = _H2Server()
+        await self.server.start()
+        self.addAsyncCleanup(self.server.stop)
+
+    def _config(self, **kwargs):
+        defaults = {
+            "url": self.server.trickle_url,
+            "connections": 1,
+            "duration": 1.0,
+            "threads": 1,
+            "timeout_sec": 10,
+            "http2": True,
+        }
+        return pywrkr.BenchmarkConfig(**{**defaults, **kwargs})
+
+    def _assert_timed_out(self, stats, code):
+        self.assertGreaterEqual(stats.total_requests, 1)
+        self.assertGreaterEqual(stats.error_types["TimeoutError"], 1)
+        self.assertLessEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
+
+    async def test_duration_mode_counts_a_trickling_response(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(self._config())
+        self.assertLess(loop.time() - started, 3.2)
+        self._assert_timed_out(stats, code)
+
+    async def test_duration_mode_with_latency_breakdown(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(self._config(latency_breakdown=True))
+        self.assertLess(loop.time() - started, 3.2)
+        self._assert_timed_out(stats, code)
+
+    async def test_user_simulation_mode(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        config = self._config(users=1, think_time=0.0, ramp_up=0.0)
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_user_simulation(config)
+        self.assertLess(loop.time() - started, 3.2)
+        self._assert_timed_out(stats, code)
+
+    async def test_request_count_mode_uses_timeout_as_total(self):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        config = self._config(duration=None, num_requests=1, timeout_sec=1)
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(config)
+        self.assertLess(loop.time() - started, 3.0)
+        self.assertEqual(stats.total_requests, 1)
+        self.assertEqual(stats.error_types["TimeoutError"], 1)
+        self.assertEqual(stats.errors, 1)
+        self.assertEqual(code, 1)
+
+    async def _session(self, **kwargs):
+        config = self._config(**kwargs)
+        backend = create_backend(config, 2)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        return backend, session
+
+    async def test_send_raises_timeout_error_without_breakdown(self):
+        backend, session = await self._session()
+        async with session:
+            with self.assertRaises(TimeoutError):
+                await session.send("GET", self.server.trickle_url, {}, None, 0.3)
+        self.assertIn(TimeoutError, backend.transport_errors)
+
+    async def test_send_raises_timeout_error_with_breakdown(self):
+        _, session = await self._session(latency_breakdown=True)
+        async with session:
+            with self.assertRaises(TimeoutError):
+                await session.send("GET", self.server.trickle_url, {}, None, 0.3, trace_ctx={})
+
+    async def _many_timeouts(self, url: str):
+        # 50 workers on one pooled connection time out repeatedly; far more
+        # than the 100 streams an h2 connection allows, so a leaked stream per
+        # timeout would show up as LocalProtocolError.
+        config = self._config(
+            url=url, connections=50, duration=3.0, timeout_sec=0.3, latency_breakdown=False
+        )
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(config)
+        self.assertGreater(stats.error_types["TimeoutError"], 150)
+        self.assertNotIn("LocalProtocolError", stats.error_types)
+        self.assertEqual(code, 1)
+        # The same pool still serves a fast request.
+        backend = create_backend(config, 50)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_many_timeouts_do_not_leak_h2_streams_trickle(self):
+        await self._many_timeouts(self.server.trickle_url)
+
+    async def test_many_timeouts_do_not_leak_h2_streams_hang(self):
+        await self._many_timeouts(self.server.hang_url)
+
+    async def test_many_timeouts_on_one_connection_then_fast_request(self):
+        backend = create_backend(self._config(), 1)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            for url in (self.server.trickle_url, self.server.hang_url):
+                for _ in range(101):
+                    with self.assertRaises(TimeoutError):
+                        await session.send("GET", url, {}, None, 0.01)
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_last_resort_cancellation_does_not_leak_streams(self):
+        # A negative margin makes the cancelling timeout fire before httpx's own,
+        # as it does when the event loop lags. Each cancelled request used to
+        # leave its h2 stream open; after 100 the connection refused everything.
+        backend = create_backend(self._config(), 1)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            with patch("pywrkr.backends._TOTAL_TIMEOUT_MARGIN", -0.2):
+                for url in (self.server.trickle_url, self.server.hang_url):
+                    for _ in range(105):
+                        with self.assertRaises(TimeoutError):
+                            await session.send("GET", url, {}, None, 0.25)
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_last_resort_cancellation_under_concurrency(self):
+        backend = create_backend(self._config(), 50)
+        self.addAsyncCleanup(backend.aclose)
+        errors: collections.Counter = collections.Counter()
+        messages: list[str] = []
+        session = backend.create_session(pywrkr.WorkerStats())
+
+        async def worker(url):
+            for _ in range(6):
+                try:
+                    await session.send("GET", url, {}, None, 0.25)
+                except Exception as exc:
+                    errors[type(exc).__name__] += 1
+                    messages.append(str(exc))
+
+        async with session:
+            with patch("pywrkr.backends._TOTAL_TIMEOUT_MARGIN", -0.2):
+                await asyncio.gather(
+                    *(worker(u) for u in (self.server.trickle_url, self.server.hang_url) * 30)
+                )
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        # Cancelling dozens of requests at once makes hypercorn drop the
+        # connection (it answers with GOAWAY), and streams still running on it
+        # then fail with other errors, so "only TimeoutError" cannot be demanded
+        # here. What must not happen is the h2 stream limit filling up with
+        # leaks, and timeouts must still dominate.
+        self.assertFalse([m for m in messages if "Max outbound streams" in m], errors)
+        self.assertGreaterEqual(errors["TimeoutError"], 0.9 * sum(errors.values()), errors)
+        self.assertEqual(resp.status, 200)
+
+    async def test_send_headers_on_closed_connection_is_retried_once(self):
+        _, session = await self._session()
+        calls = []
+        real = session._send_with_deadline
+
+        async def flaky(request, deadline, collect):
+            calls.append(1)
+            if len(calls) == 1:
+                raise session._httpx.LocalProtocolError(
+                    "Invalid input ConnectionInputs.SEND_HEADERS in state ConnectionState.CLOSED"
+                )
+            return await real(request, deadline, collect)
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", flaky):
+                resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(calls), 2)
+
+    async def test_send_data_on_closed_connection_is_not_retried(self):
+        _, session = await self._session()
+        calls = []
+
+        async def broken(request, deadline, collect):
+            calls.append(1)
+            raise session._httpx.LocalProtocolError(
+                "Invalid input ConnectionInputs.SEND_DATA in state ConnectionState.CLOSED"
+            )
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", broken):
+                with self.assertRaises(session._httpx.LocalProtocolError):
+                    await session.send("POST", self.server.url, {}, b"x", 5)
+        self.assertEqual(len(calls), 1)
+
+    async def test_eviction_only_touches_idle_h2_connections(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        import httpcore
+
+        backend = create_backend(self._config(), 4)
+        self.addAsyncCleanup(backend.aclose)
+
+        def pooled(inner_cls, events):
+            inner = MagicMock(spec=inner_cls)
+            inner._events = events
+            conn = MagicMock()
+            conn._connection = inner
+            conn.aclose = AsyncMock()
+            return conn, inner
+
+        h1_conn, h1 = pooled(httpcore.AsyncHTTP11Connection, {})
+        busy_conn, busy = pooled(httpcore.AsyncHTTP2Connection, {1: []})
+        idle_conn, idle = pooled(httpcore.AsyncHTTP2Connection, {})
+        unconnected = MagicMock()
+        unconnected._connection = None
+        unconnected.aclose = AsyncMock()
+        pool = MagicMock()
+        pool.connections = [h1_conn, busy_conn, idle_conn, unconnected]
+        with patch.object(backend, "_transport", MagicMock(_pool=pool)):
+            # A cancellation retires h2 connections but closes nothing.
+            await backend.evict_connections(backend.generation, close=False)
+            for conn in (h1_conn, busy_conn, idle_conn, unconnected):
+                conn.aclose.assert_not_called()
+            self.assertIs(busy._connection_error, True)
+            self.assertIs(idle._connection_error, True)
+            self.assertNotIn("_connection_error", h1.__dict__)
+
+            # The last-resort path closes only the idle h2 connection.
+            await backend.evict_connections(backend.generation)
+            idle_conn.aclose.assert_awaited_once()
+            for conn in (h1_conn, busy_conn, unconnected):
+                conn.aclose.assert_not_called()
+
+    async def test_client_still_works_after_a_timeout(self):
+        for breakdown in (False, True):
+            with self.subTest(latency_breakdown=breakdown):
+                _, session = await self._session(latency_breakdown=breakdown)
+                trace = {} if breakdown else None
+                async with session:
+                    with self.assertRaises(TimeoutError):
+                        await session.send(
+                            "GET", self.server.trickle_url, {}, None, 0.3, trace_ctx=trace
+                        )
+                    resp = await session.send("GET", self.server.url, {}, None, 5, trace_ctx=trace)
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.http_version, "2")
+
+
+class _TrickleH1Server:
+    """aiohttp server that trickles 1 byte every 0.3 s on HTTP/1.1."""
+
+    def __init__(self) -> None:
+        self.port = 0
+        self._runner = None
+
+    async def start(self) -> None:
+        from aiohttp import web
+
+        async def handler(request):
+            resp = web.StreamResponse()
+            resp.content_length = 100
+            await resp.prepare(request)
+            for _ in range(100):
+                await resp.write(b"x")
+                await asyncio.sleep(0.3)
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/", handler)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+
+
+class TestAiohttpTotalTimeoutUnchanged(unittest.IsolatedAsyncioTestCase):
+    async def test_trickling_response_times_out_on_aiohttp(self):
+        server = _TrickleH1Server()
+        await server.start()
+        self.addAsyncCleanup(server.stop)
+        config = pywrkr.BenchmarkConfig(
+            url=f"http://127.0.0.1:{server.port}/",
+            connections=1,
+            duration=1.0,
+            threads=1,
+            timeout_sec=10,
+        )
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(config)
+        self.assertLess(loop.time() - started, 3.2)
+        self.assertGreaterEqual(stats.total_requests, 1)
+        self.assertGreaterEqual(stats.error_types["TimeoutError"], 1)
+        self.assertLessEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
 
 
 class TestBackendResponseShape(unittest.TestCase):
