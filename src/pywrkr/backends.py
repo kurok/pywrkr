@@ -589,6 +589,11 @@ def _import_httpx():
     return httpx
 
 
+# Cancelling a request is the last resort for a total timeout; see HttpxSession.send.
+_TOTAL_TIMEOUT_MARGIN = 0.25
+_MIN_READ_TIMEOUT = 0.001
+
+
 class HttpxSession(BackendSession):
     """httpx AsyncClient wrapper.
 
@@ -632,63 +637,83 @@ class HttpxSession(BackendSession):
         # read_body is accepted and ignored: httpx's non-streaming send has
         # already read the body by the time it returns, so there is nothing to
         # skip. Documented rather than silently different.
+        deadline = time.monotonic() + timeout_sec
         timeout = self._httpx.Timeout(timeout_sec)
         request = self._client.build_request(
             method, url, headers=headers, content=body, timeout=timeout
         )
+        collect = self._collect_phases and trace_ctx is not None
         # httpx.Timeout caps each phase (connect, write, read, pool) separately,
-        # so a body that trickles in with small gaps never trips it. The outer
-        # asyncio.timeout makes timeout_sec a cap on the whole request, as
-        # aiohttp's ClientTimeout(total=...) does. On expiry it raises the
-        # builtin TimeoutError, which is counted like aiohttp's.
-        async with asyncio.timeout(timeout_sec):
-            if self._collect_phases and trace_ctx is not None:
-                response = await self._send_streaming(request)
-            else:
-                resp = await self._client.send(request)
-                response = BackendResponse(
-                    status=resp.status_code,
-                    body=resp.content,
-                    headers=dict(resp.headers),
-                    http_version=normalize_http_version(resp.http_version),
-                )
+        # so a body that trickles in with small gaps never trips it. The total
+        # deadline is enforced by _read_until_deadline, by shrinking the read
+        # timeout to the time left, so that httpx itself raises: httpcore then
+        # marks the h2 connection errored and the stream is torn down.
+        #
+        # Cancelling the request (asyncio.timeout) is only the last resort,
+        # with a margin so the normal paths win the race. httpcore treats a
+        # cancellation as a BaseException that frees its stream slot but never
+        # resets the h2 stream, so every cancelled request leaks one of the
+        # connection's 100 streams (#377 review).
+        try:
+            async with asyncio.timeout(timeout_sec + _TOTAL_TIMEOUT_MARGIN):
+                response = await self._send_with_deadline(request, deadline, collect)
+        except self._httpx.TimeoutException as exc:
+            # Name every timeout TimeoutError, as on aiohttp.
+            raise TimeoutError(f"{type(exc).__name__}: {exc}") from exc
         if self._drop_cookies:
             # No DummyCookieJar equivalent in httpx, so emulate one.
             self._client.cookies.clear()
         return response
 
-    async def _send_streaming(self, request) -> BackendResponse:
-        """Send with the body streamed so TTFB can be measured."""
+    async def _send_with_deadline(
+        self, request, deadline: float, collect_phases: bool
+    ) -> BackendResponse:
+        """Send with the body streamed, enforcing *deadline* on the whole request.
+
+        Streaming is used on both paths: it is what lets the read timeout follow
+        the deadline between chunks. TTFB is only recorded when asked for.
+        """
         start = time.monotonic()
         resp = await self._client.send(request, stream=True)
         first_byte: "float | None" = None
         chunks: list[bytes] = []
+        # httpcore reads this dict anew before every network read, so updating
+        # it moves the timeout of the next read.
+        read_timeouts = request.extensions.get("timeout")
         try:
+            self._limit_read(read_timeouts, deadline)
             async for chunk in resp.aiter_bytes():
                 if first_byte is None:
                     first_byte = time.monotonic()
                 chunks.append(chunk)
+                self._limit_read(read_timeouts, deadline)
         finally:
             await resp.aclose()
         end = time.monotonic()
-        if first_byte is None:  # empty body: first byte is the end of the response
-            first_byte = end
-
-        self._stats.breakdowns.append(
-            LatencyBreakdown(
-                ttfb=max(first_byte - start, 0.0),
-                transfer=max(end - first_byte, 0.0),
-                # DNS/TCP/TLS are not observable here; say so rather than
-                # recording zeros that would drag the phase averages down.
-                available=HTTPX_PHASES,
+        if collect_phases:
+            if first_byte is None:  # empty body: first byte is the end of the response
+                first_byte = end
+            self._stats.breakdowns.append(
+                LatencyBreakdown(
+                    ttfb=max(first_byte - start, 0.0),
+                    transfer=max(end - first_byte, 0.0),
+                    # DNS/TCP/TLS are not observable here; say so rather than
+                    # recording zeros that would drag the phase averages down.
+                    available=HTTPX_PHASES,
+                )
             )
-        )
         return BackendResponse(
             status=resp.status_code,
             body=b"".join(chunks),
             headers=dict(resp.headers),
             http_version=normalize_http_version(resp.http_version),
         )
+
+    @staticmethod
+    def _limit_read(read_timeouts: "dict | None", deadline: float) -> None:
+        """Cap the next read at the time left; a small floor lets httpx raise it."""
+        if read_timeouts is not None:
+            read_timeouts["read"] = max(deadline - time.monotonic(), _MIN_READ_TIMEOUT)
 
     def clear_cookies(self) -> None:
         self._client.cookies.clear()

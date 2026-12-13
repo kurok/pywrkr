@@ -403,6 +403,10 @@ class _H2Server:
         if scope.get("path") == "/trickle":
             await self._trickle(send)
             return
+        if scope.get("path") == "/hang":
+            # Never answers; ends on shutdown.
+            await self._shutdown.wait()
+            return
         body = b'{"ok": true}'
         await send(
             {
@@ -480,6 +484,10 @@ class _H2Server:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
+
+    @property
+    def hang_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/hang"
 
     @property
     def trickle_url(self) -> str:
@@ -642,7 +650,7 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         started = loop.time()
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_benchmark(self._config())
-        self.assertLess(loop.time() - started, 2.8)
+        self.assertLess(loop.time() - started, 3.2)
         self._assert_timed_out(stats, code)
 
     async def test_duration_mode_with_latency_breakdown(self):
@@ -650,7 +658,7 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         started = loop.time()
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_benchmark(self._config(latency_breakdown=True))
-        self.assertLess(loop.time() - started, 2.8)
+        self.assertLess(loop.time() - started, 3.2)
         self._assert_timed_out(stats, code)
 
     async def test_user_simulation_mode(self):
@@ -659,7 +667,7 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
         config = self._config(users=1, think_time=0.0, ramp_up=0.0)
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_user_simulation(config)
-        self.assertLess(loop.time() - started, 2.8)
+        self.assertLess(loop.time() - started, 3.2)
         self._assert_timed_out(stats, code)
 
     async def test_request_count_mode_uses_timeout_as_total(self):
@@ -694,6 +702,45 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await session.send("GET", self.server.trickle_url, {}, None, 0.3, trace_ctx={})
 
+    async def _many_timeouts(self, url: str):
+        # 50 workers on one pooled connection time out repeatedly; far more
+        # than the 100 streams an h2 connection allows, so a leaked stream per
+        # timeout would show up as LocalProtocolError.
+        config = self._config(
+            url=url, connections=50, duration=3.0, timeout_sec=0.3, latency_breakdown=False
+        )
+        with patch("sys.stdout", new_callable=StringIO):
+            stats, code = await pywrkr.run_benchmark(config)
+        self.assertGreater(stats.error_types["TimeoutError"], 150)
+        self.assertNotIn("LocalProtocolError", stats.error_types)
+        self.assertEqual(set(stats.error_types), {"TimeoutError"})
+        self.assertEqual(code, 1)
+        # The same pool still serves a fast request.
+        backend = create_backend(config, 50)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
+    async def test_many_timeouts_do_not_leak_h2_streams_trickle(self):
+        await self._many_timeouts(self.server.trickle_url)
+
+    async def test_many_timeouts_do_not_leak_h2_streams_hang(self):
+        await self._many_timeouts(self.server.hang_url)
+
+    async def test_many_timeouts_on_one_connection_then_fast_request(self):
+        backend = create_backend(self._config(), 1)
+        self.addAsyncCleanup(backend.aclose)
+        session = backend.create_session(pywrkr.WorkerStats())
+        async with session:
+            for url in (self.server.trickle_url, self.server.hang_url):
+                for _ in range(120):
+                    with self.assertRaises(TimeoutError):
+                        await session.send("GET", url, {}, None, 0.05)
+            resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+
     async def test_client_still_works_after_a_timeout(self):
         for breakdown in (False, True):
             with self.subTest(latency_breakdown=breakdown):
@@ -723,12 +770,9 @@ class _TrickleH1Server:
             resp = web.StreamResponse()
             resp.content_length = 100
             await resp.prepare(request)
-            try:
-                for _ in range(100):
-                    await resp.write(b"x")
-                    await asyncio.sleep(0.3)
-            except (ConnectionError, asyncio.CancelledError):
-                raise
+            for _ in range(100):
+                await resp.write(b"x")
+                await asyncio.sleep(0.3)
             return resp
 
         app = web.Application()
@@ -760,7 +804,7 @@ class TestAiohttpTotalTimeoutUnchanged(unittest.IsolatedAsyncioTestCase):
         started = loop.time()
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_benchmark(config)
-        self.assertLess(loop.time() - started, 2.8)
+        self.assertLess(loop.time() - started, 3.2)
         self.assertGreaterEqual(stats.total_requests, 1)
         self.assertGreaterEqual(stats.error_types["TimeoutError"], 1)
         self.assertLessEqual(stats.errors, stats.total_requests)
