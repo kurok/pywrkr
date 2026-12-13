@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Report outputs no longer write the raw target URL. The HTML report, the `--url-file` JSON report, the `--autofind` JSON file and the live dashboard's Target row now pass the URL through `loggable_url`, which drops `user:pass@` userinfo and replaces the query string, `;path` parameters and `#fragment` with a `<redacted>` marker, so tokens in a target URL no longer reach saved files or CI logs. The scheme-check error and the OpenAPI spec-fetch errors redact the URL the same way. Found while validating #359.
+- Report outputs no longer write the raw target URL. The HTML report, the `--url-file` JSON report, the `--autofind` JSON file and the live dashboard's Target row now pass the URL through `loggable_url`, which drops `user:pass@` userinfo and replaces the query string, `;path` parameters and `#fragment` with a `<redacted>` marker, so tokens in a target URL no longer reach saved files or CI logs. The scheme-check error and the OpenAPI spec-fetch errors redact the URL the same way. Found while validating #359. In the `--url-file` JSON report each endpoint's `url` field is now redacted, so endpoints that differ only by query string look alike; the new 1-based `index` field on each endpoint (matching the `#` column of the text table) identifies it. Unnamed scenario steps, whose default name embedded the raw path, and the pytest plugin's failure messages are redacted too, and `;params` are now removed per path segment (later segments are kept).
 
 ### Changed
 

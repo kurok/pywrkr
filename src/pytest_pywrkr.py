@@ -361,6 +361,9 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
             raise pytest.UsageError("@pytest.mark.pywrkr requires a `url` (positional or keyword)")
         url = marker.args[0]
 
+    from pywrkr.config import loggable_url
+
+    shown_url = loggable_url(str(url))
     result = pywrkr_bench(url, **options)
     if result.passed and result.all_failed:
         top = ", ".join(
@@ -369,7 +372,7 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
         )
         request.node.stash[_BREACH_KEY] = (
             f"pywrkr: every request failed ({result.total_errors}/{result.total_requests}) "
-            f"for {url}" + (f": {top}" if top else "")
+            f"for {shown_url}" + (f": {top}" if top else "")
         )
     if not result.passed:
         # Recorded rather than raised: pytest.fail() inside a fixture is a
@@ -380,5 +383,7 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
             for v in result.thresholds
             if not v.passed
         )
-        request.node.stash[_BREACH_KEY] = f"pywrkr threshold(s) breached for {url}:\n{breaches}"
+        request.node.stash[_BREACH_KEY] = (
+            f"pywrkr threshold(s) breached for {shown_url}:\n{breaches}"
+        )
     return result

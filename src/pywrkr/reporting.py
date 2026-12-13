@@ -2125,8 +2125,9 @@ def print_multi_url_summary(results: "list[MultiUrlResult]", file: TextIO | None
 def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
     """Build a JSON-serializable dict for multi-URL results."""
     endpoints = []
-    for r in results:
+    for i, r in enumerate(results, 1):
         entry = build_results_dict(r.stats, r.duration, 0)
+        entry["index"] = i
         entry["url"] = loggable_url(r.url)
         entry["method"] = r.method
         endpoints.append(entry)

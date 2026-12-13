@@ -1071,7 +1071,7 @@ async def scenario_worker(
                     if deadline is not None:
                         client_timeout = _calc_effective_timeout(config, start_time, deadline)
 
-                    step_name = step.name or f"{step.method} {step.path}"
+                    step_name = step.name or f"{step.method} {loggable_url(step.path)}"
                     think = step.think_time if step.think_time is not None else scenario.think_time
                     if think <= 0 and config.think_time > 0:
                         think = config.think_time

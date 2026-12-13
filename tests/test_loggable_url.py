@@ -22,6 +22,11 @@ from pywrkr.config import BenchmarkConfig, loggable_url
         ("https://h/p;jsessionid=SECRET#frag", "https://h/p;<redacted>#<redacted>"),
         ("user:SECRET@host/p?x=1", "host/p?<redacted>"),
         ("http://[::1/x", "<unparseable url>"),
+        ("http://h/a;x=1/c", "http://h/a;<redacted>/c"),
+        ("http://h/a;x=1/b;y=2/c?q=1", "http://h/a;<redacted>/b;<redacted>/c?<redacted>"),
+        ("h.example/a;sid=SECRET?t=x", "h.example/a;<redacted>?<redacted>"),
+        ("file:///x;S", "file:///x;<redacted>"),
+        ("/p;sid=S", "/p;<redacted>"),
     ],
 )
 def test_loggable_url(url, expected):
@@ -119,3 +124,68 @@ class TestReportOutputsRedactTheTargetUrl:
         console = Console(record=True, width=120)
         console.print(dash._build_display([]))
         _assert_clean(console.export_text())
+
+
+_LEAKY = [
+    "h.example/a;sid=SECRET?t=x",
+    "file:///x;SECRET",
+    "/p;sid=SECRET",
+    "ftp://u:pass@h/x?k=SECRET",
+]
+
+
+@pytest.mark.parametrize("url", _LEAKY)
+def test_the_scheme_error_redacts_the_url(url):
+    from pywrkr.config import check_url_scheme
+
+    with pytest.raises(ValueError) as exc:
+        check_url_scheme(url)
+    _assert_clean(str(exc.value))
+
+
+@pytest.mark.parametrize("url", _SECRET_URLS)
+class TestOtherMessagesRedactTheUrl:
+    def test_spec_fetch_errors(self, url, monkeypatch):
+        import urllib.error
+        import urllib.request
+
+        from pywrkr.openapi_import import SpecError, _fetch_remote
+
+        def boom(*a, **k):
+            raise urllib.error.URLError("refused")
+
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        with pytest.raises(SpecError) as exc:
+            _fetch_remote(url)
+        _assert_clean(str(exc.value))
+
+        def http_err(*a, **k):
+            raise urllib.error.HTTPError(url, 500, "bad", None, None)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(urllib.request, "urlopen", http_err)
+        with pytest.raises(SpecError) as exc2:
+            _fetch_remote(url)
+        _assert_clean(str(exc2.value))
+
+    def test_unnamed_scenario_step_name(self, url, tmp_path):
+        import json
+
+        from pywrkr.config import load_scenario
+
+        path = "/x" + url.split("h.example/a", 1)[1]
+        f = tmp_path / "s.json"
+        f.write_text(json.dumps({"steps": [{"path": path}, {"path": path + "z"}]}))
+        names = [s.name for s in load_scenario(str(f)).steps]
+        for n in names:
+            _assert_clean(n)
+        assert len(set(names)) == 2  # the step index keeps them apart
+
+    def test_url_file_json_has_an_index(self, url):
+        from pywrkr.config import WorkerStats
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        rs = [
+            MultiUrlResult(url=url, method="GET", stats=WorkerStats(), duration=1.0, exit_code=0)
+        ] * 2
+        assert [e["index"] for e in build_multi_url_json(rs)["endpoints"]] == [1, 2]

@@ -54,17 +54,25 @@ def loggable_url(url: str) -> str:
         parsed = urlsplit(url)
         host = parsed.netloc.rpartition("@")[2]
         if parsed.scheme and parsed.netloc:
-            path, _, params = parsed.path.partition(";")
-            shown = f"{parsed.scheme}://{host}{path}" + (";<redacted>" if params else "")
+            shown = f"{parsed.scheme}://{host}{_strip_path_params(parsed.path)}"
         else:
             # No authority to anchor on: drop anything up to an "@" too.
             head = url.split("#", 1)[0].split("?", 1)[0]
-            shown = head.rpartition("@")[2]
+            shown = _strip_path_params(head.rpartition("@")[2])
     except ValueError:
         return "<unparseable url>"
     return (
         shown + ("?<redacted>" if parsed.query else "") + ("#<redacted>" if parsed.fragment else "")
     )
+
+
+def _strip_path_params(path: str) -> str:
+    """Replace each path segment's ``;params`` with ``;<redacted>``, keeping later segments."""
+    segments = []
+    for segment in path.split("/"):
+        name, sep, _ = segment.partition(";")
+        segments.append(name + (";<redacted>" if sep else ""))
+    return "/".join(segments)
 
 
 def check_url_scheme(url: object, context: str = "", extra_schemes: tuple[str, ...] = ()) -> None:
@@ -973,7 +981,7 @@ def _validate_step_templates(
                 walk(item, where)
 
     for i, step in enumerate(steps):
-        where = f"Step {i} ({step.name or step.path})"
+        where = f"Step {i} ({step.name or loggable_url(step.path)})"
         check(step.path, where)
         for header_name, header_value in step.headers.items():
             check(header_name, where)
@@ -1153,7 +1161,9 @@ def load_scenario(path: str) -> Scenario:
                 assert_body_contains=step_data.get("assert_body_contains"),
                 think_time=step_data.get("think_time"),
                 name=step_data.get(
-                    "name", f"Step {i + 1}: {step_data.get('method', 'GET')} {step_data['path']}"
+                    "name",
+                    f"Step {i + 1}: {step_data.get('method', 'GET')} "
+                    f"{loggable_url(str(step_data['path']))}",
                 ),
                 extract=extract,
                 assertions=assertions,
