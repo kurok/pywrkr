@@ -29,6 +29,7 @@ from pywrkr.config import (
     WorkerStats,
     _setup_signal_handlers,
     default_step_name,
+    fit_rps_per_second,
     loggable_url,
     merge_stats,
 )
@@ -668,6 +669,19 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 # ---------------------------------------------------------------------------
 
 
+def _count_second(counts: list[int], now: float, run_start: float) -> None:
+    """Count one completed request in its whole second since *run_start*.
+
+    *counts* grows as needed, so idle seconds in the middle are real zeros.
+    """
+    idx = int(now - run_start)
+    if idx < 0:
+        idx = 0
+    if idx >= len(counts):
+        counts.extend([0] * (idx + 1 - len(counts)))
+    counts[idx] += 1
+
+
 async def worker(
     config: BenchmarkConfig,
     stats: WorkerStats,
@@ -676,6 +690,7 @@ async def worker(
     request_counter: RequestCounter | None = None,
     rate_limiter: RateLimiter | None = None,
     deadline: float | None = None,
+    run_start: float | None = None,
 ) -> None:
     """Async worker coroutine that sends HTTP requests in a loop.
 
@@ -686,10 +701,17 @@ async def worker(
     limiting, duration tracking, stats recording). Any change to the loop
     logic here must be mirrored in both. Known divergence: rps_timeline is
     batched per-second here but recorded per-request in user_worker /
-    scenario_worker. See issue #123 for the consolidation plan.
+    scenario_worker (rps_per_second is counted the same way in all three).
+    See issue #123 for the consolidation plan.
     """
     logger.debug("Worker starting (target=%s)", loggable_url(config.url))
     start_time = time.monotonic()
+    # Seconds are counted from the shared run start when the runner passes it,
+    # so every worker indexes the same wall second; a worker started on its own
+    # counts from its own start.
+    if run_start is None:
+        run_start = start_time
+    per_second = stats.rps_per_second
     if deadline is None:
         deadline = _run_deadline(config, start_time)
     interval_start = start_time
@@ -749,6 +771,7 @@ async def worker(
 
             interval_count += 1
             now = time.monotonic()
+            _count_second(per_second, now, run_start)
             if now - interval_start >= 1.0:
                 stats.rps_timeline.append((interval_start, interval_count))
                 interval_start = now
@@ -792,6 +815,7 @@ async def user_worker(
     client_timeout = config.timeout_sec
     interval_start = start_time
     interval_count = 0
+    per_second = stats.rps_per_second
 
     try:
         # One jar per virtual user: Set-Cookie from this user's responses is
@@ -841,6 +865,7 @@ async def user_worker(
 
                 interval_count += 1
                 now = time.monotonic()
+                _count_second(per_second, now, start_time)
                 if now - interval_start >= 1.0:
                     stats.rps_timeline.append((interval_start, interval_count))
                     interval_start = now
@@ -1019,6 +1044,7 @@ async def scenario_worker(
     client_timeout = config.timeout_sec
     interval_start = start_time
     interval_count = 0
+    per_second = stats.rps_per_second
 
     # Per-VU correlation scope; reset at the start of every iteration.
     variables: dict[str, str] = {}
@@ -1215,6 +1241,7 @@ async def scenario_worker(
 
                     interval_count += 1
                     now = time.monotonic()
+                    _count_second(per_second, now, start_time)
                     if now - interval_start >= 1.0:
                         stats.rps_timeline.append((interval_start, interval_count))
                         interval_start = now
@@ -1577,6 +1604,7 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
+    merged.rps_per_second = fit_rps_per_second(merged.rps_per_second, actual_duration)
     logger.debug(
         "Merged stats from %d workers: %d total requests, %d latency samples, %d breakdown samples",
         len(all_stats),
@@ -1810,6 +1838,7 @@ async def run_benchmark(
                             request_counter,
                             rate_limiter,
                             deadline,
+                            start_time,
                         )
                     )
                 )

@@ -543,6 +543,33 @@ def _bucket_timeline(timeline: list[tuple[float, int]], bucket_size: int) -> dic
     return buckets
 
 
+def _bucket_per_second(per_second: "Sequence[int]", bucket_size: int) -> dict[int, int]:
+    """Sum ``rps_per_second`` into ``{bucket_index: summed_count}``.
+
+    Index *i* of *per_second* is whole second *i* since the run start, so bucket
+    *b* holds seconds ``[b * bucket_size, (b + 1) * bucket_size)``.
+    """
+    buckets: dict[int, int] = defaultdict(int)
+    for second, count in enumerate(per_second):
+        buckets[second // bucket_size] += count
+    return buckets
+
+
+def _timeline_buckets(
+    rps_per_second: "Sequence[int] | None",
+    timeline: list[tuple[float, int]],
+    bucket_size: int,
+) -> dict[int, int]:
+    """Bucket the per-second counts, or the interval timeline when they are absent.
+
+    The fallback covers results with no ``rps_per_second`` (a distributed run
+    with a node that predates it) and callers that only have a timeline.
+    """
+    if rps_per_second:
+        return _bucket_per_second(rps_per_second, bucket_size)
+    return _bucket_timeline(timeline, bucket_size)
+
+
 def _bucket_span(index: int, bucket_size: float, duration: float) -> float:
     """Real time covered by one timeline bucket.
 
@@ -564,18 +591,24 @@ def _bucket_span(index: int, bucket_size: float, duration: float) -> float:
 
 
 def print_rps_timeline(
-    timeline: list[tuple[float, int]], start: float, duration: float, file: TextIO = sys.stdout
+    timeline: list[tuple[float, int]],
+    start: float,
+    duration: float,
+    file: TextIO = sys.stdout,
+    rps_per_second: "Sequence[int] | None" = None,
 ) -> None:
     """Print requests-per-second timeline.
 
-    ``start`` is accepted for backward compatibility; bucketing is done relative
-    to the timeline's own origin via :func:`_bucket_timeline`.
+    With *rps_per_second* (completed requests per whole second from run start)
+    the buckets are sums of it. Without it, falls back to bucketing *timeline*
+    via :func:`_bucket_timeline`, which stamps each worker interval at its start.
+    ``start`` is accepted for backward compatibility.
     """
-    if not timeline:
+    if not timeline and not rps_per_second:
         return
     bucket_size = max(1, int(duration / 20))
-    # A non-empty timeline always yields at least one bucket (origin -> 0).
-    buckets = _bucket_timeline(timeline, bucket_size)
+    # A non-empty series always yields at least one bucket.
+    buckets = _timeline_buckets(rps_per_second, timeline, bucket_size)
 
     def _span(i: int) -> float:
         return _bucket_span(i, bucket_size, duration)
@@ -755,11 +788,17 @@ def build_results_dict(
         # claiming to be an HTTP/2 test.
         "http_versions": dict(stats.http_versions),
         "error_types": dict(stats.error_types),
-        # Throughput timeline as [seconds_from_start, requests_in_interval] pairs.
-        # Always present (empty list when not collected) so JSON/CI consumers can
-        # rely on the key. Timestamps are already rebased to a [0, duration) axis
-        # by merge_stats(); see normalize_timeline.
+        # One [seconds_from_start, requests_in_interval] pair per worker interval,
+        # stamped at the interval's start (so -c N gives N entries per interval,
+        # and one may cover more than a second). Kept for compatibility; use
+        # rps_per_second. Always present (empty list when not collected).
+        # Timestamps are rebased to a [0, duration) axis by merge_stats().
         "rps_timeline": [[round(ts, 3), count] for ts, count in stats.rps_timeline],
+        # Completed requests per whole second from the run start: index i is
+        # second [i, i+1), idle seconds are 0, len == ceil(duration_sec). Always
+        # present (empty when not collected, e.g. a distributed node too old to
+        # send it).
+        "rps_per_second": [int(c) for c in stats.rps_per_second],
         # Failed OTel/Prometheus exports. Always present so a CI wrapper can
         # test it without a key-exists check; see the docstring.
         "export_errors": [dict(e) for e in export_errors or ()],
@@ -1011,9 +1050,9 @@ def generate_gatling_html_report(
     # -- RPS timeline --
     rps_labels: list[str] = []
     rps_values: list[float] = []
-    if stats.rps_timeline:
+    if stats.rps_per_second or stats.rps_timeline:
         bucket_size = max(1, int(duration / 40))
-        time_buckets = _bucket_timeline(stats.rps_timeline, bucket_size)
+        time_buckets = _timeline_buckets(stats.rps_per_second, stats.rps_timeline, bucket_size)
         for b in sorted(time_buckets.keys()):
             # Same span rule as the console timeline, from the same helper,
             # so the two cannot disagree about the final bucket again.
@@ -2163,11 +2202,17 @@ def _print_console_results(
         print_step_table(build_step_stats(stats, duration), file=out)
 
     # RPS timeline
-    if stats.rps_timeline:
+    if stats.rps_per_second or stats.rps_timeline:
         print(f"\n{'=' * 70}", file=out)
         print("  THROUGHPUT TIMELINE", file=out)
         print(f"{'=' * 70}", file=out)
-        print_rps_timeline(stats.rps_timeline, start_time, duration, file=out)
+        print_rps_timeline(
+            stats.rps_timeline,
+            start_time,
+            duration,
+            file=out,
+            rps_per_second=stats.rps_per_second,
+        )
 
     print(f"\n{'=' * 70}", file=out)
 

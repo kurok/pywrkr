@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import random
 import signal
@@ -373,6 +374,37 @@ def normalize_timeline(timeline: list) -> list:
     return [(ts - origin, count) for ts, count in timeline]
 
 
+def merge_rps_per_second(series: "list[list[int]]") -> list[int]:
+    """Sum per-worker ``rps_per_second`` lists element-wise.
+
+    Every worker counts from the same run start, so index *i* is the same wall
+    second in all of them and no per-worker rebasing is needed. Lists of
+    different lengths are padded with zeros.
+    """
+    merged: list[int] = []
+    for counts in series:
+        if len(counts) > len(merged):
+            merged.extend([0] * (len(counts) - len(merged)))
+        for i, c in enumerate(counts):
+            merged[i] += c
+    return merged
+
+
+def fit_rps_per_second(counts: "list[int]", duration: float) -> list[int]:
+    """Pad or trim *counts* to ``ceil(duration)`` slots (at least 1).
+
+    Zeros fill idle seconds at the end. A request that completed after the last
+    whole second (the final in-flight request, or clock skew between nodes) is
+    folded into the last slot so the total still equals the request count.
+    """
+    slots = max(1, math.ceil(duration)) if duration > 0 else 1
+    fitted = list(counts[:slots])
+    if len(fitted) < slots:
+        fitted.extend([0] * (slots - len(fitted)))
+    fitted[-1] += sum(counts[slots:])
+    return fitted
+
+
 def merge_reservoirs(samplers: list, capacity: int) -> "ReservoirSampler":
     """Merge already-sampled reservoirs proportionally to each source's volume.
 
@@ -451,6 +483,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             if k not in merged.step_errors and len(merged.step_errors) >= _MAX_STEP_NAMES:
                 k = "[other steps]"
             merged.step_errors[k] += count
+    merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     merged.latencies = merge_reservoirs([ws.latencies for ws in all_stats], lat_capacity)
     merged.breakdowns = merge_reservoirs([ws.breakdowns for ws in all_stats], bd_capacity)
     ws_parts = [s.ws for s in all_stats if s.ws is not None]
@@ -621,7 +654,14 @@ class WorkerStats:
     latencies: ReservoirSampler = field(
         default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
     )
+    # One entry per worker interval, stamped at the interval's start. An interval
+    # closes at the first completion >= 1s after it opened, so it can span many
+    # seconds. Kept for compatibility; see rps_per_second.
     rps_timeline: list[tuple[float, int]] = field(default_factory=list)
+    # Completed requests per whole second since the run start (index = second).
+    # Counted at completion time, so idle seconds are real zeros. Merged by
+    # element-wise sum and fitted to ceil(duration) when the run is finalised.
+    rps_per_second: list[int] = field(default_factory=list)
     content_length_errors: int = 0
     # Scenario correlation counters: extraction rules that produced no value,
     # and ${var} placeholders that referenced an unbound variable.

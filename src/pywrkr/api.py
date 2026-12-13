@@ -218,8 +218,25 @@ class Result:
 
     @property
     def rps_timeline(self) -> list[tuple[float, int]]:
-        """``(seconds_from_start, requests_in_interval)`` pairs."""
+        """``(seconds_from_start, requests_in_interval)`` pairs, one per worker interval.
+
+        Each worker (connection or virtual user) contributes its own entries, so
+        ``-c 2`` gives two entries per interval. An entry is stamped at the start
+        of its interval, which closes at the first completion at least a second
+        later and so may cover more than one second. Kept for compatibility; use
+        :attr:`rps_per_second` for a per-second series.
+        """
         return [(float(ts), int(count)) for ts, count in self._data.get("rps_timeline") or []]
+
+    @property
+    def rps_per_second(self) -> list[int]:
+        """Completed requests per whole second since the run start.
+
+        Index *i* covers second ``[i, i+1)``; idle seconds are ``0`` and the
+        length is ``ceil(duration)``. Empty when not collected (for example a
+        distributed node that predates the field).
+        """
+        return [int(c) for c in self._data.get("rps_per_second") or []]
 
     @property
     def steps(self) -> dict[str, dict[str, Any]]:
