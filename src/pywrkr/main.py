@@ -1747,6 +1747,7 @@ def _check_output_paths(args: argparse.Namespace) -> None:
         ("JSON results", args.json),
         ("CSV percentile data", args.csv),
         ("HTML report", args.html_report),
+        ("baseline", args.save_baseline),
     ):
         if not path:
             continue
@@ -1805,7 +1806,8 @@ def _parse_and_validate_args(
             )
 
     # Build SSL config from CLI args + environment
-    env_ssl = SSLConfig.from_env()
+    # The CLI reports a missing bundle itself (below) when the run would use it.
+    env_ssl = SSLConfig.from_env(warn_missing_bundle=False)
     ssl_config = SSLConfig(
         verify=args.ssl_verify or env_ssl.verify,
         ca_bundle=args.ca_bundle or env_ssl.ca_bundle,
@@ -1816,6 +1818,12 @@ def _parse_and_validate_args(
     targets = [args.url] if args.url else []
     targets += [entry.url for entry in getattr(args, "url_entries", None) or []]
     schemes = {urlparse(t).scheme.lower() for t in targets}
+    if scenario is not None:
+        # A wss:// step under an http:// base builds a TLS context mid-run.
+        for step in scenario.steps:
+            for step_url in (step.ws, step.path):
+                if isinstance(step_url, str):
+                    schemes.add(urlparse(step_url).scheme.lower())
 
     # Only a run that will open the bundle looks at it: a TLS target with
     # verification on. Otherwise the setting is ignored, as it always was.
@@ -1828,6 +1836,8 @@ def _parse_and_validate_args(
         except CABundleError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
+    elif not args.ca_bundle and env_ssl.ca_bundle and not os.path.isfile(env_ssl.ca_bundle):
+        logger.warning("PYWRKR_CA_BUNDLE path does not exist: %s", env_ssl.ca_bundle)
     tls_unverified = bool(schemes & {"https", "wss"}) and not ssl_config.verify
 
     header_names = [name for name, _ in args.headers]
@@ -1968,6 +1978,11 @@ def _determine_and_run_mode(config: BenchmarkConfig, args: argparse.Namespace) -
     """Determine which mode to run and execute."""
     try:
         _run_mode(config, args)
+    except CABundleError as exc:
+        # Checked up front for every target we can see; this is the net for a
+        # bundle that went bad (or a URL built from a template) mid-run.
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
     except OutputWriteError as exc:
         # A runner that returns a list rather than an exit code reports an
         # unwritable output by raising; the work it did rides along.

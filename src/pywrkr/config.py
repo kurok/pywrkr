@@ -144,7 +144,7 @@ class SSLConfig:
     ca_bundle: str | None = None  # Path to CA bundle file
 
     @classmethod
-    def from_env(cls) -> "SSLConfig":
+    def from_env(cls, warn_missing_bundle: bool = True) -> "SSLConfig":
         """Create SSLConfig from environment variables.
 
         Environment variables:
@@ -165,7 +165,7 @@ class SSLConfig:
             )
 
         ca_bundle = os.environ.get("PYWRKR_CA_BUNDLE") or None
-        if ca_bundle and not os.path.isfile(ca_bundle):
+        if warn_missing_bundle and ca_bundle and not os.path.isfile(ca_bundle):
             logger.warning("PYWRKR_CA_BUNDLE path does not exist: %s", ca_bundle)
 
         config = cls(verify=verify, ca_bundle=ca_bundle)

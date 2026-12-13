@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
 from pywrkr.reporting import (
     OutputWriteError,
+    _reported_write_failures,
     build_multi_url_json,
     output_write_message,
     print_multi_url_summary,
@@ -84,7 +85,23 @@ async def run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
 ) -> list[MultiUrlResult]:
-    """Run benchmarks sequentially for each URL and collect results."""
+    """Run benchmarks sequentially for each URL and collect results.
+
+    Raises:
+        OutputWriteError: The combined ``--json`` file could not be written; the
+            results are in its ``result`` attribute.
+    """
+    token = _reported_write_failures.set(set())
+    try:
+        return await _run_multi_url(url_entries, base_config)
+    finally:
+        _reported_write_failures.reset(token)
+
+
+async def _run_multi_url(
+    url_entries: list[UrlEntry],
+    base_config: BenchmarkConfig,
+) -> list[MultiUrlResult]:
     results: list[MultiUrlResult] = []
 
     for i, entry in enumerate(url_entries, 1):

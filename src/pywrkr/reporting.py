@@ -1,5 +1,6 @@
 """Output formatting, reporting, and observability exports for pywrkr."""
 
+import contextvars
 import csv
 import importlib.resources
 import importlib.util
@@ -792,6 +793,14 @@ def output_write_message(kind: str, path: str, exc: OSError) -> str:
     return f"cannot write {kind} to {path}: {exc.strerror or exc}"
 
 
+#: Failed (kind, path) pairs already reported in the current multi-run, or None.
+#: ``run_multi_url`` sets it so an unwritable path is reported once, not once per
+#: endpoint (each endpoint rewrites the same file).
+_reported_write_failures: contextvars.ContextVar[set[tuple[str, str]] | None] = (
+    contextvars.ContextVar("pywrkr_reported_write_failures", default=None)
+)
+
+
 def write_output(kind: str, path: str, fn: Callable[[], object]) -> bool:
     """Run the write *fn*; on an ``OSError`` print a one-line error and return False.
 
@@ -802,7 +811,11 @@ def write_output(kind: str, path: str, fn: Callable[[], object]) -> bool:
     try:
         fn()
     except OSError as exc:
-        print(f"Error: {output_write_message(kind, path, exc)}", file=sys.stderr)
+        seen = _reported_write_failures.get()
+        if seen is None or (kind, path) not in seen:
+            print(f"Error: {output_write_message(kind, path, exc)}", file=sys.stderr)
+        if seen is not None:
+            seen.add((kind, path))
         return False
     return True
 

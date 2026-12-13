@@ -131,10 +131,10 @@ __all__ = [
     "export_to_otel",
     "export_to_prometheus",
     "print_results",
-    "OutputWriteError",
     "print_autofind_summary",
     "print_multi_url_summary",
     "build_multi_url_json",
+    "OutputWriteError",
     "aggregate_breakdowns",
     # pywrkr.workers
     "merge_stats",

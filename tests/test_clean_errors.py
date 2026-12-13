@@ -269,3 +269,61 @@ def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
 
 def test_ssl_module_present():
     assert ssl.HAS_TLSv1_2
+
+
+@pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
+def test_url_file_csv_html_failure_reported_once(flag, kind, server, ro_dir, tmp_path, capsys):
+    url_file = tmp_path / "urls.txt"
+    url_file.write_text(f"{server}a\n{server}b\n{server}c\n")
+    target = ro_dir / "out"
+    code, _, err = run_cli(["--url-file", str(url_file), "-n", "3", flag, str(target)], capsys)
+    assert code == 1
+    assert err.count(f"cannot write {kind}") == 1
+
+
+def test_scenario_wss_step_under_http_base_checks_the_bundle(server, tmp_path, capsys):
+    scenario = tmp_path / "s.json"
+    scenario.write_text(
+        '{"base_url": "%s", "steps": [{"ws": "wss://127.0.0.1:1/x"}]}' % server.rstrip("/")
+    )
+    code, _, err = run_cli(
+        [
+            "--scenario",
+            str(scenario),
+            "-u",
+            "1",
+            "-d",
+            "1",
+            "--ssl-verify",
+            "--ca-bundle",
+            "/nope.pem",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "Error: --ca-bundle /nope.pem: no such file" in err
+
+
+def test_mid_run_ca_bundle_error_is_a_clean_exit(server, capsys):
+    async def boom(config):
+        raise CABundleError("ca_bundle /gone.pem: no such file")
+
+    with patch("pywrkr.main.run_benchmark", boom):
+        code, _, err = run_cli([server, "-n", "1"], capsys)
+    assert code == 1
+    assert "Error: ca_bundle /gone.pem: no such file" in err
+
+
+def test_save_baseline_preflight(server, capsys):
+    code, _, err = run_cli(
+        [server, "-n", "1", "--save-baseline", "/nonexistent-358/b.json"], capsys
+    )
+    assert code == 1
+    assert "parent directory does not exist" in err
+
+
+def test_missing_env_bundle_is_reported_once(monkeypatch, caplog, capsys):
+    monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
+    code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
+    assert code == 1
+    assert "PYWRKR_CA_BUNDLE path does not exist" not in caplog.text + err
