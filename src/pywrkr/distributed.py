@@ -52,6 +52,7 @@ from pywrkr.reporting import (
     print_results,
     print_threshold_results,
     run_baseline_gate,
+    started_at_now,
 )
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
 from pywrkr.websockets import WS_SCHEMES
@@ -1347,6 +1348,8 @@ async def run_master(
             await _send_msg(writer, message)
 
         logger.info("Master: benchmark running on all workers...")
+        # The run starts when the workers get their config (they start at once).
+        started_at = started_at_now()
 
         # Collect results concurrently under a single shared deadline so a slow
         # worker cannot block reads from already-finished workers and the
@@ -1486,6 +1489,7 @@ async def run_master(
         report_config.connections,
         0.0,
         report_config,
+        started_at=started_at,
     )
 
     exit_code = 0
@@ -1522,7 +1526,7 @@ async def run_master(
     # Baseline gate on the merged cluster result. As in single-node mode, an
     # absolute threshold breach (2) outranks a relative regression (3).
     baseline_code = run_baseline_gate(
-        merged, actual_duration, report_config.connections, report_config
+        merged, actual_duration, report_config.connections, report_config, started_at=started_at
     )
     if baseline_code and exit_code != 2:
         exit_code = baseline_code

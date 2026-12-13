@@ -225,7 +225,7 @@ expression strings (`"p95 < 300ms"`) as well as parsed objects.
 `total_bytes`, `latency`, `percentiles`, `status_codes`, `error_types`, `http_versions`,
 `rps_timeline`, `steps`, `thresholds`, `passed`, `exit_code`, and the raw `stats`.
 
-**`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version` — so a
+**`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version`, same keys (`started_at`, `pywrkr_version`, `successful_requests`, …) — so a
 result can be fed straight to `pywrkr compare`, a dashboard, or a golden file. `to_json()`
 serializes it identically.
 
@@ -458,6 +458,7 @@ WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocke
 ======================================================================
   BENCHMARK RESULTS
 ======================================================================
+  Target:            https://api.example.com/v1/items
   Mode:              300 virtual users, 120.0s
   Duration:          124.15s
   Virtual Users:     300
@@ -467,6 +468,8 @@ WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocke
   Keep-Alive:        yes
   Total Requests:    15,229
   Total Errors:      1
+  HTTP Versions:     1.1: 15,229
+  Success Rate:      99.99% (15,228/15,229)
   Requests/sec:      122.66
   Transfer/sec:      119.34MB/s
   Total Transfer:    14.46GB
@@ -494,11 +497,16 @@ Use `--json results.json` to save structured results:
 
 ```json
 {
+  "schema_version": 1,
+  "pywrkr_version": "2.0.0",
+  "started_at": "2026-12-13T10:15:02+02:00",
   "duration_sec": 124.15,
   "connections": 300,
   "total_requests": 15229,
   "total_errors": 1,
+  "successful_requests": 15228,
   "requests_per_sec": 122.66,
+  "successful_requests_per_sec": 122.65,
   "transfer_per_sec_bytes": 125120000.0,
   "total_bytes": 15533200000,
   "latency": {
@@ -514,9 +522,28 @@ Use `--json results.json` to save structured results:
     "p90": 1.56,
     "p95": 2.98,
     "p99": 4.85
+  },
+  "config": {
+    "url": "https://api.example.com/v1/items",
+    "url_host": "api.example.com",
+    "keep_alive": true,
+    "threads": 1,
+    "timeout_sec": 30.0
   }
 }
 ```
+
+New in the file: `pywrkr_version` (the tool version that wrote it), `started_at` (run start,
+ISO-8601 with UTC offset; omitted when unknown), `successful_requests` (`total_requests` minus
+`total_errors`, never below 0) and `successful_requests_per_sec`. `requests_per_sec` still counts
+every request, failed ones included, so an all-failed run has `requests_per_sec > 0` and
+`successful_requests_per_sec == 0`. `config` also records the target as `url` (credentials and the
+query string are redacted, as in every report), `keep_alive`, `threads` and `timeout_sec`. The
+example shows the new keys with the existing ones abridged.
+
+**Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
+removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
+before a key existed simply lack it (`pywrkr compare` skips fields missing from either file).
 
 ## Benchmarking Modes
 
@@ -869,7 +896,7 @@ Note the spelling difference from `--fail-on`, which is one token and so uses a 
 for an absolute gate.
 
 **Comparability.** Results carry a `schema_version` and a snapshot of the load shape (mode,
-connections, users, duration, host). Comparing a 10-user run against a 1000-user baseline is
+connections, users, duration, host, keep-alive, threads, timeout). Comparing a 10-user run against a 1000-user baseline is
 arithmetically fine and completely meaningless, so `compare` warns when they differ — and fails
 with `--strict-config`.
 

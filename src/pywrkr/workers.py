@@ -50,6 +50,7 @@ from pywrkr.reporting import (
     print_threshold_results,
     run_baseline_gate,
     run_observability_exports,
+    started_at_now,
 )
 from pywrkr.streaming import Snapshot, StreamingExporter
 from pywrkr.templating import (
@@ -1515,6 +1516,7 @@ async def _finalize_run(
     streaming: "StreamingExporter | None" = None,
     force_event: "asyncio.Event | None" = None,
     deadline_task: "asyncio.Task | None" = None,
+    started_at: str | None = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
 
@@ -1575,7 +1577,13 @@ async def _finalize_run(
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
-            merged, actual_duration, concurrency, start_time, config, rate_limiter
+            merged,
+            actual_duration,
+            concurrency,
+            start_time,
+            config,
+            rate_limiter,
+            started_at=started_at,
         )
         summary = streaming.summary() if streaming is not None else None
         if summary:
@@ -1599,7 +1607,9 @@ async def _finalize_run(
 
     # Baseline gate. An absolute threshold breach (2) is the stronger statement,
     # so it keeps precedence over a relative regression (3).
-    baseline_code = run_baseline_gate(merged, actual_duration, concurrency, config, rate_limiter)
+    baseline_code = run_baseline_gate(
+        merged, actual_duration, concurrency, config, rate_limiter, started_at=started_at
+    )
     if baseline_code and exit_code != 2:
         exit_code = baseline_code
 
@@ -1736,6 +1746,7 @@ async def run_benchmark(
     all_stats: list[WorkerStats] = []
     tasks = []
     start_time = time.monotonic()
+    started_at = started_at_now()
     deadline = _run_deadline(config, start_time)
     # One runtime for the whole run so row cursors and counters are shared.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
@@ -1832,6 +1843,7 @@ async def run_benchmark(
             streaming=streaming,
             force_event=force_event,
             deadline_task=deadline_task,
+            started_at=started_at,
         )
     finally:
         await _cancel_task(deadline_task)
@@ -1940,6 +1952,7 @@ async def run_user_simulation(
     tasks = []
     active_users = ActiveUsers()
     start_time = time.monotonic()
+    started_at = started_at_now()
     deadline = start_time + duration
     deadline_task: asyncio.Task | None = None
     # One runtime for the whole run: row cursors are shared so `unique` is unique
@@ -2037,6 +2050,7 @@ async def run_user_simulation(
             streaming=streaming,
             force_event=force_event,
             deadline_task=deadline_task,
+            started_at=started_at,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:

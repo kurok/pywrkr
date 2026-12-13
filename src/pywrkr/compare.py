@@ -455,6 +455,11 @@ _CONFIG_FIELDS = (
     # thing: total_bytes counts only what was read, and a released response's
     # latency excludes receiving it.
     "read_body",
+    # Load shape recorded since #359. Older files lack these and are skipped
+    # (see config_differences), so existing baselines still compare cleanly.
+    "keep_alive",
+    "threads",
+    "timeout_sec",
 )
 
 

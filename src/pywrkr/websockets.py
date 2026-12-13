@@ -498,6 +498,7 @@ async def run_websocket_benchmark(
         print_threshold_results,
         run_baseline_gate,
         run_observability_exports,
+        started_at_now,
     )
 
     ws_config = config.websocket
@@ -522,6 +523,7 @@ async def run_websocket_benchmark(
     session = aiohttp.ClientSession(connector=connector)
     stop_stamp: list[float] = []
     start_time = time.monotonic()
+    started_at = started_at_now()
     try:
         tasks = [
             asyncio.create_task(
@@ -570,7 +572,9 @@ async def run_websocket_benchmark(
 
     outputs_ok = True
     if not quiet:
-        outputs_ok = print_results(merged, duration, count, start_time, config)
+        outputs_ok = print_results(
+            merged, duration, count, start_time, config, started_at=started_at
+        )
 
     exit_code = 0
     if config.thresholds:
@@ -580,7 +584,7 @@ async def run_websocket_benchmark(
         if any(not passed for _, _, passed in th_results):
             exit_code = 2
 
-    baseline_code = run_baseline_gate(merged, duration, count, config, None)
+    baseline_code = run_baseline_gate(merged, duration, count, config, None, started_at=started_at)
     if baseline_code and exit_code != 2:
         exit_code = baseline_code
 
