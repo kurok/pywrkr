@@ -485,9 +485,13 @@ def test_redact_error_leaves_plain_text_alone():
     assert _redact_error(msg, "http://c/") == msg
 
 
-def test_otel_export_failure_logs_never_contain_the_secrets(caplog):
+def test_otel_export_failure_logs_never_contain_the_secrets(caplog, monkeypatch):
     pytest.importorskip("opentelemetry.sdk.metrics")
     import logging
+
+    # A short exporter timeout keeps the SDK's retries (and its "Transient error"
+    # warnings, which this test checks) but brings the test from ~20 s to ~1 s.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "1")
 
     from pywrkr.reporting import export_to_otel
 
