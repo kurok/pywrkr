@@ -114,20 +114,6 @@ async def run_multi_url(
             stats, exit_code = await run_benchmark(config)
         duration = time.monotonic() - start
 
-        # Escalate exit_code for a fully-failing endpoint even when no SLO
-        # thresholds are configured: a URL where every request errored is a
-        # failure that CI must be able to detect. main.py surfaces the run's
-        # overall status via max(r.exit_code), so this propagates upward.
-        if exit_code == 0 and stats.total_requests > 0 and stats.errors == stats.total_requests:
-            exit_code = 1
-            logger.warning(
-                "  Endpoint %s %s had 100%% errors (%s/%s); marking as failed.",
-                entry.method,
-                loggable_url(entry.url),
-                stats.errors,
-                stats.total_requests,
-            )
-
         results.append(
             MultiUrlResult(
                 url=entry.url,

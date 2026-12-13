@@ -46,6 +46,7 @@ from pywrkr.feeders import (
     shard_rows,
 )
 from pywrkr.reporting import (
+    all_requests_failed,
     evaluate_thresholds,
     print_results,
     print_threshold_results,
@@ -1509,6 +1510,14 @@ async def run_master(
     )
     if baseline_code and exit_code != 2:
         exit_code = baseline_code
+
+    if all_requests_failed(merged):
+        logger.warning(
+            "Master: every request failed (%d/%d); exiting non-zero.",
+            merged.errors,
+            merged.total_requests,
+        )
+        exit_code = max(exit_code, 1)
 
     return merged, exit_code
 

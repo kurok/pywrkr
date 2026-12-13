@@ -340,6 +340,16 @@ def _finish_threshold(expr, metric, operator, raw_value, unit, step):
     )
 
 
+def all_requests_failed(stats: "WorkerStats") -> bool:
+    """True when the run made requests and every one of them counted as an error.
+
+    ``stats.errors`` already covers transport errors, HTTP >= 400, failed
+    assertions and extract failures, so this is the no-threshold counterpart of
+    the "measured nothing" failure: the target was never successfully reached.
+    """
+    return stats.errors > 0 and stats.errors >= stats.total_requests
+
+
 def evaluate_thresholds(
     thresholds: "list[Threshold]",
     stats: "WorkerStats",
@@ -1699,6 +1709,13 @@ def _print_console_results(
     else:
         print(f"  Total Requests:    {stats.total_requests:,}", file=out)
     print(f"  Total Errors:      {stats.errors:,}", file=out)
+    if stats.total_requests > 0:
+        ok = max(stats.total_requests - stats.errors, 0)
+        print(
+            f"  Success Rate:      {ok / stats.total_requests * 100:.2f}% "
+            f"({ok:,}/{stats.total_requests:,})",
+            file=out,
+        )
     if stats.content_length_errors:
         print(f"  Content-Len Errs:  {stats.content_length_errors:,}", file=out)
     if stats.extract_failures:

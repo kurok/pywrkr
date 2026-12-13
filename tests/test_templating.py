@@ -930,10 +930,12 @@ class TestCorrelationIntegration(_CorrelationServerMixin, AioHTTPTestCase):
         self.assertEqual(stats.errors, stats.total_requests)
         self.assertGreater(stats.status_codes.get(401, 0), 0)
 
-    async def test_error_total_charges_an_iteration_once(self):
-        # login succeeds (200) but its extraction fails, so the following
-        # ${token} cannot resolve. Both are symptoms of one broken iteration:
-        # the dedicated counters see both, Total Errors sees one.
+    async def test_each_failed_attempt_is_charged_exactly_once(self):
+        # login succeeds (200) but its extraction fails, so the login attempt
+        # is a failure; the following ${token} cannot resolve, so the "me"
+        # attempt aborts before sending and is a second failure. Each failed
+        # attempt is one request and one error: errors == total_requests, and
+        # no attempt succeeded.
         stats = await self._run(
             {
                 "name": "Single Charge",
@@ -955,9 +957,8 @@ class TestCorrelationIntegration(_CorrelationServerMixin, AioHTTPTestCase):
         )
         self.assertGreater(stats.extract_failures, 0)
         self.assertGreater(stats.template_errors, 0)
-        # One iteration == one login request == one error.
         self.assertEqual(stats.errors, stats.total_requests)
-        self.assertLess(stats.errors, stats.extract_failures + stats.template_errors)
+        self.assertEqual(stats.errors, stats.extract_failures + stats.template_errors)
         self.assertEqual(self.me_calls, 0)
 
 

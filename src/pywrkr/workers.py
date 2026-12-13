@@ -36,6 +36,7 @@ from pywrkr.reporting import (
     RICH_AVAILABLE,
     _format_latency_short,
     aggregate_breakdowns,
+    all_requests_failed,
     compute_percentiles,
     describe_session_mode,
     evaluate_thresholds,
@@ -172,10 +173,8 @@ def _record_extract_failures(
 
     ``extract_failures`` counts individual rules that produced no value, and
     every one of them gets its own diagnostic key. ``errors`` is left alone when
-    the iteration has already been charged (*already_counted*) — otherwise a
-    single broken login would be counted once for the 4xx, once for each
-    unresolved rule, and again for the ``${var}`` that follows, pushing the error
-    rate past 100%.
+    the request has already been charged (*already_counted*, e.g. a 4xx), so one
+    request is never counted as failed twice.
     """
     stats.extract_failures += len(failures)
     if not already_counted:
@@ -980,11 +979,10 @@ async def scenario_worker(
                 if fresh_session_per_iteration:
                     session.clear_cookies()
                 iteration_aborted = False
-                # An iteration contributes at most one error to the aggregate
-                # total: a failed request, a failed extraction, and the ${var}
-                # that could not resolve because of it are one broken flow, not
-                # three. The dedicated counters still record every occurrence.
-                iteration_error_counted = False
+                # Every attempted step is one request in total_requests and, if
+                # it failed, one error. So errors == total_requests exactly when
+                # no attempt succeeded. The dedicated counters (extract_failures,
+                # template_errors, error_types) still record every occurrence.
                 # Think time of the step the iteration reached, reused to pace a
                 # retry after an abort.
                 pace = 0.0
@@ -1030,11 +1028,13 @@ async def scenario_worker(
                             runtime.functions,
                         )
                     except TemplateError as exc:
+                        # An attempted step that never reached the wire still
+                        # counts as a request, so errors <= total_requests.
+                        stats.total_requests += 1
                         stats.template_errors += 1
                         stats.error_types[f"TemplateError: {exc}"] += 1
-                        if not iteration_error_counted:
-                            stats.errors += 1
-                            iteration_error_counted = True
+                        stats.errors += 1
+                        interval_count += 1
                         logger.warning(
                             "Scenario user %d step '%s' template error: %s", user_id, step_name, exc
                         )
@@ -1044,12 +1044,12 @@ async def scenario_worker(
                         # Abort this iteration like a template error: the
                         # request is unsendable. The user lives on and its next
                         # iteration still carries load.
+                        stats.total_requests += 1
                         _record_step_error(stats, step_name)
                         key = f"HeaderInjection: {exc.header}"
                         stats.error_types[key] += 1
-                        if not iteration_error_counted:
-                            stats.errors += 1
-                            iteration_error_counted = True
+                        stats.errors += 1
+                        interval_count += 1
                         if stats.error_types[key] == 1:
                             # Every iteration hits the same bad header, so log
                             # the first and let error_types carry the count --
@@ -1065,6 +1065,7 @@ async def scenario_worker(
                         # the scenario's base_url prepended, and it opens its
                         # socket on this user's own session -- which is what
                         # carries the cookies an earlier login step set.
+                        errors_before_ws = stats.errors
                         outcome = await _run_ws_step(
                             step,
                             step_path,
@@ -1081,14 +1082,19 @@ async def scenario_worker(
                             stop_event,
                         )
                         if not outcome.ok:
+                            stats.total_requests += 1
                             _record_step_error(stats, step_name)
                             stats.error_types[outcome.error or "WsError"] += 1
-                            if not iteration_error_counted:
+                            # A handshake failure is already counted in
+                            # stats.errors by the ws layer; charge the
+                            # attempt once, not twice.
+                            if stats.errors == errors_before_ws:
                                 stats.errors += 1
-                                iteration_error_counted = True
+                            interval_count += 1
                             iteration_aborted = True
                             break
                         stats.total_requests += 1
+                        interval_count += 1
                         _record_step_latency(stats, step_name, outcome.latency)
                         stats.latencies.append(outcome.latency)
                         if stats.window_latencies is not None:
@@ -1098,9 +1104,12 @@ async def scenario_worker(
                             variables.update(values)
                             if failures:
                                 _record_extract_failures(
-                                    stats, failures, step_name, user_id, iteration_error_counted
+                                    stats,
+                                    failures,
+                                    step_name,
+                                    user_id,
+                                    stats.errors > errors_before_ws,
                                 )
-                                iteration_error_counted = True
                                 if abort_on_extract_failure:
                                     iteration_aborted = True
                                     break
@@ -1135,8 +1144,6 @@ async def scenario_worker(
                     )
                     if result.cancelled:
                         return
-                    if result.counted_error:
-                        iteration_error_counted = True
 
                     interval_count += 1
                     now = time.monotonic()
@@ -1153,9 +1160,8 @@ async def scenario_worker(
                             variables.update(values)
                             if failures:
                                 _record_extract_failures(
-                                    stats, failures, step_name, user_id, iteration_error_counted
+                                    stats, failures, step_name, user_id, result.counted_error
                                 )
-                                iteration_error_counted = True
                                 iteration_aborted = abort_on_extract_failure
                         else:
                             # The request itself failed, so there is no response
@@ -1530,6 +1536,18 @@ async def _finalize_run(
     baseline_code = run_baseline_gate(merged, actual_duration, concurrency, config, rate_limiter)
     if baseline_code and exit_code != 2:
         exit_code = baseline_code
+
+    # No threshold needed: a run in which every request failed never reached
+    # the target, so a CI gate must not see it as a pass. Thresholds (2) and
+    # baseline (3) keep precedence via max().
+    if all_requests_failed(merged):
+        logger.warning(
+            "Every request to %s failed (%d/%d); exiting non-zero.",
+            loggable_url(config.url),
+            merged.errors,
+            merged.total_requests,
+        )
+        exit_code = max(exit_code, 1)
 
     # A crashed worker means load/data was silently dropped; surface a
     # non-zero exit code without clobbering a threshold failure (2).
