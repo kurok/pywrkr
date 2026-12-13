@@ -215,6 +215,7 @@ runs:
           0) VERDICT=pass ;;
           2) VERDICT=threshold ;;
           3) VERDICT=regression ;;
+          4) VERDICT=export-failed ;;
           *) VERDICT=error ;;
         esac
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
@@ -251,6 +252,7 @@ runs:
           pass)       echo "All checks passed." ;;
           threshold)  echo "::error::A pywrkr threshold was breached." ;;
           regression) echo "::error::Performance regressed against the baseline." ;;
+          export-failed) echo "::error::The benchmark passed, but pywrkr could not export its metrics (see export_errors in the results file)." ;;
           *)          echo "::error::pywrkr summary failed (exit $SUMMARY_RC)." ;;
         esac
         if [ "$RUN_RC" != "0" ] && [ "$VERDICT" = "pass" ]; then

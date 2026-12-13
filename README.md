@@ -544,9 +544,35 @@ modes, which ignore it, and `compare` does not compare a `null`. The autofind JS
 `pywrkr_version` and `started_at`. The
 example shows the new keys with the existing ones abridged.
 
+`export_errors` is always present: `[]` when every configured export succeeded (or none was
+configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "..."}`
+entry per failed export, with the endpoint redacted. The file is written after the exports run, so
+it records their outcome. See [Exit codes](#exit-codes).
+
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
 removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
 before a key existed simply lack it (`pywrkr compare` skips fields missing from either file).
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Clean run |
+| `1` | The run failed: every request failed, a worker crashed, an output file could not be written, distributed workers were missing, an OpenAPI spec could not be read, or a worker gave up. Also a `compare`/`summary` usage error |
+| `2` | A `--threshold` was breached, `--autofind` found no sustainable load, or a CLI usage error (argparse) |
+| `3` | Baseline regression (`--fail-on` fired) |
+| `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run |
+| `130` | Interrupted |
+
+When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
+hides a verdict about the target, and only decides the exit code when nothing else fired. A code
+outside this table (such as `130`) outranks all of them. The `--json` file records the failure in
+`export_errors`, and `pywrkr summary` exits `4` with the verdict `export-failed` for such a file.
+CI that tests `!= 0` is unaffected; CI that tests `== 1` for "something went wrong" must also accept
+`4`.
+
+Note that `2` is shared by a breached threshold and by an argparse usage error, and that
+`compare`/`summary` usage errors use `1`.
 
 ## Benchmarking Modes
 
@@ -853,7 +879,8 @@ Note the asymmetry for `error_rate`: `+0.5` is half a percentage point, while `+
 *relative* to the baseline error rate.
 
 **Exit codes:** `0` no regression · `2` an absolute `--threshold` was breached · `3` a `--fail-on`
-rule fired · `1` usage or schema error. When both a threshold and a regression fire, `2` wins.
+rule fired · `1` usage or schema error. When both a threshold and a regression fire, `2` wins. The
+full table, including `4` for a failed metrics export, is under [Exit codes](#exit-codes).
 
 **A threshold on a metric the run did not produce fails.** If nothing was measured there is no p95,
 and a gate that goes green because it found nothing to check is worse than no gate — the table
@@ -1945,7 +1972,7 @@ profile may not name a file on the worker. A link-local or cloud-metadata host (
 
 **A worker's exit code means something.** `0` only when a benchmark ran and its results reached the
 master. Every give-up path — the master unreachable, authentication refused, a config that never
-arrived, a missing HTTP/2 backend — exits `1`, and Ctrl-C exits `130`. Without that, systemd, a
+arrived, a missing HTTP/2 backend — exits `1`, and Ctrl-C exits `130` (see [Exit codes](#exit-codes)). Without that, systemd, a
 Kubernetes Job or a Jenkins agent could not tell a completed run from a five-minute wait for a
 master that never appeared.
 

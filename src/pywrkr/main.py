@@ -65,6 +65,12 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from pywrkr.exit_codes import (
+    EXIT_EXPORT_FAILED,
+    EXIT_FAILED,
+    EXIT_THRESHOLD,
+    combine_exit_codes,
+)
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_url import load_url_file, run_multi_url
@@ -866,10 +872,16 @@ def _run_summary(args: argparse.Namespace) -> None:
             for key, value in ci.summary_outputs(results, outcomes).items():
                 handle.write(f"{key}={value}\n")
 
-    if any(not outcome.passed for outcome in outcomes):
-        sys.exit(2)
-    if comparison is not None and comparison.regressed:
-        sys.exit(EXIT_REGRESSION)
+    # Same precedence as a live run: 2 > 3 > 4. A failed metrics export only
+    # decides the verdict when nothing else fired (verdict "export-failed").
+    codes = [
+        EXIT_THRESHOLD if any(not outcome.passed for outcome in outcomes) else 0,
+        EXIT_REGRESSION if comparison is not None and comparison.regressed else 0,
+        EXIT_EXPORT_FAILED if results.get("export_errors") else 0,
+    ]
+    code = combine_exit_codes(*codes)
+    if code:
+        sys.exit(code)
 
 
 def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
@@ -1990,7 +2002,7 @@ def _determine_and_run_mode(config: BenchmarkConfig, args: argparse.Namespace) -
         # A runner that returns a list rather than an exit code reports an
         # unwritable output by raising; the work it did rides along.
         print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(max(_exit_code_of(exc.result, args), 1))
+        sys.exit(combine_exit_codes(_exit_code_of(exc.result, args), EXIT_FAILED))
 
 
 def _exit_code_of(result: object, args: argparse.Namespace) -> int:
@@ -1998,7 +2010,7 @@ def _exit_code_of(result: object, args: argparse.Namespace) -> int:
     items = result if isinstance(result, list) else []
     if args.autofind:
         return 0 if any(getattr(step, "passed", False) for step in items) else 2
-    return max((getattr(r, "exit_code", 0) for r in items), default=0)
+    return combine_exit_codes(*(getattr(r, "exit_code", 0) for r in items))
 
 
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
@@ -2014,7 +2026,7 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
         if url_entries is None:
             url_entries = load_url_file(args.url_file)
         results = asyncio.run(run_multi_url(url_entries, config))
-        exit_code = max((r.exit_code for r in results), default=0)
+        exit_code = combine_exit_codes(*(r.exit_code for r in results))
         sys.exit(exit_code)
     elif args.master:
         worker_secret = _resolve_worker_secret(args)
