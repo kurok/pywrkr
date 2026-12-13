@@ -24,6 +24,7 @@ from pywrkr.config import (
     fit_rps_per_second,
     merge_rps_per_second,
     merge_stats,
+    rps_slot_duration,
 )
 from pywrkr.distributed import _deserialize_stats, _serialize_stats, run_master
 from pywrkr.reporting import (
@@ -87,6 +88,81 @@ class TestMergeAndFit(unittest.TestCase):
         self.assertEqual(src, [1, 2, 3])
 
 
+class TestSlotDuration(unittest.TestCase):
+    def test_configured_duration_wins_over_a_longer_actual_run(self):
+        self.assertEqual(rps_slot_duration(3, 3.4), 3)
+
+    def test_early_stop_uses_the_actual_duration(self):
+        self.assertEqual(rps_slot_duration(10, 2.5), 2.5)
+
+    def test_request_count_mode_uses_the_actual_duration(self):
+        self.assertEqual(rps_slot_duration(None, 4.2), 4.2)
+
+    def test_drain_completions_fold_into_the_last_slot(self):
+        # -d 3 whose last in-flight requests finished at t=3.2.
+        slots = fit_rps_per_second([250, 250, 250, 40], rps_slot_duration(3, 3.2))
+        self.assertEqual(slots, [250, 250, 290])
+
+
+async def _slow(request: web.Request) -> web.Response:
+    await asyncio.sleep(0.2)
+    return web.Response(text="ok")
+
+
+class TestSlotCountAgainstConfiguredDuration(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_endpoint_has_no_spike_in_a_partial_last_slot(self):
+        app = web.Application()
+        app.router.add_get("/", _slow)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/", connections=50, duration=3, _quiet=True
+            )
+            stats, _ = await run_benchmark(config, install_signal_handlers=False)
+        ps = stats.rps_per_second
+        self.assertEqual(len(ps), 3)
+        self.assertEqual(sum(ps), stats.total_requests)
+        buf = io.StringIO()
+        print_rps_timeline(stats.rps_timeline, 0.0, 3.2, file=buf, rps_per_second=ps)
+        rates = [
+            float(ln.rsplit("|", 1)[1].split()[0])
+            for ln in buf.getvalue().splitlines()
+            if "req/s" in ln
+        ]
+        self.assertEqual(len(rates), 3)
+        self.assertLess(max(rates), 2 * 250 * 1.2)
+
+    async def test_ramp_up_run_has_no_empty_trailing_bar(self):
+        async with TestServer(_app()) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                users=4,
+                ramp_up=1.5,
+                think_time=1.0,
+                think_time_jitter=0.0,
+                duration=3,
+                _quiet=True,
+            )
+            stats, _ = await run_user_simulation(config, install_signal_handlers=False)
+        ps = stats.rps_per_second
+        self.assertEqual(len(ps), 3)
+        self.assertEqual(sum(ps), stats.total_requests)
+        self.assertGreater(ps[-1], 0)
+
+    async def test_request_count_mode_uses_the_actual_duration(self):
+        async with TestServer(_app()) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                connections=2,
+                num_requests=20,
+                duration=None,
+                _quiet=True,
+            )
+            stats, _ = await run_benchmark(config, install_signal_handlers=False)
+        self.assertEqual(stats.total_requests, 20)
+        self.assertEqual(sum(stats.rps_per_second), 20)
+        self.assertEqual(len(stats.rps_per_second), 1)
+
+
 class TestWorkersCountCompletionSecond(unittest.IsolatedAsyncioTestCase):
     async def test_two_connections_three_seconds(self):
         async with TestServer(_app()) as server:
@@ -97,8 +173,8 @@ class TestWorkersCountCompletionSecond(unittest.IsolatedAsyncioTestCase):
                 _quiet=True,
             )
             stats, _ = await run_benchmark(config, install_signal_handlers=False)
-        # ceil of the measured duration: 3 or 4 depending on teardown time.
-        self.assertIn(len(stats.rps_per_second), (3, 4))
+        # ceil of the configured duration, whatever the teardown time.
+        self.assertEqual(len(stats.rps_per_second), 3)
         self.assertEqual(sum(stats.rps_per_second), stats.total_requests)
         self.assertTrue(all(c > 0 for c in stats.rps_per_second[:3]))
         # The old series has one entry per connection per interval.

@@ -27,11 +27,13 @@ from pywrkr.config import (
     RequestCounter,
     StepResult,
     WorkerStats,
+    _count_second,
     _setup_signal_handlers,
     default_step_name,
     fit_rps_per_second,
     loggable_url,
     merge_stats,
+    rps_slot_duration,
 )
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
@@ -667,19 +669,6 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 # ---------------------------------------------------------------------------
 # Workers
 # ---------------------------------------------------------------------------
-
-
-def _count_second(counts: list[int], now: float, run_start: float) -> None:
-    """Count one completed request in its whole second since *run_start*.
-
-    *counts* grows as needed, so idle seconds in the middle are real zeros.
-    """
-    idx = int(now - run_start)
-    if idx < 0:
-        idx = 0
-    if idx >= len(counts):
-        counts.extend([0] * (idx + 1 - len(counts)))
-    counts[idx] += 1
 
 
 async def worker(
@@ -1604,7 +1593,9 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
-    merged.rps_per_second = fit_rps_per_second(merged.rps_per_second, actual_duration)
+    merged.rps_per_second = fit_rps_per_second(
+        merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
+    )
     logger.debug(
         "Merged stats from %d workers: %d total requests, %d latency samples, %d breakdown samples",
         len(all_stats),

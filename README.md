@@ -554,7 +554,7 @@ their outcome. See [Exit codes](#exit-codes).
 
 **Throughput series.** `rps_per_second` is a list of completed requests per whole second from the
 run start: index `i` is second `[i, i+1)`, idle seconds are `0`, and its length is
-`ceil(duration_sec)`, so its sum is `total_requests`. The console and HTML timelines are built from
+`ceil` of the configured duration for `-d` (of the actual duration for `-n`, or for a run stopped early), so its sum is `total_requests`. The last slot includes requests still in flight at the deadline, so it can be a little higher than a steady rate. WebSocket runs count each message sent (or each opened connection) the same way. The console and HTML timelines are built from
 it. `rps_timeline` is one `[seconds_from_start, requests]` entry per *worker interval*: each
 connection or virtual user adds its own entries (`-c 2` gives two per interval), each is stamped at
 the start of its interval, and an interval closes at the first completion at least a second later,

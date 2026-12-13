@@ -44,9 +44,12 @@ from pywrkr.config import (
     BenchmarkConfig,
     WorkerStats,
     WsStats,
+    _count_second,
     _setup_signal_handlers,
+    fit_rps_per_second,
     merge_stats,
     merge_ws_stats,
+    rps_slot_duration,
 )
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
@@ -279,8 +282,14 @@ async def _socket_worker(
     stop: asyncio.Event,
     start_delay: float,
     ssl_ctx: "ssl.SSLContext | bool | None",
+    run_start: float | None = None,
 ) -> None:
-    """Hold one socket open for the run, sending and counting messages."""
+    """Hold one socket open for the run, sending and counting messages.
+
+    *run_start* is the shared run start for ``rps_per_second``.
+    """
+    if run_start is None:
+        run_start = time.monotonic()
     ws_stats.latency_metric = "rtt" if ws_config.expect_reply else "handshake"
     ws_stats.primary_metric = "messages" if ws_config.messages else "connections"
 
@@ -296,7 +305,7 @@ async def _socket_worker(
         if attempts > 1:
             ws_stats.reconnects += 1
         connected = await _run_one_connection(
-            session, url, config, ws_config, stats, ws_stats, fleet, stop, ssl_ctx
+            session, url, config, ws_config, stats, ws_stats, fleet, stop, ssl_ctx, run_start
         )
         if stop.is_set() or not ws_config.reconnect:
             return
@@ -317,8 +326,11 @@ async def _run_one_connection(
     fleet: _Fleet,
     stop: asyncio.Event,
     ssl_ctx: "ssl.SSLContext | bool | None",
+    run_start: float | None = None,
 ) -> bool:
     """One connect/use/close cycle. Returns True if the handshake succeeded."""
+    if run_start is None:
+        run_start = time.monotonic()
     kwargs: dict[str, Any] = {
         "headers": dict(config.headers) or None,
         "timeout": aiohttp.ClientWSTimeout(ws_close=ws_config.close_timeout),
@@ -346,6 +358,7 @@ async def _run_one_connection(
     fleet.opened()
     if ws_stats.primary_metric == "connections":
         stats.total_requests += 1
+        _count_second(stats.rps_per_second, time.monotonic(), run_start)
     if ws_stats.latency_metric == "handshake":
         _record_latency(stats, handshake)
 
@@ -357,11 +370,11 @@ async def _run_one_connection(
     shutdown = asyncio.Event()
     try:
         if ws_config.expect_reply:
-            await _send_loop(ws, ws_config, stats, ws_stats, stop)
+            await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
         else:
             reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
             if ws_config.messages:
-                await _send_loop(ws, ws_config, stats, ws_stats, stop)
+                await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
             else:
                 # Wait for the run to end *or* the socket to die. Waiting only
                 # on the stop event would leave a slot parked and idle for the
@@ -412,8 +425,11 @@ async def _send_loop(
     stats: WorkerStats,
     ws_stats: WsStats,
     stop: asyncio.Event,
+    run_start: float | None = None,
 ) -> None:
     """Send payloads on a schedule, optionally timing each reply."""
+    if run_start is None:
+        run_start = time.monotonic()
     index = 0
     # Set by a reply timeout. While it holds, whatever arrives belongs to an
     # earlier message, so nothing is timed until the backlog has been drained.
@@ -431,6 +447,7 @@ async def _send_loop(
         ws_stats.messages_sent += 1
         ws_stats.bytes_sent += len(payload.encode())
         stats.total_requests += 1
+        _count_second(stats.rps_per_second, time.monotonic(), run_start)
 
         if ws_config.expect_reply:
             if desynced:
@@ -544,6 +561,7 @@ async def run_websocket_benchmark(
                     stop,
                     delays[i],
                     ssl_ctx,
+                    start_time,
                 )
             )
             for i in range(count)
@@ -572,6 +590,9 @@ async def run_websocket_benchmark(
     # finished on its own (a target that refuses every handshake, say).
     duration = (stop_stamp[0] if stop_stamp else end_time) - start_time
     merged = merge_stats(all_stats)
+    merged.rps_per_second = fit_rps_per_second(
+        merged.rps_per_second, rps_slot_duration(config.duration, duration)
+    )
     merged_ws = merge_ws_stats(all_ws_stats)
     merged_ws.peak_concurrent = fleet.peak
     merged.ws = merged_ws

@@ -43,6 +43,7 @@ from pywrkr.config import (
     loggable_url,
     merge_stats,
     parse_extract_spec,
+    rps_slot_duration,
 )
 from pywrkr.exit_codes import EXIT_EXPORT_FAILED, EXIT_FAILED, combine_exit_codes
 from pywrkr.feeders import (
@@ -1484,7 +1485,9 @@ async def run_master(
     if all_have_per_second:
         # Each node counted from its own run start, so nodes line up to within
         # the start-command skew (typically under a second).
-        merged.rps_per_second = fit_rps_per_second(merged.rps_per_second, actual_duration)
+        merged.rps_per_second = fit_rps_per_second(
+            merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
+        )
     else:
         # A node without rps_per_second would leave holes in the sum; the
         # reports bucket rps_timeline instead for this run.

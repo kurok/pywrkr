@@ -374,6 +374,19 @@ def normalize_timeline(timeline: list) -> list:
     return [(ts - origin, count) for ts, count in timeline]
 
 
+def _count_second(counts: list[int], now: float, run_start: float) -> None:
+    """Count one completed request in its whole second since *run_start*.
+
+    *counts* grows as needed, so idle seconds in the middle are real zeros.
+    """
+    idx = int(now - run_start)
+    if idx < 0:
+        idx = 0
+    if idx >= len(counts):
+        counts.extend([0] * (idx + 1 - len(counts)))
+    counts[idx] += 1
+
+
 def merge_rps_per_second(series: "list[list[int]]") -> list[int]:
     """Sum per-worker ``rps_per_second`` lists element-wise.
 
@@ -390,12 +403,26 @@ def merge_rps_per_second(series: "list[list[int]]") -> list[int]:
     return merged
 
 
+def rps_slot_duration(configured: "float | None", actual: float) -> float:
+    """The duration that sets the length of ``rps_per_second``.
+
+    With ``-d`` it is the configured duration, so requests that finish in the
+    drain or grace period after the deadline fold into the last slot instead of
+    opening a partial one. A run that stopped early (or ``-n``, with no
+    configured duration) uses the actual duration.
+    """
+    if configured is not None and configured > 0:
+        return min(configured, actual) if actual > 0 else configured
+    return actual
+
+
 def fit_rps_per_second(counts: "list[int]", duration: float) -> list[int]:
     """Pad or trim *counts* to ``ceil(duration)`` slots (at least 1).
 
     Zeros fill idle seconds at the end. A request that completed after the last
-    whole second (the final in-flight request, or clock skew between nodes) is
-    folded into the last slot so the total still equals the request count.
+    whole second (an in-flight request at the deadline, or clock skew between
+    nodes) is folded into the last slot so the total still equals the request
+    count. Use :func:`rps_slot_duration` to pick *duration*.
     """
     slots = max(1, math.ceil(duration)) if duration > 0 else 1
     fitted = list(counts[:slots])

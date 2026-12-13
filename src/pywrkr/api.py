@@ -233,8 +233,10 @@ class Result:
         """Completed requests per whole second since the run start.
 
         Index *i* covers second ``[i, i+1)``; idle seconds are ``0`` and the
-        length is ``ceil(duration)``. Empty when not collected (for example a
-        distributed node that predates the field).
+        length is ``ceil`` of the configured duration for ``-d`` (of the actual
+        duration for ``-n``). The last slot includes requests in flight at the
+        deadline. Empty when not collected (for example a distributed node that
+        predates the field).
         """
         return [int(c) for c in self._data.get("rps_per_second") or []]
 

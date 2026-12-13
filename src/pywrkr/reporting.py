@@ -795,7 +795,7 @@ def build_results_dict(
         # Timestamps are rebased to a [0, duration) axis by merge_stats().
         "rps_timeline": [[round(ts, 3), count] for ts, count in stats.rps_timeline],
         # Completed requests per whole second from the run start: index i is
-        # second [i, i+1), idle seconds are 0, len == ceil(duration_sec). Always
+        # second [i, i+1), idle seconds are 0, len == ceil(configured -d). Always
         # present (empty when not collected, e.g. a distributed node too old to
         # send it).
         "rps_per_second": [int(c) for c in stats.rps_per_second],
