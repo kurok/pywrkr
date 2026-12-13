@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
@@ -2108,7 +2108,11 @@ def _step_passed(step: StepResult, config: AutofindConfig) -> bool:
 
 
 def _extract_step_result(
-    stats: WorkerStats, duration: float, num_users: int, config: AutofindConfig
+    stats: WorkerStats,
+    duration: float,
+    num_users: int,
+    config: AutofindConfig,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> StepResult:
     """Extract a StepResult from merged WorkerStats."""
     rps = stats.total_requests / duration if duration > 0 else 0.0
@@ -2131,6 +2135,7 @@ def _extract_step_result(
         passed=True,  # will be set below
         measured=bool(stats.latencies),
         latency_samples=len(stats.latencies),
+        export_errors=[dict(e) for e in export_errors or ()],
     )
     result.passed = _step_passed(result, config)
     return result
@@ -2203,7 +2208,13 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
             _quiet=True,
         )
         stats, _ = await run_user_simulation(bench_config)
-        return _extract_step_result(stats, config.step_duration, num_users, config)
+        return _extract_step_result(
+            stats,
+            config.step_duration,
+            num_users,
+            config,
+            getattr(bench_config, "_export_errors", None),
+        )
 
     # Phase 1: Exponential ramp-up
     while current_users <= config.max_users:
@@ -2266,6 +2277,20 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     return steps
 
 
+def _dedupe_step_export_errors(steps: list[StepResult]) -> list[dict]:
+    """Flatten the steps' export errors into one entry per exporter/endpoint/phase."""
+    merged: dict[tuple[str, str, str], dict] = {}
+    for s in steps:
+        for err in s.export_errors:
+            key = (err.get("exporter", ""), err.get("endpoint", ""), err.get("phase", ""))
+            entry = merged.get(key)
+            if entry is None:
+                entry = merged[key] = dict(err, steps=0, users=[])
+            entry["steps"] += 1
+            entry["users"].append(s.users)
+    return list(merged.values())
+
+
 def _write_autofind_json(
     config: AutofindConfig,
     steps: list[StepResult],
@@ -2294,9 +2319,15 @@ def _write_autofind_json(
                 # Says whether the p50/p95/p99 above are measurements at all.
                 "measured": s.measured,
                 "latency_samples": s.latency_samples,
+                "export_errors": [dict(e) for e in s.export_errors],
             }
             for s in steps
         ],
+        # Every step's failed exports, so `pywrkr summary` finds them at the top
+        # level as in a single-run file. One entry per (exporter, endpoint,
+        # phase): the same dead collector fails in every step, and the steps it
+        # failed in are listed rather than repeated.
+        "export_errors": _dedupe_step_export_errors(steps),
     }
     if started_at is not None:
         data["started_at"] = started_at

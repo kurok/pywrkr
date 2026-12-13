@@ -72,6 +72,7 @@ from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
     EXIT_FAILED,
     EXIT_THRESHOLD,
+    autofind_exit_code,
     combine_exit_codes,
 )
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
@@ -2023,7 +2024,7 @@ def _exit_code_of(result: object, args: argparse.Namespace) -> int:
     """The exit code the finished work would have had without the write failure."""
     items = result if isinstance(result, list) else []
     if args.autofind:
-        return 0 if any(getattr(step, "passed", False) for step in items) else 2
+        return autofind_exit_code(items)
     return combine_exit_codes(*(getattr(r, "exit_code", 0) for r in items))
 
 
@@ -2086,10 +2087,10 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
             export_interval=config.export_interval,
         )
         steps = asyncio.run(run_autofind(af_config))
-        # Autofind must be usable as a CI gate: exit non-zero when no sustainable
-        # load was found (no step passed the --max-p95/--max-error-rate gate).
-        sustainable = any(step.passed for step in steps)
-        sys.exit(0 if sustainable else 2)
+        # Autofind must be usable as a CI gate: 1 when every step failed, 2 when
+        # no step passed the --max-p95/--max-error-rate gate, 4 for an export-only
+        # failure, 0 otherwise.
+        sys.exit(autofind_exit_code(steps))
     elif config.users is not None:
         _, exit_code = asyncio.run(run_user_simulation(config))
         sys.exit(exit_code)

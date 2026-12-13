@@ -5835,8 +5835,7 @@ class TestDetermineAndRunMode(unittest.TestCase):
         args = self._make_args(autofind=True)
         # Autofind is now a CI gate: it exits non-zero when no step is
         # sustainable. Return one passing step so it dispatches and exits 0.
-        passing_step = MagicMock()
-        passing_step.passed = True
+        passing_step = pywrkr.StepResult(1, 1.0, 0.01, 0.02, 0.03, 0.0, 10, 0, True)
         mock_af.return_value = [passing_step]
         with self.assertRaises(SystemExit) as ctx:
             _determine_and_run_mode(config, args)

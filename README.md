@@ -561,10 +561,10 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | Code | Meaning |
 |------|---------|
 | `0` | Clean run |
-| `1` | The run failed: every request failed, a worker crashed, an output file could not be written, distributed workers were missing, an OpenAPI spec could not be read, or a worker gave up. Also a `compare`/`summary` usage error |
-| `2` | A `--threshold` was breached, `--autofind` found no sustainable load, or a CLI usage error (argparse) |
+| `1` | The run failed: every request failed, a worker crashed, an output file could not be written, distributed workers were missing, an OpenAPI spec could not be read, a worker gave up, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx). Also a `compare`/`summary` usage error |
+| `2` | A `--threshold` was breached, `--autofind` found no sustainable load (the target responded but no step passed), or a CLI usage error (argparse) |
 | `3` | Baseline regression (`--fail-on` fired) |
-| `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike (except `--autofind`, #376) |
+| `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
 | `130` | Interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
