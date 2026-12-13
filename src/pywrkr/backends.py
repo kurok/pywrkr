@@ -660,8 +660,9 @@ class HttpxSession(BackendSession):
         # connection's 100 streams (#377 review). Whenever the request ends
         # that way, the pool's connections are evicted, so leaked streams
         # cannot add up to the h2 limit of 100 and fail every later request.
-        generation = self._backend.generation if self._backend is not None else 0
         for attempt in (0, 1):
+            # Read on every attempt: another request may have evicted since.
+            generation = self._backend.generation if self._backend is not None else 0
             request = self._client.build_request(
                 method,
                 url,
@@ -681,8 +682,10 @@ class HttpxSession(BackendSession):
             except self._httpx.LocalProtocolError as exc:
                 # Evicting a connection can close it under a request that was
                 # just handed to it, before any byte was sent. That is the one
-                # case worth a second try on a fresh connection.
-                if attempt == 0 and "ConnectionState.CLOSED" in str(exc):
+                # case worth a second try on a fresh connection; SEND_DATA may
+                # follow headers that were already sent.
+                message = str(exc)
+                if attempt == 0 and "SEND_HEADERS in state" in message and "CLOSED" in message:
                     continue
                 raise
             except TimeoutError:
@@ -828,23 +831,29 @@ class HttpxBackend(Backend):
         out and replaces it. A connection with streams still running is left to
         finish them; an idle one is closed, because an errored connection that
         stays in the pool holds its slot (and, with a small pool, blocks every
-        later request). An unknown httpcore layout is closed as well. With
+        later request). Connections that are not h2 are never touched. With
         ``close=False`` nothing is closed. The generation counter stops
         concurrent failures from retiring the pool repeatedly.
         """
         if seen_generation != self.generation:
             return
         self.generation += 1
+        import httpcore
+
         pool = getattr(self._transport, "_pool", None)
         for conn in list(getattr(pool, "connections", ())):
             inner = getattr(conn, "_connection", None)
+            # Only h2 connections multiplex streams that can leak. An HTTP/1.1
+            # connection (an https server that did not negotiate h2) leaks
+            # nothing on cancellation, so it is left alone, busy or not.
+            if not isinstance(inner, httpcore.AsyncHTTP2Connection):
+                continue
+            inner._connection_error = True
             events = getattr(inner, "_events", None)
-            if inner is not None and hasattr(inner, "_connection_error"):
-                inner._connection_error = True
-                if not close or (isinstance(events, dict) and events):
-                    continue  # streams still running on it finish on their own
-            # Nothing in flight (or the layout is unknown): close it so it frees
-            # its pool slot. Best effort: the connection is being dropped anyway.
+            if not close or (isinstance(events, dict) and events):
+                continue  # streams still running on it finish on their own
+            # Nothing in flight: close it so it frees its pool slot. Best
+            # effort: the connection is being dropped anyway.
             with contextlib.suppress(Exception):
                 await conn.aclose()
 

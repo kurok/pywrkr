@@ -778,12 +778,88 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
                     *(worker(u) for u in (self.server.trickle_url, self.server.hang_url) * 30)
                 )
             resp = await session.send("GET", self.server.url, {}, None, 5)
-        # Cancelling dozens of requests at once can make the server drop the
-        # connection, and streams already running on it then fail in other ways;
-        # what must not happen is the h2 stream limit filling up with leaks.
+        # Cancelling dozens of requests at once makes hypercorn drop the
+        # connection (it answers with GOAWAY), and streams still running on it
+        # then fail with other errors, so "only TimeoutError" cannot be demanded
+        # here. What must not happen is the h2 stream limit filling up with
+        # leaks, and timeouts must still dominate.
         self.assertFalse([m for m in messages if "Max outbound streams" in m], errors)
-        self.assertGreater(errors["TimeoutError"], 100)
+        self.assertGreaterEqual(errors["TimeoutError"], 0.9 * sum(errors.values()), errors)
         self.assertEqual(resp.status, 200)
+
+    async def test_send_headers_on_closed_connection_is_retried_once(self):
+        _, session = await self._session()
+        calls = []
+        real = session._send_with_deadline
+
+        async def flaky(request, deadline, collect):
+            calls.append(1)
+            if len(calls) == 1:
+                raise session._httpx.LocalProtocolError(
+                    "Invalid input ConnectionInputs.SEND_HEADERS in state ConnectionState.CLOSED"
+                )
+            return await real(request, deadline, collect)
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", flaky):
+                resp = await session.send("GET", self.server.url, {}, None, 5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(calls), 2)
+
+    async def test_send_data_on_closed_connection_is_not_retried(self):
+        _, session = await self._session()
+        calls = []
+
+        async def broken(request, deadline, collect):
+            calls.append(1)
+            raise session._httpx.LocalProtocolError(
+                "Invalid input ConnectionInputs.SEND_DATA in state ConnectionState.CLOSED"
+            )
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", broken):
+                with self.assertRaises(session._httpx.LocalProtocolError):
+                    await session.send("POST", self.server.url, {}, b"x", 5)
+        self.assertEqual(len(calls), 1)
+
+    async def test_eviction_only_touches_idle_h2_connections(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        import httpcore
+
+        backend = create_backend(self._config(), 4)
+        self.addAsyncCleanup(backend.aclose)
+
+        def pooled(inner_cls, events):
+            inner = MagicMock(spec=inner_cls)
+            inner._events = events
+            conn = MagicMock()
+            conn._connection = inner
+            conn.aclose = AsyncMock()
+            return conn, inner
+
+        h1_conn, h1 = pooled(httpcore.AsyncHTTP11Connection, {})
+        busy_conn, busy = pooled(httpcore.AsyncHTTP2Connection, {1: []})
+        idle_conn, idle = pooled(httpcore.AsyncHTTP2Connection, {})
+        unconnected = MagicMock()
+        unconnected._connection = None
+        unconnected.aclose = AsyncMock()
+        pool = MagicMock()
+        pool.connections = [h1_conn, busy_conn, idle_conn, unconnected]
+        with patch.object(backend, "_transport", MagicMock(_pool=pool)):
+            # A cancellation retires h2 connections but closes nothing.
+            await backend.evict_connections(backend.generation, close=False)
+            for conn in (h1_conn, busy_conn, idle_conn, unconnected):
+                conn.aclose.assert_not_called()
+            self.assertIs(busy._connection_error, True)
+            self.assertIs(idle._connection_error, True)
+            self.assertNotIn("_connection_error", h1.__dict__)
+
+            # The last-resort path closes only the idle h2 connection.
+            await backend.evict_connections(backend.generation)
+            idle_conn.aclose.assert_awaited_once()
+            for conn in (h1_conn, busy_conn, unconnected):
+                conn.aclose.assert_not_called()
 
     async def test_client_still_works_after_a_timeout(self):
         for breakdown in (False, True):
