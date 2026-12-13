@@ -13,7 +13,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from string import Template
-from typing import TYPE_CHECKING, Callable, NamedTuple, Sequence, TextIO
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Sequence, TextIO
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
@@ -716,11 +716,16 @@ def build_results_dict(
     config: BenchmarkConfig | None = None,
     rate_limiter: RateLimiter | None = None,
     started_at: str | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> dict:
     """Build a structured results dict for JSON/HTML/programmatic use.
 
     *started_at* is the ISO-8601 run start (see :func:`started_at_now`); ``None``
     leaves the key out. New keys are additive and ``schema_version`` stays 1.
+
+    ``export_errors`` is always present: ``[]`` when every configured export
+    succeeded or none was configured, else one ``{"exporter", "endpoint",
+    "error"}`` entry per failed export (endpoint redacted).
     """
     rps = stats.total_requests / duration if duration > 0 else 0
     successful = max(stats.total_requests - stats.errors, 0)
@@ -755,6 +760,9 @@ def build_results_dict(
         # rely on the key. Timestamps are already rebased to a [0, duration) axis
         # by merge_stats(); see normalize_timeline.
         "rps_timeline": [[round(ts, 3), count] for ts, count in stats.rps_timeline],
+        # Failed OTel/Prometheus exports. Always present so a CI wrapper can
+        # test it without a key-exists check; see the docstring.
+        "export_errors": [dict(e) for e in export_errors or ()],
     }
     if started_at is not None:
         result["started_at"] = started_at
@@ -1420,7 +1428,12 @@ def otel_metrics_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-def export_to_otel(results: dict, endpoint: str, tags: dict[str, str]) -> bool:
+def export_to_otel(
+    results: dict,
+    endpoint: str,
+    tags: dict[str, str],
+    error_sink: list[str] | None = None,
+) -> bool:
     """Export benchmark metrics to an OpenTelemetry collector via OTLP/HTTP.
 
     *endpoint* may be the collector's base URL; see :func:`otel_metrics_endpoint`.
@@ -1429,12 +1442,16 @@ def export_to_otel(results: dict, endpoint: str, tags: dict[str, str]) -> bool:
     packages, an exception, or a batch the collector refused (a 404 from a
     wrong path, for one). The SDK's ``force_flush()`` reports success even for
     a refused batch, so the exporter's own results are what decide.
+
+    When *error_sink* is given, a one-line reason is appended to it on failure.
     """
     if not OTEL_AVAILABLE:
         _logger.error(
             "OTel export failed: opentelemetry packages not installed. "
             "Install with: pip install pywrkr[otel]"
         )
+        if error_sink is not None:
+            error_sink.append("opentelemetry packages not installed (pip install pywrkr[otel])")
         return False
 
     signal_endpoint = endpoint
@@ -1485,10 +1502,14 @@ def export_to_otel(results: dict, endpoint: str, tags: dict[str, str]) -> bool:
         provider.shutdown()
     except Exception as e:
         _logger.error("OTel export failed (endpoint=%s): %s", signal_endpoint, e)
+        if error_sink is not None:
+            error_sink.append(str(e) or type(e).__name__)
         return False
 
     if not outcomes:
         _logger.error("OTel export failed: no metric batch was exported to %s", signal_endpoint)
+        if error_sink is not None:
+            error_sink.append("no metric batch was exported")
         return False
     failed = sum(1 for outcome in outcomes if outcome is not MetricExportResult.SUCCESS)
     if failed:
@@ -1500,14 +1521,22 @@ def export_to_otel(results: dict, endpoint: str, tags: dict[str, str]) -> bool:
             len(outcomes),
             signal_endpoint,
         )
+        if error_sink is not None:
+            error_sink.append(f"{failed} of {len(outcomes)} metric batches were not delivered")
         return False
     return True
 
 
-def export_to_prometheus(results: dict, endpoint: str, tags: dict[str, str]) -> bool:
+def export_to_prometheus(
+    results: dict,
+    endpoint: str,
+    tags: dict[str, str],
+    error_sink: list[str] | None = None,
+) -> bool:
     """Export benchmark metrics to a Prometheus Pushgateway-compatible endpoint.
 
-    Returns True on success, False on any error.
+    Returns True on success, False on any error. When *error_sink* is given, a
+    one-line reason is appended to it on failure.
     """
     import urllib.error
     import urllib.request
@@ -1547,7 +1576,9 @@ def export_to_prometheus(results: dict, endpoint: str, tags: dict[str, str]) -> 
             pass
         return True
     except Exception as e:
-        _logger.error("Prometheus export failed (endpoint=%s): %s", endpoint, e)
+        _logger.error("Prometheus export failed (endpoint=%s): %s", loggable_url(endpoint), e)
+        if error_sink is not None:
+            error_sink.append(str(e) or type(e).__name__)
         return False
 
 
@@ -1615,23 +1646,53 @@ def run_baseline_gate(
     return report.exit_code
 
 
+def _redact_error(message: str, endpoint: str) -> str:
+    """Keep a raw endpoint (which may carry a token) out of an error string."""
+    shown = loggable_url(endpoint)
+    return message.replace(endpoint, shown) if endpoint else message
+
+
 def run_observability_exports(
     stats: WorkerStats,
     duration: float,
     connections: int,
     config: BenchmarkConfig,
     rate_limiter: "RateLimiter | None" = None,
-) -> bool:
-    """Run configured OTel/Prometheus exports. Returns True if all succeeded."""
+) -> list[dict[str, str]]:
+    """Run configured OTel/Prometheus exports.
+
+    Returns:
+        One ``{"exporter": "otel"|"prometheus", "endpoint": <redacted>,
+        "error": <reason>}`` entry per failed export; ``[]`` when everything
+        succeeded or nothing was configured. Endpoints can carry tokens, so
+        they pass through :func:`pywrkr.config.loggable_url`.
+    """
     if not (config.otel_endpoint or config.prom_remote_write):
-        return True
+        return []
     results = build_results_dict(stats, duration, connections, config, rate_limiter)
-    ok = True
+    errors: list[dict[str, str]] = []
+
+    def record(exporter: str, endpoint: str, ok: bool, sink: list[str]) -> None:
+        if ok:
+            return
+        reason = sink[-1] if sink else "export failed"
+        errors.append(
+            {
+                "exporter": exporter,
+                "endpoint": loggable_url(endpoint),
+                "error": _redact_error(reason, endpoint),
+            }
+        )
+
     if config.otel_endpoint:
-        ok = export_to_otel(results, config.otel_endpoint, config.tags) and ok
+        sink: list[str] = []
+        ok = export_to_otel(results, config.otel_endpoint, config.tags, error_sink=sink)
+        record("otel", config.otel_endpoint, ok, sink)
     if config.prom_remote_write:
-        ok = export_to_prometheus(results, config.prom_remote_write, config.tags) and ok
-    return ok
+        sink = []
+        ok = export_to_prometheus(results, config.prom_remote_write, config.tags, error_sink=sink)
+        record("prometheus", config.prom_remote_write, ok, sink)
+    return errors
 
 
 def _latency_summary(samples: "Sequence[float]") -> dict:
@@ -1776,6 +1837,7 @@ def _print_console_results(
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> None:
     """Render all console output for a completed benchmark run.
 
@@ -1986,6 +2048,15 @@ def _print_console_results(
 
     print(f"\n{'=' * 70}", file=out)
 
+    # Last thing on screen: the reason for an exit code the benchmark numbers
+    # above do not explain.
+    for err in export_errors or ():
+        print(
+            f"  WARNING: metrics export failed ({err['exporter']} {err['endpoint']}): "
+            f"{err['error']}",
+            file=out,
+        )
+
 
 def _write_output_files(
     stats: WorkerStats,
@@ -1996,6 +2067,7 @@ def _write_output_files(
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
     started_at: str | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
 
@@ -2024,7 +2096,13 @@ def _write_output_files(
 
     if config.json_output:
         results = build_results_dict(
-            stats, duration, connections, config, rate_limiter, started_at=started_at
+            stats,
+            duration,
+            connections,
+            config,
+            rate_limiter,
+            started_at=started_at,
+            export_errors=export_errors,
         )
         if write_output(
             "JSON results",
@@ -2064,17 +2142,31 @@ def print_results(
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
     started_at: str | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> bool:
     """Print full benchmark results to stdout and write any configured output files.
+
+    *export_errors* (from :func:`run_observability_exports`) is printed as a
+    warning in the footer and recorded in the ``--json`` file.
 
     Returns:
         False if an output file could not be written (the error is already on
         stderr); True otherwise. The caller decides the exit code, after its
         own threshold and baseline gates.
     """
-    _print_console_results(stats, duration, connections, start_time, config, rate_limiter, file)
+    _print_console_results(
+        stats, duration, connections, start_time, config, rate_limiter, file, export_errors
+    )
     return _write_output_files(
-        stats, duration, connections, start_time, config, rate_limiter, file, started_at
+        stats,
+        duration,
+        connections,
+        start_time,
+        config,
+        rate_limiter,
+        file,
+        started_at,
+        export_errors,
     )
 
 

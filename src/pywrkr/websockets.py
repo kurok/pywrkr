@@ -48,6 +48,12 @@ from pywrkr.config import (
     merge_stats,
     merge_ws_stats,
 )
+from pywrkr.exit_codes import (
+    EXIT_EXPORT_FAILED,
+    EXIT_FAILED,
+    EXIT_THRESHOLD,
+    combine_exit_codes,
+)
 from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, see __all__
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -570,43 +576,52 @@ async def run_websocket_benchmark(
     merged_ws.peak_concurrent = fleet.peak
     merged.ws = merged_ws
 
+    # Exports first, so a failure shows in the report footer and in --json.
+    # Same reason as workers._finalize_run: synchronous HTTP with a 10s
+    # timeout must not run on the loop thread.
+    export_errors = await asyncio.to_thread(
+        run_observability_exports, merged, duration, count, config, None
+    )
+    config._export_errors = export_errors  # type: ignore[attr-defined]
+
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
-            merged, duration, count, start_time, config, started_at=started_at
+            merged,
+            duration,
+            count,
+            start_time,
+            config,
+            started_at=started_at,
+            export_errors=export_errors,
         )
 
-    exit_code = 0
+    codes: list[int] = []
     if config.thresholds:
         th_results = evaluate_thresholds(config.thresholds, merged, duration)
         if not quiet:
             print_threshold_results(th_results, file=sys.stdout)
         if any(not passed for _, _, passed in th_results):
-            exit_code = 2
+            codes.append(EXIT_THRESHOLD)
 
-    baseline_code = run_baseline_gate(merged, duration, count, config, None, started_at=started_at)
-    if baseline_code and exit_code != 2:
-        exit_code = baseline_code
+    codes.append(run_baseline_gate(merged, duration, count, config, None, started_at=started_at))
 
     if worker_crashed:
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
     # Reported by print_results; it fails the run only after the gates above.
     if not outputs_ok:
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
     # Every socket failing its handshake is a failed run, not a clean one that
     # happens to report zeroes.
     if merged_ws.connections_opened == 0 and merged_ws.connections_failed > 0:
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
-    # Same reason as workers._finalize_run: synchronous HTTP with a 10s
-    # timeout must not run on the loop thread.
-    exports_ok = await asyncio.to_thread(
-        run_observability_exports, merged, duration, count, config, None
-    )
-    if not exports_ok:
-        exit_code = max(exit_code, 1)
+    # Weakest signal: only decides the exit code of an otherwise clean run.
+    if export_errors:
+        codes.append(EXIT_EXPORT_FAILED)
+    exit_code = combine_exit_codes(*codes)
 
     return merged, exit_code
 

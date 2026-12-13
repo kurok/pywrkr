@@ -32,6 +32,12 @@ from pywrkr.config import (
     loggable_url,
     merge_stats,
 )
+from pywrkr.exit_codes import (
+    EXIT_EXPORT_FAILED,
+    EXIT_FAILED,
+    EXIT_THRESHOLD,
+    combine_exit_codes,
+)
 from pywrkr.feeders import DataRuntime
 from pywrkr.reporting import (
     RICH_AVAILABLE,
@@ -1575,6 +1581,18 @@ async def _finalize_run(
         len(merged.breakdowns),
     )
 
+    # Observability exports run first so a failure can be shown in the report
+    # footer and recorded in --json. The report is still printed in full.
+    # Off the loop thread: these do synchronous HTTP with a 10s timeout each,
+    # and _finalize_run is a coroutine. Blocking here stalls the streaming
+    # exporter and, in distributed mode, the worker connections that the same
+    # loop is still servicing.
+    export_errors = await asyncio.to_thread(
+        run_observability_exports, merged, actual_duration, concurrency, config, rate_limiter
+    )
+    # Library callers (api.arun) read this; the CLI reads the return value.
+    config._export_errors = export_errors  # type: ignore[attr-defined]
+
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
@@ -1585,6 +1603,7 @@ async def _finalize_run(
             config,
             rate_limiter,
             started_at=started_at,
+            export_errors=export_errors,
         )
         summary = streaming.summary() if streaming is not None else None
         if summary:
@@ -1598,25 +1617,24 @@ async def _finalize_run(
             streaming.dropped,
         )
 
-    exit_code = 0
+    codes: list[int] = []
     if config.thresholds:
         th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
         if not quiet:
             print_threshold_results(th_results, file=sys.stdout)
         if any(not passed for _, _, passed in th_results):
-            exit_code = 2
+            codes.append(EXIT_THRESHOLD)
 
-    # Baseline gate. An absolute threshold breach (2) is the stronger statement,
-    # so it keeps precedence over a relative regression (3).
-    baseline_code = run_baseline_gate(
-        merged, actual_duration, concurrency, config, rate_limiter, started_at=started_at
+    # Baseline gate. Precedence among the gates is decided once, in
+    # combine_exit_codes: threshold (2) > regression (3) > failed (1) > export (4).
+    codes.append(
+        run_baseline_gate(
+            merged, actual_duration, concurrency, config, rate_limiter, started_at=started_at
+        )
     )
-    if baseline_code and exit_code != 2:
-        exit_code = baseline_code
 
     # No threshold needed: a run in which every request failed never reached
-    # the target, so a CI gate must not see it as a pass. Thresholds (2) and
-    # baseline (3) keep precedence via max().
+    # the target, so a CI gate must not see it as a pass.
     if all_requests_failed(merged):
         logger.warning(
             "Every request to %s failed (%d/%d); exiting non-zero.",
@@ -1624,30 +1642,22 @@ async def _finalize_run(
             merged.errors,
             merged.total_requests,
         )
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
-    # A crashed worker means load/data was silently dropped; surface a
-    # non-zero exit code without clobbering a threshold failure (2).
+    # A crashed worker means load/data was silently dropped.
     if worker_crashed:
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
     # An unwritable --json/--csv/--html-report was reported by print_results;
     # it fails the run only after the gates above have had their say.
     if not outputs_ok:
-        exit_code = max(exit_code, 1)
+        codes.append(EXIT_FAILED)
 
-    # Observability exports: run after printing so errors don't suppress output.
-    # A misconfigured or unreachable endpoint produces exit code 1 (unless a
-    # threshold failure already set a higher code).
-    # Off the loop thread: these do synchronous HTTP with a 10s timeout each,
-    # and _finalize_run is a coroutine. Blocking here stalls the streaming
-    # exporter and, in distributed mode, the worker connections that the same
-    # loop is still servicing.
-    exports_ok = await asyncio.to_thread(
-        run_observability_exports, merged, actual_duration, concurrency, config, rate_limiter
-    )
-    if not exports_ok:
-        exit_code = max(exit_code, 1)
+    # A dead collector is the weakest signal: it ranks below every verdict about
+    # the target, so it only decides the exit code of an otherwise clean run.
+    if export_errors:
+        codes.append(EXIT_EXPORT_FAILED)
+    exit_code = combine_exit_codes(*codes)
 
     if on_complete is not None:
         on_complete(merged, actual_duration, concurrency)

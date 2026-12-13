@@ -202,8 +202,17 @@ def render_markdown(
                 mark = "❌" if verdict.regressed else "✅"
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
+    for err in results.get("export_errors") or ():
+        lines.append("")
+        lines.append(
+            f"> :warning: metrics export failed ({err.get('exporter')} "
+            f"{err.get('endpoint')}): {err.get('error')}"
+        )
+    final_line = _verdict_line(outcomes, comparison)
+    if results.get("export_errors") and not final_line.startswith("**Failed:**"):
+        final_line = "**Export failed:** no gate fired, but the metrics could not be exported."
     lines.append("")
-    lines.append(_verdict_line(outcomes, comparison))
+    lines.append(final_line)
     lines.append("")
     return "\n".join(lines)
 

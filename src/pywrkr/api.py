@@ -24,9 +24,16 @@ import copy
 import dataclasses
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
+from pywrkr.exit_codes import (
+    EXIT_EXPORT_FAILED,
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_THRESHOLD,
+    combine_exit_codes,
+)
 from pywrkr.reporting import (
     build_results_dict,
     evaluate_thresholds,
@@ -52,7 +59,7 @@ Config = BenchmarkConfig
 
 #: Exit code the CLI uses for a breached threshold; mirrored on Result so a
 #: caller can reproduce CLI semantics without importing anything else.
-EXIT_THRESHOLD_BREACH = 2
+EXIT_THRESHOLD_BREACH = EXIT_THRESHOLD
 
 
 @dataclass(frozen=True)
@@ -231,14 +238,27 @@ class Result:
         return self.total_errors > 0 and self.total_errors >= self.total_requests
 
     @property
+    def export_errors(self) -> list[dict[str, str]]:
+        """Observability exports that failed, as ``{"exporter", "endpoint", "error"}``.
+
+        Endpoints are redacted. Empty when no export was configured or all
+        succeeded.
+        """
+        return [dict(e) for e in self._data.get("export_errors") or []]
+
+    @property
     def exit_code(self) -> int:
         """The exit code the CLI would use for this result.
 
-        2 when a threshold breached, else 1 when every request failed, else 0.
+        Precedence 2 (threshold breached) > 1 (every request failed) > 4 (only
+        the metrics export failed) > 0. The CLI's 3 (baseline regression) is
+        not computed by the library. See :func:`pywrkr.exit_codes.combine_exit_codes`.
         """
-        if not self.passed:
-            return EXIT_THRESHOLD_BREACH
-        return 1 if self.all_failed else 0
+        return combine_exit_codes(
+            EXIT_OK if self.passed else EXIT_THRESHOLD,
+            EXIT_FAILED if self.all_failed else EXIT_OK,
+            EXIT_EXPORT_FAILED if self.export_errors else EXIT_OK,
+        )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
@@ -348,6 +368,7 @@ async def arun(
         float(reported.get("duration", config.duration or 0.0)),
         connections=reported.get("concurrency"),
         started_at=started_at,
+        export_errors=getattr(config, "_export_errors", None),
     )
 
 
@@ -381,6 +402,7 @@ def build_result(
     duration: float,
     connections: "int | None" = None,
     started_at: "str | None" = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> Result:
     """Assemble a :class:`Result` from raw stats.
 
@@ -388,7 +410,9 @@ def build_result(
     want the typed result object.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
-    data = build_results_dict(stats, duration, concurrency, config, started_at=started_at)
+    data = build_results_dict(
+        stats, duration, concurrency, config, started_at=started_at, export_errors=export_errors
+    )
     verdicts = tuple(
         ThresholdVerdict(
             expression=threshold.raw_expr,

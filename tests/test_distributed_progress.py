@@ -575,7 +575,7 @@ class TestDistributedStreamingEndToEnd(unittest.IsolatedAsyncioTestCase):
             url=self.target, connections=4, duration=duration, _quiet=True, **cfg
         )
 
-        def record(results, endpoint, tags):
+        def record(results, endpoint, tags, error_sink=None):
             exports.append(
                 {
                     "role": tags.get("role"),

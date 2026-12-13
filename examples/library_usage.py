@@ -41,7 +41,11 @@ def gated(url: str) -> int:
             f"  [{'PASS' if verdict.passed else 'FAIL'}] {verdict.expression} "
             f"(actual: {verdict.actual:.4f})"
         )
-    # exit_code mirrors what the CLI would return: 0, or 2 on a breach.
+    # exit_code mirrors what the CLI would return:
+    #   0 clean, 1 every request failed, 2 a threshold breached,
+    #   3 baseline regression (CLI only, the library has no baseline gate),
+    #   4 only the metrics export (prom_remote_write / otel_endpoint) failed.
+    # See result.export_errors for the reason behind a 4.
     return result.exit_code
 
 

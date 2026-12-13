@@ -65,6 +65,7 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from pywrkr.exit_codes import EXIT_EXPORT_FAILED, EXIT_THRESHOLD, combine_exit_codes
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_url import load_url_file, run_multi_url
@@ -866,10 +867,16 @@ def _run_summary(args: argparse.Namespace) -> None:
             for key, value in ci.summary_outputs(results, outcomes).items():
                 handle.write(f"{key}={value}\n")
 
-    if any(not outcome.passed for outcome in outcomes):
-        sys.exit(2)
-    if comparison is not None and comparison.regressed:
-        sys.exit(EXIT_REGRESSION)
+    # Same precedence as a live run: 2 > 3 > 4. A failed metrics export only
+    # decides the verdict when nothing else fired (verdict "export-failed").
+    codes = [
+        EXIT_THRESHOLD if any(not outcome.passed for outcome in outcomes) else 0,
+        EXIT_REGRESSION if comparison is not None and comparison.regressed else 0,
+        EXIT_EXPORT_FAILED if results.get("export_errors") else 0,
+    ]
+    code = combine_exit_codes(*codes)
+    if code:
+        sys.exit(code)
 
 
 def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
