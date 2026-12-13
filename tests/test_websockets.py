@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import time
 import unittest
 from unittest.mock import patch
@@ -540,6 +541,13 @@ class TestWebSocketBenchmark(WsServerCase):
         self.assertGreater(stats.ws.messages_received, 0)
         self.assertEqual(stats.ws.connections_opened, 2)
         self.assertEqual(stats.errors, 0)
+
+    async def test_rps_per_second_counts_messages_by_second(self):
+        config = self.config("/echo", ws_messages=["hello"], ws_message_interval=0.01)
+        stats, _ = await run_websocket_benchmark(config, install_signal_handlers=False)
+        self.assertGreater(stats.total_requests, 0)
+        self.assertEqual(len(stats.rps_per_second), math.ceil(config.duration))
+        self.assertEqual(sum(stats.rps_per_second), stats.total_requests)
 
     async def test_fire_and_forget_still_drains_the_socket(self):
         """Without a reader, incoming frames are invisible and the socket backs up."""

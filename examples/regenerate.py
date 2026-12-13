@@ -6,6 +6,7 @@ and ``report.html`` are what the current pywrkr prints and writes. Run it from
 the repository root after a change to the terminal report or the JSON results:
 
     uv run python examples/regenerate.py
+    PYWRKR_EXAMPLES_PORT=18080 uv run python examples/regenerate.py  # if 8080 is taken
 
 The server answers every request with a small HTML page after 5-30 ms, so the
 numbers describe a loopback server, not ``https://example.com/``.
@@ -16,6 +17,7 @@ drift from these files.
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import subprocess
 import sys
@@ -25,7 +27,8 @@ from pathlib import Path
 from aiohttp import web
 
 HOST = "127.0.0.1"
-PORT = 8080
+# Override with PYWRKR_EXAMPLES_PORT when 8080 is taken.
+PORT = int(os.environ.get("PYWRKR_EXAMPLES_PORT", "8080"))
 TARGET = f"http://{HOST}:{PORT}/"
 EXAMPLES = Path("examples")
 

@@ -223,7 +223,7 @@ expression strings (`"p95 < 300ms"`) as well as parsed objects.
 
 `Result` exposes `total_requests`, `total_errors`, `error_rate`, `requests_per_sec`, `duration`,
 `total_bytes`, `latency`, `percentiles`, `status_codes`, `error_types`, `http_versions`,
-`rps_timeline`, `steps`, `thresholds`, `passed`, `exit_code`, and the raw `stats`.
+`rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `exit_code`, and the raw `stats`.
 
 **`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version`, same keys (`started_at`, `pywrkr_version`, `successful_requests`, …) — so a
 result can be fed straight to `pywrkr compare`, a dashboard, or a golden file. `to_json()`
@@ -551,6 +551,15 @@ end-of-run export; `streaming` is one aggregated entry per endpoint for `--expor
 (`"N of M streaming pushes failed (last: ...)"`), and one more with `"exporter": "streaming"` when
 snapshots were dropped or never delivered. The file is written after the exports run, so it records
 their outcome. See [Exit codes](#exit-codes).
+
+**Throughput series.** `rps_per_second` is a list of completed requests per whole second from the
+run start: index `i` is second `[i, i+1)`, idle seconds are `0`, and its length is
+`ceil` of the configured duration for `-d` (of the actual duration for `-n`, or for a run stopped early), so its sum is `total_requests`. The last slot includes requests still in flight at the deadline, so it can be a little higher than a steady rate. WebSocket runs count each message sent (or each opened connection) the same way. The console and HTML timelines are built from
+it. `rps_timeline` is one `[seconds_from_start, requests]` entry per *worker interval*: each
+connection or virtual user adds its own entries (`-c 2` gives two per interval), each is stamped at
+the start of its interval, and an interval closes at the first completion at least a second later,
+so it may cover more than one second. It is kept for compatibility and is not a per-second series;
+use `rps_per_second`. Each `--url-file` endpoint entry carries both keys. `schema_version` stays 1.
 
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
 removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
@@ -1982,6 +1991,12 @@ master. Every give-up path — the master unreachable, authentication refused, a
 arrived, a missing HTTP/2 backend — exits `1`, and Ctrl-C exits `130` (see [Exit codes](#exit-codes)). Without that, systemd, a
 Kubernetes Job or a Jenkins agent could not tell a completed run from a five-minute wait for a
 master that never appeared.
+
+**Throughput timeline across nodes.** Each node counts completed requests per second from its own
+run start and sends the list as `rps_per_second`; the master sums the lists by index. Node skew is
+therefore the start-command skew, typically under a second. If any node does not send the field (an
+older pywrkr), the master leaves `rps_per_second` empty and the timelines bucket `rps_timeline`
+for that run.
 
 ### TLS / SSL Verification
 

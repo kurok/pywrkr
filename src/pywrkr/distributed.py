@@ -39,9 +39,11 @@ from pywrkr.config import (
     check_url_scheme,
     check_verbosity,
     default_step_name,
+    fit_rps_per_second,
     loggable_url,
     merge_stats,
     parse_extract_spec,
+    rps_slot_duration,
 )
 from pywrkr.exit_codes import EXIT_EXPORT_FAILED, EXIT_FAILED, combine_exit_codes
 from pywrkr.feeders import (
@@ -683,6 +685,9 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "status_codes": {str(k): v for k, v in stats.status_codes.items()},
         "http_versions": dict(stats.http_versions),
         "rps_timeline": stats.rps_timeline,
+        # Additive: absent from older nodes, which makes the master fall back to
+        # bucketing rps_timeline for the run. Counted from this node's run start.
+        "rps_per_second": list(stats.rps_per_second),
         # Previously missing:
         "step_latencies": {k: v for k, v in stats.step_latencies.items()},
         "step_errors": dict(stats.step_errors),
@@ -770,6 +775,12 @@ def _deserialize_stats(data: dict) -> WorkerStats:
             raise ValueError(f"rps_timeline entry must be an array, got {type(entry).__name__}")
         timeline.append(tuple(entry))
     ws.rps_timeline = timeline
+    if "rps_per_second" in data:
+        per_second = _field_sequence(data, "rps_per_second")
+        for c in per_second:
+            if isinstance(c, bool) or not isinstance(c, int) or c < 0:
+                raise ValueError(f"rps_per_second entry must be a non-negative integer, got {c!r}")
+        ws.rps_per_second = list(per_second)
     # Previously missing:
     for k, v in _field_mapping(data, "step_latencies").items():
         ws.step_latencies[k] = v
@@ -1380,6 +1391,7 @@ async def run_master(
         loop = asyncio.get_event_loop()
         deadline = loop.time() + (config.duration * 3 + 120 if config.duration else 600)
         all_stats: list[WorkerStats] = []
+        all_have_per_second = True
         worker_durations: list[float] = []
         if progress_interval:
             aggregator = ProgressAggregator(expect_workers, progress_interval)
@@ -1389,6 +1401,7 @@ async def run_master(
         async def _collect_one(
             idx: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ):
+            nonlocal all_have_per_second
             try:
                 while True:
                     msg = await asyncio.wait_for(
@@ -1413,6 +1426,9 @@ async def run_master(
                         logger.error("  Worker %s: malformed result discarded: %s", idx, exc)
                     else:
                         all_stats.append(ws)
+                        if "rps_per_second" not in msg["stats"]:
+                            # An older node: its seconds cannot be summed in.
+                            all_have_per_second = False
                         reported = msg.get("duration")
                         if isinstance(reported, (int, float)) and reported > 0:
                             worker_durations.append(float(reported))
@@ -1465,6 +1481,17 @@ async def run_master(
         actual_duration = config.duration
     else:
         actual_duration = 10.0
+
+    if all_have_per_second:
+        # Each node counted from its own run start, so nodes line up to within
+        # the start-command skew (typically under a second).
+        merged.rps_per_second = fit_rps_per_second(
+            merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
+        )
+    else:
+        # A node without rps_per_second would leave holes in the sum; the
+        # reports bucket rps_timeline instead for this run.
+        merged.rps_per_second = []
 
     logger.info("Master: %s worker(s) reported. Merged results:", len(all_stats))
     # Override _quiet for printing

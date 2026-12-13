@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JSON, `Result` and `--url-file` endpoints gain `rps_per_second`: completed requests per whole second from run start, with zeros for idle seconds. The terminal and HTML timelines use it, so ramp-up and think time no longer move requests into earlier seconds. `rps_timeline` is unchanged and now documented as per-worker intervals. `schema_version` stays 1. (#372)
 - `--autofind` now exits 1 when every step's requests all failed, 4 when only the export failed, and records `export_errors` per step and at the top level of its JSON (#376).
 - Exit code 4 and `export_errors` now cover streaming and distributed runs. A failed `--export-interval` push (single-node or on the distributed master) is recorded as one aggregated `{"phase": "streaming"}` entry per endpoint and exits 4 even when the closing push succeeded; snapshots that were dropped or never delivered count too. The distributed master used to run no final export, so a dead collector gave exit 0 and `export_errors: []`. Final-export entries now carry `"phase": "final"`. (#375)
 
