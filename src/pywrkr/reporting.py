@@ -2278,6 +2278,19 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
             f"{s.error_rate:>5.1f}% | {status}"
         )
     print("=" * 60)
+    # Last thing on screen, as in the other modes: the reason for an exit code
+    # the table does not explain. One line per endpoint, not per step.
+    seen: set[tuple[str, str, str]] = set()
+    for s in steps:
+        for err in s.export_errors:
+            key = (err["exporter"], err["endpoint"], err.get("phase", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            print(
+                f"  WARNING: metrics export failed ({err['exporter']} {err['endpoint']}): "
+                f"{err['error']}"
+            )
 
 
 # ---------------------------------------------------------------------------

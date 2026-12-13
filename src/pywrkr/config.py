@@ -813,6 +813,10 @@ class StepResult:
     #: sustainable however small those numbers look.
     measured: bool = True
     latency_samples: int = 0
+    #: Failed metrics exports of this step's sub-run (``{"exporter", "endpoint",
+    #: "error"}``, endpoint redacted). Last field so positional construction of
+    #: ``StepResult`` keeps working.
+    export_errors: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass

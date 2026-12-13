@@ -21,12 +21,15 @@ Code  Meaning
 
 from __future__ import annotations
 
+from typing import Iterable, Protocol
+
 __all__ = [
     "EXIT_EXPORT_FAILED",
     "EXIT_FAILED",
     "EXIT_OK",
     "EXIT_REGRESSION",
     "EXIT_THRESHOLD",
+    "autofind_exit_code",
     "combine_exit_codes",
 ]
 
@@ -59,3 +62,38 @@ def combine_exit_codes(*codes: int) -> int:
         if key > best_key:
             best, best_key = code, key
     return best
+
+
+class _StepLike(Protocol):
+    """The fields of a ``StepResult`` that the autofind exit code reads."""
+
+    total_requests: int
+    total_errors: int
+    passed: bool
+    export_errors: list[dict[str, str]]
+
+
+def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
+    """Return the exit code of an ``--autofind`` run from its step results.
+
+    * 1 when every step's requests all failed (the target never responded).
+      A step with no requests is not counted as all-failed.
+    * 0 when some step passed the ``--max-p95``/``--max-error-rate`` gate.
+    * 2 when the target responded but no step passed (no sustainable load).
+    * 4 combined in (via :func:`combine_exit_codes`) when any step's metrics
+      export failed, so it only decides the code when nothing stronger fired.
+
+    No steps at all means no sustainable load: 2.
+    """
+    items = list(steps)
+    all_failed = bool(items) and all(
+        s.total_errors > 0 and s.total_errors >= s.total_requests for s in items
+    )
+    if all_failed:
+        base = EXIT_FAILED
+    elif any(s.passed for s in items):
+        base = EXIT_OK
+    else:
+        base = EXIT_THRESHOLD
+    export = EXIT_EXPORT_FAILED if any(s.export_errors for s in items) else EXIT_OK
+    return combine_exit_codes(base, export)
