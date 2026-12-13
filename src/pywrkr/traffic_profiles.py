@@ -481,7 +481,28 @@ class RateLimiter:
             return self.start_rate + (self.end_rate - self.start_rate) * progress
         return self.start_rate
 
-    async def acquire(self) -> None:
+    async def _sleep(
+        self,
+        delay: float,
+        stop_event: asyncio.Event | None,
+    ) -> bool:
+        """Sleep *delay* seconds; return False if *stop_event* fired first."""
+        if stop_event is None:
+            await asyncio.sleep(delay)
+            return True
+        if stop_event.is_set():
+            return False
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            return True
+        return False
+
+    async def acquire(
+        self,
+        deadline: float | None = None,
+        stop_event: asyncio.Event | None = None,
+    ) -> bool:
         """Wait until the next request is allowed under the rate limit.
 
         Uses a token bucket approach: calculates the required interval between
@@ -492,12 +513,23 @@ class RateLimiter:
         points are atomic -- no lock is needed.  The scheduled send time
         (``_last_time``) is advanced *before* sleeping so that concurrent
         coroutines each claim their own time slot without contention.
+
+        Args:
+            deadline: Monotonic time after which no request may be sent. A slot
+                that falls at or past it is refused without being reserved.
+            stop_event: When set, the wait ends early.
+
+        Returns:
+            True when the caller may send a request, False when the deadline
+            was reached or *stop_event* fired and the caller must not send.
         """
         now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            return False
         if self._start_time is None:
             self._start_time = now
             self._last_time = now
-            return
+            return True
 
         rate = self._current_rate(now)
         if rate <= 0:
@@ -514,11 +546,20 @@ class RateLimiter:
                 elapsed = now - (self._start_time or now)
                 remaining = self.duration - elapsed
                 pause = min(0.1, remaining) if self.duration > 0 else 0.1
+                if deadline is not None:
+                    pause = min(pause, deadline - now)
                 if pause > 0:
-                    await asyncio.sleep(pause)
-            return
+                    if not await self._sleep(pause, stop_event):
+                        return False
+                if deadline is not None and time.monotonic() >= deadline:
+                    return False
+            return True
         interval = 1.0 / rate
         target = self._last_time + interval
+        if deadline is not None and target >= deadline:
+            # Refuse without reserving, so the slot does not push later
+            # callers further out for nothing.
+            return False
         # Reserve our slot immediately so the next caller gets the
         # slot after ours -- this is safe without a lock because
         # there is no await between the read and the write.
@@ -526,4 +567,6 @@ class RateLimiter:
         wait = target - now
         if wait > 0:
             self.waits += 1
-            await asyncio.sleep(wait)
+            if not await self._sleep(wait, stop_event):
+                return False
+        return True

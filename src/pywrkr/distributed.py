@@ -1413,14 +1413,15 @@ async def run_master(
 
     # Merge and report
     merged = merge_worker_stats(all_stats)
-    # In request-count (-n) mode config.duration is None. Use the real measured
-    # wall-clock reported by the workers (max, since they run in parallel)
-    # instead of fabricating a fixed window, which would otherwise make the
-    # reported Requests/sec and any rps/throughput threshold meaningless.
-    if config.duration:
-        actual_duration = config.duration
-    elif worker_durations:
+    # Use the real measured wall-clock reported by the workers (max, since they
+    # run in parallel) instead of fabricating a fixed window: in request-count
+    # (-n) mode config.duration is None, and in duration mode the run may end a
+    # little off the requested value. Either way the reported Requests/sec and
+    # any rps/throughput threshold must describe the load actually applied.
+    if worker_durations:
         actual_duration = max(worker_durations)
+    elif config.duration:
+        actual_duration = config.duration
     else:
         actual_duration = 10.0
 
