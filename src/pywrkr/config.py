@@ -111,6 +111,15 @@ def check_url_scheme(url: object, context: str = "", extra_schemes: tuple[str, .
         raise ValueError(f"Invalid URL scheme{context}: {shown}. Use {wanted}")
 
 
+def encode_url_chars(text: str) -> str:
+    """Percent-encode whitespace and control characters in *text*, and only those.
+
+    Existing ``%xx`` escapes and every other character are kept, so the result
+    passes :func:`check_url_chars`.
+    """
+    return "".join(f"%{ord(c):02X}" if ord(c) <= 0x20 or ord(c) == 0x7F else c for c in text)
+
+
 def check_basic_auth(value: object) -> None:
     """Refuse a ``--basic-auth`` value that is not ``user:pass``.
 
@@ -132,7 +141,7 @@ def check_verbosity(value: object) -> None:
         ValueError: *value* is not an int from 0 to 4.
     """
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
-        raise ValueError(f"--verbosity (-v) must be between 0 and 4, got {value}")
+        raise ValueError(f"--verbosity (-v) must be between 0 and 4, got {value!r}")
 
 
 def check_url_chars(url: object, context: str = "") -> None:
@@ -1232,7 +1241,7 @@ def load_scenario(path: str) -> Scenario:
             )
         )
 
-    for i, step in enumerate(steps):
+    for i, step in enumerate(steps, 1):
         if isinstance(step.path, str) and "${" not in step.path:
             check_url_chars(step.path, f" in scenario step {i} path")
 

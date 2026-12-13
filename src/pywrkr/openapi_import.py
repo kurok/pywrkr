@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse
 
-from pywrkr.config import loggable_url
+from pywrkr.config import encode_url_chars, loggable_url
 
 logger = logging.getLogger(__name__)
 
@@ -647,7 +647,8 @@ def _render_parameters(
     operation: Operation, spec: dict, placeholders: list[Placeholder]
 ) -> tuple[str, str, dict[str, str]]:
     """Fill path/query/header parameters, recording every one that was guessed."""
-    path = operation.path
+    # Only whitespace and control characters are encoded; {name} stays intact.
+    path = encode_url_chars(operation.path)
     query_parts: list[str] = []
     headers: dict[str, str] = {}
 

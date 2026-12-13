@@ -142,7 +142,7 @@ def test_cli_scenario_path_whitespace_exits_2(bad, tmp_path, capsys):
     f = _scenario(tmp_path, f"/a{bad}b")
     code, _, err = cli([BASE, "--scenario", str(f)], capsys)
     assert code == 2
-    assert "scenario step 0 path contains whitespace" in err
+    assert "scenario step 1 path contains whitespace" in err
     assert "/a" not in err.split("position")[0].split("step 0")[0]
 
 
@@ -221,3 +221,77 @@ def test_worker_refuses_bad_master_config(config):
 
 def test_worker_accepts_good_master_config():
     check_worker_target(BenchmarkConfig(url="http://10.0.0.1/a%20b", basic_auth="u:", verbosity=4))
+
+
+# --- importers and review follow-ups -------------------------------------------
+
+
+def test_har_url_file_encodes_spaces_and_loads(tmp_path):
+    from pywrkr.har_import import HarEntry, har_to_url_file
+
+    text = har_to_url_file(
+        [
+            HarEntry(url="http://h/a b%20c", method="POST", time_ms=1),
+            HarEntry(url="http://h/x y", method="GET", time_ms=1),
+        ]
+    )
+    assert "a%20b%20c" in text and "x%20y" in text
+    f = tmp_path / "u.txt"
+    f.write_text(text)
+    entries = load_url_file(str(f))
+    assert [(e.method, e.url) for e in entries] == [
+        ("POST", "http://h/a%20b%20c"),
+        ("GET", "http://h/x%20y"),
+    ]
+
+
+def test_har_scenario_path_with_space_loads(tmp_path):
+    from pywrkr.har_import import HarEntry, HarImportConfig, har_to_scenario
+
+    scenario = har_to_scenario(
+        [HarEntry(url="http://h/a b?q=1 2", method="GET", time_ms=1)], HarImportConfig()
+    )
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(scenario))
+    assert load_scenario(str(f)).steps[0].path == "/a%20b?q=1%202"
+
+
+def test_openapi_literal_path_with_space_is_encoded_and_loads(tmp_path):
+    from pywrkr.openapi_import import openapi_to_scenario
+
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "t", "version": "1"},
+        "paths": {
+            "/my items/{id}": {
+                "get": {
+                    "parameters": [{"name": "id", "in": "path", "required": True}],
+                    "responses": {"200": {"description": "ok"}},
+                }
+            }
+        },
+    }
+    scenario = openapi_to_scenario(spec).scenario
+    path = scenario["steps"][0]["path"]
+    assert path == "/my%20items/${id}"
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(scenario))
+    load_scenario(str(f))
+
+
+def test_verbosity_message_shows_repr_for_strings():
+    with pytest.raises(ValueError, match="got '2'"):
+        check_verbosity("2")
+
+
+def test_scenario_step_numbers_are_one_based(tmp_path):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"name": "s", "steps": [{"path": "/ok"}, {"path": "/a b"}]}))
+    with pytest.raises(ValueError, match="scenario step 2 path"):
+        load_scenario(str(f))
+
+
+def test_autofind_basic_auth_reports_autofind_first(capsys):
+    code, _, err = cli([BASE, "--autofind", "-A", "useronly"], capsys)
+    assert code == 2
+    assert "not supported in autofind" in err

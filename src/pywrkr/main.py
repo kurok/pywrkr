@@ -1491,12 +1491,6 @@ def _validate_load_params(
     """Validate load mode options and return effective duration."""
     if args.connections < 1:
         parser.error(f"--connections (-c) must be at least 1, got {args.connections}")
-    try:
-        if args.basic_auth is not None:
-            check_basic_auth(args.basic_auth)
-        check_verbosity(args.verbosity)
-    except ValueError as e:
-        parser.error(str(e))
     if args.threads < 1:
         parser.error(f"--threads (-t) must be at least 1, got {args.threads}")
     if args.duration is not None and args.duration <= 0:
@@ -1552,6 +1546,13 @@ def _validate_load_params(
             parser.error("User simulation mode (-u) requires -d (duration).")
     elif args.num_requests is not None and args.duration is not None:
         parser.error("Cannot use both -n (request count) and -d (duration). Pick one.")
+
+    try:
+        if args.basic_auth is not None:
+            check_basic_auth(args.basic_auth)
+        check_verbosity(args.verbosity)
+    except ValueError as e:
+        parser.error(str(e))
 
     if args.rate is not None and args.rate <= 0:
         parser.error("--rate must be greater than 0")

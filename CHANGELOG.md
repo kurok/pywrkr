@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `-v/--verbosity` outside 0-4 (`-v 99`, `-v -1`). `-v 0` and `-v 1` are both quiet; the help and README now say so.
   - A URL with whitespace or a control character, in the positional URL, `--url-file`, a scenario `base_url` or a literal scenario step path. A tab or newline was dropped silently and a space was re-encoded, so the run hit a different URL than the one typed. The message gives the position only, never the URL.
   - `--url-file` lines with text after the URL (`http://h/a b` was truncated to `/a`). The format is `[METHOD] URL`; write a space as `%20`.
+  - `har-import` and `openapi-import` now percent-encode spaces and control characters in the URLs and paths they write, so their output loads under the new rules.
   - `pywrkr.run()`/`arun()` raise `ValueError` for the same inputs, and a distributed worker refuses them in a master config.
   - **Breaking:** `-v` above 4, a colon-less `-A`, whitespace in URLs and trailing text on `--url-file` lines used to run and are now rejected.
 

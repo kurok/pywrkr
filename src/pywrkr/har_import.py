@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
 
-from pywrkr.config import default_step_name
+from pywrkr.config import default_step_name, encode_url_chars
 
 logger = logging.getLogger(__name__)
 
@@ -585,6 +585,7 @@ def har_to_scenario(
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
+        path = encode_url_chars(path)
 
         step: dict = {
             "name": default_step_name(entry.method, path),
@@ -676,9 +677,9 @@ def har_to_url_file(
             continue
         seen.add(key)
         if entry.method == "GET":
-            lines.append(entry.url)
+            lines.append(encode_url_chars(entry.url))
         else:
-            lines.append(f"{entry.method} {entry.url}")
+            lines.append(f"{entry.method} {encode_url_chars(entry.url)}")
 
     return "\n".join(lines) + "\n"
 
