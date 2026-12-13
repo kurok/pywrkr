@@ -11,7 +11,7 @@ import statistics
 import sys
 from collections import defaultdict
 from string import Template
-from typing import TYPE_CHECKING, NamedTuple, Sequence, TextIO
+from typing import TYPE_CHECKING, Callable, NamedTuple, Sequence, TextIO
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
@@ -772,6 +772,39 @@ def build_results_dict(
                 bd_json[phase] = {k: round(v, 6) for k, v in agg[phase].items()}
         result["latency_breakdown"] = bd_json
     return result
+
+
+class OutputWriteError(OSError):
+    """An output file (``--json``, ``--csv``, ``--html-report``) could not be written.
+
+    Raised by the public runners (``run_multi_url``, ``run_autofind``) in place of
+    a bare ``OSError``. Their return types stay as they are, so the work that was
+    done rides along in :attr:`result` for the caller to gate on.
+    """
+
+    def __init__(self, message: str, result: object = None) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def output_write_message(kind: str, path: str, exc: OSError) -> str:
+    """The one-line text for a failed output write, without the ``Error: `` prefix."""
+    return f"cannot write {kind} to {path}: {exc.strerror or exc}"
+
+
+def write_output(kind: str, path: str, fn: Callable[[], object]) -> bool:
+    """Run the write *fn*; on an ``OSError`` print a one-line error and return False.
+
+    Only ``OSError`` is caught. A ``ValueError`` from ``allow_nan=False`` or a
+    ``UnicodeEncodeError`` is a bug in what we built, not a property of the
+    path, and must stay loud.
+    """
+    try:
+        fn()
+    except OSError as exc:
+        print(f"Error: {output_write_message(kind, path, exc)}", file=sys.stderr)
+        return False
+    return True
 
 
 def write_csv_output(path: str, stats: WorkerStats) -> None:
@@ -1901,8 +1934,12 @@ def _write_output_files(
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
-) -> None:
+) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
+
+    A file that cannot be written is reported on stderr and the others are still
+    written. Returns False if any write failed, so the caller can exit non-zero
+    after it has applied its threshold and baseline gates.
 
     Only file I/O — no console output except the brief confirmation
     lines that tell the user where each file was written.
@@ -1911,15 +1948,28 @@ def _write_output_files(
     their failures can influence the process exit code.
     """
     out = file if file is not None else sys.stdout
+    ok = True
 
     if config.csv_output:
-        write_csv_output(config.csv_output, stats)
-        print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
+        if write_output(
+            "CSV percentile data",
+            config.csv_output,
+            lambda: write_csv_output(config.csv_output, stats),
+        ):
+            print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
+        else:
+            ok = False
 
     if config.json_output:
         results = build_results_dict(stats, duration, connections, config, rate_limiter)
-        write_json_output(config.json_output, results)
-        print(f"\n  JSON results written to: {config.json_output}", file=out)
+        if write_output(
+            "JSON results",
+            config.json_output,
+            lambda: write_json_output(config.json_output, results),
+        ):
+            print(f"\n  JSON results written to: {config.json_output}", file=out)
+        else:
+            ok = False
 
     if config.html_output:
         html = generate_html_report(stats, duration, connections)
@@ -1929,8 +1979,16 @@ def _write_output_files(
         html = generate_gatling_html_report(
             stats, duration, connections, config, rate_limiter, start_time
         )
-        write_html_report(config.html_report, html)
-        print(f"\n  HTML report written to: {config.html_report}", file=out)
+        if write_output(
+            "HTML report",
+            config.html_report,
+            lambda: write_html_report(config.html_report, html),
+        ):
+            print(f"\n  HTML report written to: {config.html_report}", file=out)
+        else:
+            ok = False
+
+    return ok
 
 
 def print_results(
@@ -1941,10 +1999,16 @@ def print_results(
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
-) -> None:
-    """Print full benchmark results to stdout and write any configured output files."""
+) -> bool:
+    """Print full benchmark results to stdout and write any configured output files.
+
+    Returns:
+        False if an output file could not be written (the error is already on
+        stderr); True otherwise. The caller decides the exit code, after its
+        own threshold and baseline gates.
+    """
     _print_console_results(stats, duration, connections, start_time, config, rate_limiter, file)
-    _write_output_files(stats, duration, connections, start_time, config, rate_limiter, file)
+    return _write_output_files(stats, duration, connections, start_time, config, rate_limiter, file)
 
 
 # ---------------------------------------------------------------------------

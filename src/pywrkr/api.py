@@ -287,8 +287,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             raise TypeError(message)
         config = BenchmarkConfig(url=target, thresholds=thresholds, **kwargs)
 
-    # Library mode: no banner, no result printing, no output files unless the
-    # caller asked for them explicitly on the Config.
+    # Library mode: no banner and no result printing. Quiet mode also skips
+    # print_results, so the json/csv/html-report paths on a Config are not
+    # written.
     config._quiet = True
     return config
 

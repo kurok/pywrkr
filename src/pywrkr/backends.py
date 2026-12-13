@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import ssl
 import time
 from abc import ABC, abstractmethod
@@ -60,6 +61,14 @@ HTTPX_PHASES = ("ttfb", "transfer", "total")
 
 class BackendUnavailableError(RuntimeError):
     """Raised when a requested backend's dependencies are not installed."""
+
+
+class CABundleError(ValueError):
+    """Raised when a ``--ca-bundle`` file is missing, unreadable or not a CA bundle.
+
+    The message names the setting and the path, for example
+    ``--ca-bundle /nope.pem: no such file``, so a caller can print it as is.
+    """
 
 
 @dataclass(slots=True)
@@ -200,6 +209,43 @@ def build_ssl_context(config: "BenchmarkConfig") -> "ssl.SSLContext | None":
     return ssl_context_from(config.ssl_config)
 
 
+def _load_ca_bundle(ctx: "ssl.SSLContext", path: str, source: str) -> None:
+    """Check *path* and load it into *ctx*, or raise :class:`CABundleError`."""
+
+    def fail(reason: str) -> "CABundleError":
+        return CABundleError(f"{source} {path}: {reason}")
+
+    if not os.path.exists(path):
+        raise fail("no such file")
+    if os.path.isdir(path):
+        raise fail("is a directory, not a CA bundle file")
+    if not os.path.isfile(path):
+        raise fail("not a regular file")
+    try:
+        ctx.load_verify_locations(path)
+    except PermissionError:
+        raise fail("permission denied") from None
+    except ssl.SSLError as exc:
+        detail = str(exc).split(" (_ssl")[0]
+        raise fail(f"not a valid CA bundle ({detail})") from None
+    except OSError as exc:
+        raise fail(exc.strerror or str(exc)) from None
+
+
+def validate_ca_bundle(path: str, source: str = "--ca-bundle") -> None:
+    """Check that *path* exists, is a readable file and loads as a CA bundle.
+
+    Args:
+        path: The bundle file.
+        source: What named it, for the message (``--ca-bundle``, ``PYWRKR_CA_BUNDLE``).
+
+    Raises:
+        CABundleError: The bundle cannot be used. Its text is
+            ``"<source> <path>: <reason>"``.
+    """
+    _load_ca_bundle(ssl.create_default_context(), path, source)
+
+
 def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
     """Build a context from --ssl-verify / --ca-bundle, with no scheme opinion.
 
@@ -212,7 +258,7 @@ def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
     elif ssl_config.ca_bundle:
-        ssl_ctx.load_verify_locations(ssl_config.ca_bundle)
+        _load_ca_bundle(ssl_ctx, ssl_config.ca_bundle, "ca_bundle")
     return ssl_ctx
 
 

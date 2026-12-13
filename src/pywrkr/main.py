@@ -19,7 +19,12 @@ import sys
 from urllib.parse import urlparse
 
 from pywrkr import ci, reporting
-from pywrkr.backends import HTTP2_INSTALL_HINT, http2_available
+from pywrkr.backends import (
+    HTTP2_INSTALL_HINT,
+    CABundleError,
+    http2_available,
+    validate_ca_bundle,
+)
 from pywrkr.compare import (
     COMPARE_FORMATS,
     EXIT_REGRESSION,
@@ -68,7 +73,7 @@ from pywrkr.openapi_import import (
     SpecError,
     convert_openapi,
 )
-from pywrkr.reporting import parse_threshold
+from pywrkr.reporting import OutputWriteError, parse_threshold
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import WS_SCHEMES, is_websocket_url, run_websocket_benchmark
@@ -1730,6 +1735,30 @@ def _is_credential_header(name: str) -> bool:
     return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS)
 
 
+def _check_output_paths(args: argparse.Namespace) -> None:
+    """Fail before the run when an output file's directory cannot exist.
+
+    Only the cheap, certain case: the parent directory is missing or is not a
+    directory. Writability is not probed (``os.access`` lies under ACLs, read-only
+    mounts and containers); a write that still fails after the run is reported
+    cleanly by the reporting layer.
+    """
+    for kind, path in (
+        ("JSON results", args.json),
+        ("CSV percentile data", args.csv),
+        ("HTML report", args.html_report),
+    ):
+        if not path:
+            continue
+        parent = os.path.dirname(path) or "."
+        if not os.path.isdir(parent):
+            print(
+                f"Error: cannot write {kind} to {path}: parent directory does not exist",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_USAGE)
+
+
 def _parse_and_validate_args(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -1741,6 +1770,7 @@ def _parse_and_validate_args(
     _determine_and_run_mode for mode-specific fields).
     """
     _validate_url_and_mode(parser, args)
+    _check_output_paths(args)
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
     _validate_export_interval(parser, args)
@@ -1786,6 +1816,18 @@ def _parse_and_validate_args(
     targets = [args.url] if args.url else []
     targets += [entry.url for entry in getattr(args, "url_entries", None) or []]
     schemes = {urlparse(t).scheme.lower() for t in targets}
+
+    # Only a run that will open the bundle looks at it: a TLS target with
+    # verification on. Otherwise the setting is ignored, as it always was.
+    if ssl_config.verify and ssl_config.ca_bundle and schemes & {"https", "wss"}:
+        try:
+            validate_ca_bundle(
+                ssl_config.ca_bundle,
+                "--ca-bundle" if args.ca_bundle else "PYWRKR_CA_BUNDLE",
+            )
+        except CABundleError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(EXIT_USAGE)
     tls_unverified = bool(schemes & {"https", "wss"}) and not ssl_config.verify
 
     header_names = [name for name, _ in args.headers]
@@ -1924,6 +1966,25 @@ def _build_websocket_config(
 
 def _determine_and_run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
     """Determine which mode to run and execute."""
+    try:
+        _run_mode(config, args)
+    except OutputWriteError as exc:
+        # A runner that returns a list rather than an exit code reports an
+        # unwritable output by raising; the work it did rides along.
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(max(_exit_code_of(exc.result, args), 1))
+
+
+def _exit_code_of(result: object, args: argparse.Namespace) -> int:
+    """The exit code the finished work would have had without the write failure."""
+    items = result if isinstance(result, list) else []
+    if args.autofind:
+        return 0 if any(getattr(step, "passed", False) for step in items) else 2
+    return max((getattr(r, "exit_code", 0) for r in items), default=0)
+
+
+def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
+    """Run the selected mode and exit with its code."""
     if config.websocket is not None:
         _, exit_code = asyncio.run(run_websocket_benchmark(config))
         sys.exit(exit_code)

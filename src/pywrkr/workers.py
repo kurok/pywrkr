@@ -34,6 +34,7 @@ from pywrkr.config import (
 from pywrkr.feeders import DataRuntime
 from pywrkr.reporting import (
     RICH_AVAILABLE,
+    OutputWriteError,
     _format_latency_short,
     aggregate_breakdowns,
     all_requests_failed,
@@ -42,6 +43,7 @@ from pywrkr.reporting import (
     evaluate_thresholds,
     format_bytes,
     format_duration,
+    output_write_message,
     print_autofind_summary,
     print_results,
     print_threshold_results,
@@ -1569,8 +1571,11 @@ async def _finalize_run(
         len(merged.breakdowns),
     )
 
+    outputs_ok = True
     if not quiet:
-        print_results(merged, actual_duration, concurrency, start_time, config, rate_limiter)
+        outputs_ok = print_results(
+            merged, actual_duration, concurrency, start_time, config, rate_limiter
+        )
         summary = streaming.summary() if streaming is not None else None
         if summary:
             print(f"\n  {summary}", file=sys.stdout)
@@ -1612,6 +1617,11 @@ async def _finalize_run(
     # A crashed worker means load/data was silently dropped; surface a
     # non-zero exit code without clobbering a threshold failure (2).
     if worker_crashed:
+        exit_code = max(exit_code, 1)
+
+    # An unwritable --json/--csv/--html-report was reported by print_results;
+    # it fails the run only after the gates above have had their say.
+    if not outputs_ok:
         exit_code = max(exit_code, 1)
 
     # Observability exports: run after printing so errors don't suppress output.
@@ -2254,6 +2264,11 @@ def _write_autofind_json(
     }
     if config.json_output is None:
         return
-    with open(config.json_output, "w") as f:
-        json.dump(data, f, indent=2)
+    try:
+        with open(config.json_output, "w") as f:
+            json.dump(data, f, indent=2)
+    except OSError as exc:
+        raise OutputWriteError(
+            output_write_message("JSON results", config.json_output, exc), result=steps
+        ) from exc
     logger.info("  JSON results written to %s", config.json_output)

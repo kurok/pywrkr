@@ -6290,20 +6290,26 @@ class TestCreateSslContext(unittest.TestCase):
     """Cover SSL context with custom CA bundle."""
 
     def test_ssl_with_ca_bundle(self):
-        from pywrkr.backends import build_ssl_context as _create_ssl_context
+        import ssl
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
 
-        config = pywrkr.BenchmarkConfig(
-            url="https://example.com",
-            ssl_config=pywrkr.SSLConfig(
-                verify=True, ca_bundle="/etc/ssl/certs/ca-certificates.crt"
-            ),
-        )
-        # The CA bundle path may not exist on all systems, so catch the error
-        try:
+        from pywrkr.backends import build_ssl_context as _create_ssl_context
+        from tests.test_tls import OPENSSL, make_test_ca
+
+        if OPENSSL is None:
+            self.skipTest("the openssl command is not available")
+        # A real bundle, not a system path: /etc/ssl/certs/ca-certificates.crt
+        # does not exist on macOS, which made this test pass without loading it.
+        with TemporaryDirectory() as tmp:
+            ca = make_test_ca(Path(tmp))
+            config = pywrkr.BenchmarkConfig(
+                url="https://example.com",
+                ssl_config=pywrkr.SSLConfig(verify=True, ca_bundle=str(ca)),
+            )
             ctx = _create_ssl_context(config)
-            self.assertIsNotNone(ctx)
-        except OSError:
-            pass  # CA bundle not found — still covered the branch
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertIn("pywrkr test CA", str(ctx.get_ca_certs()))
 
 
 class TestPrepareStepBody(unittest.TestCase):
