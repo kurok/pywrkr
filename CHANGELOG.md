@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `--duration` is now enforced in `--rate` and traffic-profile mode. Workers checked the deadline only before `RateLimiter.acquire()`, which slept with no deadline, so `--rate 20 -d 5` ran 5.45 s and sent 110 requests, `business-hours -d 3` ran 10 s, and `-c 100000 -d 1` ran 23 s. The rate limiter now refuses a slot at or past the deadline (without reserving it) and wakes on stop, all workers share one deadline, and a wall-clock task stops the run at the deadline; requests still in flight get the usual stop grace and are cancelled without being counted as errors. The distributed master now reports the workers' measured duration rather than the configured one. (#356)
+- `--duration` is now enforced in `--rate` and traffic-profile mode. Workers checked the deadline only before `RateLimiter.acquire()`, which slept with no deadline, so `--rate 20 -d 5` ran 5.45 s and sent 110 requests, `business-hours -d 3` ran 10 s, and `-c 100000 -d 1` ran 23 s. The rate limiter now refuses a slot at or past the deadline (without reserving it) and wakes on stop, all workers share one deadline, and a wall-clock task stops the run at the deadline; a request still in flight at the deadline times out by deadline + 1 s and is counted as a timeout error, as before. The distributed master now reports the workers' measured duration rather than the configured one. (#356)
 
 - Library callers of `run_user_simulation` without a `duration` now stop at the documented 60 s default; before, the workers ran until stopped. (#356)
 
