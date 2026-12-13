@@ -362,6 +362,15 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
         url = marker.args[0]
 
     result = pywrkr_bench(url, **options)
+    if result.passed and result.all_failed:
+        top = ", ".join(
+            f"{name} x{count}"
+            for name, count in sorted(result.error_types.items(), key=lambda kv: -kv[1])[:3]
+        )
+        request.node.stash[_BREACH_KEY] = (
+            f"pywrkr: every request failed ({result.total_errors}/{result.total_requests}) "
+            f"for {url}" + (f": {top}" if top else "")
+        )
     if not result.passed:
         # Recorded rather than raised: pytest.fail() inside a fixture is a
         # setup *error*, and a breached SLO is a failing test, not a broken

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
 from pywrkr.reporting import (
+    all_requests_failed,
     build_multi_url_json,
     print_multi_url_summary,
     write_json_output,
@@ -114,12 +115,9 @@ async def run_multi_url(
             stats, exit_code = await run_benchmark(config)
         duration = time.monotonic() - start
 
-        # Escalate exit_code for a fully-failing endpoint even when no SLO
-        # thresholds are configured: a URL where every request errored is a
-        # failure that CI must be able to detect. main.py surfaces the run's
-        # overall status via max(r.exit_code), so this propagates upward.
-        if exit_code == 0 and stats.total_requests > 0 and stats.errors == stats.total_requests:
-            exit_code = 1
+        # The run itself exits 1 when every request failed (see _finalize_run);
+        # keep a per-endpoint warning so the offending URL is named.
+        if all_requests_failed(stats):
             logger.warning(
                 "  Endpoint %s %s had 100%% errors (%s/%s); marking as failed.",
                 entry.method,

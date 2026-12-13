@@ -27,7 +27,11 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
-from pywrkr.reporting import build_results_dict, evaluate_thresholds, parse_threshold
+from pywrkr.reporting import (
+    build_results_dict,
+    evaluate_thresholds,
+    parse_threshold,
+)
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
 __all__ = [
@@ -211,13 +215,29 @@ class Result:
 
     @property
     def passed(self) -> bool:
-        """True when every threshold passed (vacuously true with none)."""
+        """True when every threshold passed (vacuously true with none).
+
+        Threshold-only: see :attr:`all_failed` for a run where nothing succeeded.
+        """
         return all(v.passed for v in self.thresholds)
 
     @property
+    def all_failed(self) -> bool:
+        """True when requests were made and every one of them failed.
+
+        Independent of :attr:`passed`, which only reflects thresholds.
+        """
+        return self.total_requests > 0 and self.total_errors == self.total_requests
+
+    @property
     def exit_code(self) -> int:
-        """The exit code the CLI would use for this result."""
-        return 0 if self.passed else EXIT_THRESHOLD_BREACH
+        """The exit code the CLI would use for this result.
+
+        2 when a threshold breached, else 1 when every request failed, else 0.
+        """
+        if not self.passed:
+            return EXIT_THRESHOLD_BREACH
+        return 1 if self.all_failed else 0
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (

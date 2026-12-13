@@ -349,6 +349,21 @@ def _point_ini_at_server(base_url, pytestconfig):
         )
         perf_project.runpytest("--pywrkr-run").assert_outcomes(passed=1)
 
+    def test_a_run_where_every_request_failed_fails_the_test(self, perf_project):
+        """No threshold needed: a dead target must not read as a passing benchmark."""
+        perf_project.makepyfile(
+            """
+            import pytest
+
+            @pytest.mark.pywrkr(url="http://127.0.0.1:1/", connections=2, duration=1)
+            def test_dead(pywrkr_result):
+                pass
+            """
+        )
+        result = perf_project.runpytest("--pywrkr-run")
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["*pywrkr: every request failed (*/*)*"])
+
     def test_a_breached_threshold_fails_the_test_naming_metric_and_bound(self, perf_project):
         """A declarative SLO should need no assert, and read as a perf failure."""
         perf_project.makepyfile(

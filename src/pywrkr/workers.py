@@ -36,6 +36,7 @@ from pywrkr.reporting import (
     RICH_AVAILABLE,
     _format_latency_short,
     aggregate_breakdowns,
+    all_requests_failed,
     compute_percentiles,
     describe_session_mode,
     evaluate_thresholds,
@@ -1530,6 +1531,17 @@ async def _finalize_run(
     baseline_code = run_baseline_gate(merged, actual_duration, concurrency, config, rate_limiter)
     if baseline_code and exit_code != 2:
         exit_code = baseline_code
+
+    # No threshold needed: a run in which every request failed never reached
+    # the target, so a CI gate must not see it as a pass. Thresholds (2) and
+    # baseline (3) keep precedence via max().
+    if all_requests_failed(merged):
+        logger.warning(
+            "Every request failed (%d/%d); exiting non-zero.",
+            merged.errors,
+            merged.total_requests,
+        )
+        exit_code = max(exit_code, 1)
 
     # A crashed worker means load/data was silently dropped; surface a
     # non-zero exit code without clobbering a threshold failure (2).
