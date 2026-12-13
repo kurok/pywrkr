@@ -619,10 +619,7 @@ def _calc_effective_timeout(
         deadline = start_time + config.duration
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        # Past the deadline a request still on the wire gets the stop grace and is
-        # then cancelled (not counted); the client timeout must not fire first and
-        # turn that cancellation into a TimeoutError. Add a little margin.
-        return max(0.1, min(config.timeout_sec, remaining + _STOP_GRACE_SECONDS + 0.5))
+        return max(0.1, min(config.timeout_sec, remaining + 1))
     return config.timeout_sec
 
 

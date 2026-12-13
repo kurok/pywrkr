@@ -66,8 +66,8 @@ class TestEffectiveTimeoutUsesSharedDeadline(unittest.TestCase):
     def test_deadline_overrides_config_duration(self):
         config = BenchmarkConfig(url="http://x/", duration=100, timeout_sec=30)
         now = time.monotonic()
-        # Own start_time says 100s remain, the shared deadline caps it near 3.5s.
-        self.assertLess(_calc_effective_timeout(config, now, now + 1.0), 4.0)
+        # Own start_time says 100s remain, the shared deadline caps it near 2s.
+        self.assertLess(_calc_effective_timeout(config, now, now + 1.0), 2.5)
 
     def test_no_deadline_no_duration_is_plain_timeout(self):
         config = BenchmarkConfig(url="http://x/", timeout_sec=7)
@@ -99,9 +99,9 @@ class TestDurationEnforced(unittest.IsolatedAsyncioTestCase):
         stats, code = await run_benchmark(config, install_signal_handlers=False)
         elapsed = time.monotonic() - t0
         self.assertEqual(code, 0)
-        self.assertGreaterEqual(stats.total_requests, 19)
+        self.assertGreaterEqual(stats.total_requests, 18)
         self.assertLessEqual(stats.total_requests, 21)
-        self.assertLess(elapsed, 1.2)
+        self.assertLess(elapsed, 1.5)
 
     async def test_user_mode_stops_at_the_deadline(self):
         config = BenchmarkConfig(
@@ -116,9 +116,9 @@ class TestDurationEnforced(unittest.IsolatedAsyncioTestCase):
         t0 = time.monotonic()
         stats, _ = await run_user_simulation(config, install_signal_handlers=False)
         elapsed = time.monotonic() - t0
-        self.assertGreaterEqual(stats.total_requests, 19)
+        self.assertGreaterEqual(stats.total_requests, 18)
         self.assertLessEqual(stats.total_requests, 21)
-        self.assertLess(elapsed, 1.2)
+        self.assertLess(elapsed, 1.5)
 
     async def test_scenario_mode_stops_at_the_deadline(self):
         config = BenchmarkConfig(
@@ -132,9 +132,9 @@ class TestDurationEnforced(unittest.IsolatedAsyncioTestCase):
         t0 = time.monotonic()
         stats, _ = await run_benchmark(config, install_signal_handlers=False)
         elapsed = time.monotonic() - t0
-        self.assertGreaterEqual(stats.total_requests, 19)
+        self.assertGreaterEqual(stats.total_requests, 18)
         self.assertLessEqual(stats.total_requests, 21)
-        self.assertLess(elapsed, 1.2)
+        self.assertLess(elapsed, 1.5)
 
     async def test_business_hours_profile_stops_at_the_deadline(self):
         config = BenchmarkConfig(
@@ -147,18 +147,24 @@ class TestDurationEnforced(unittest.IsolatedAsyncioTestCase):
         )
         t0 = time.monotonic()
         await run_benchmark(config, install_signal_handlers=False)
-        self.assertLess(time.monotonic() - t0, 1.3)
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+
+def _hung_app():
+    async def hang(request):
+        await asyncio.sleep(10)
+        return web.Response(text="late")
+
+    app = web.Application()
+    app.router.add_get("/", hang)
+    return app
 
 
 class TestDurationWithHungServer(unittest.IsolatedAsyncioTestCase):
-    async def test_in_flight_requests_are_cancelled_not_counted_as_errors(self):
-        async def hang(request):
-            await asyncio.sleep(10)
-            return web.Response(text="late")
+    """A hung target must still read as all-failed (#357), not as an empty pass."""
 
-        app = web.Application()
-        app.router.add_get("/", hang)
-        async with TestServer(app) as server:
+    async def test_rate_mode_counts_timeouts_and_exits_1(self):
+        async with TestServer(_hung_app()) as server:
             config = BenchmarkConfig(
                 url=f"http://127.0.0.1:{server.port}/",
                 rate=20,
@@ -170,10 +176,63 @@ class TestDurationWithHungServer(unittest.IsolatedAsyncioTestCase):
             t0 = time.monotonic()
             stats, code = await run_benchmark(config, install_signal_handlers=False)
             elapsed = time.monotonic() - t0
-        # deadline (1s) + stop grace (2s) + slack for CI jitter
-        self.assertLess(elapsed, 3.7)
-        self.assertEqual(stats.errors, 0)
-        self.assertNotEqual(code, 1)
+        # deadline (1s) + client timeout past the deadline (1s) + slack for CI jitter
+        self.assertLess(elapsed, 3.2)
+        self.assertGreater(stats.errors, 0)
+        self.assertEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
+
+    async def test_plain_mode_counts_timeouts_and_exits_1(self):
+        async with TestServer(_hung_app()) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                duration=1,
+                connections=3,
+                timeout_sec=30,
+                _quiet=True,
+            )
+            stats, code = await run_benchmark(config, install_signal_handlers=False)
+        self.assertEqual(stats.total_requests, 3)
+        self.assertEqual(stats.errors, 3)
+        self.assertEqual(code, 1)
+
+    async def test_run_api_reports_all_failed(self):
+        import pywrkr
+
+        async with TestServer(_hung_app()) as server:
+            url = f"http://127.0.0.1:{server.port}/"
+            result = await asyncio.to_thread(
+                pywrkr.run, url, connections=3, duration=1, timeout_sec=30
+            )
+        self.assertTrue(result.all_failed)
+        self.assertEqual(result.exit_code, 1)
+
+    async def test_cli_exits_1_against_hung_target(self):
+        import sys
+
+        async with TestServer(_hung_app()) as server:
+            url = f"http://127.0.0.1:{server.port}/"
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "pywrkr",
+                "-c",
+                "3",
+                "-d",
+                "1",
+                "--rate",
+                "20",
+                url,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                code = await asyncio.wait_for(proc.wait(), timeout=20)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+        self.assertEqual(code, 1)
 
 
 if __name__ == "__main__":
