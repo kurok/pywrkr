@@ -173,10 +173,8 @@ def _record_extract_failures(
 
     ``extract_failures`` counts individual rules that produced no value, and
     every one of them gets its own diagnostic key. ``errors`` is left alone when
-    the iteration has already been charged (*already_counted*) — otherwise a
-    single broken login would be counted once for the 4xx, once for each
-    unresolved rule, and again for the ``${var}`` that follows, pushing the error
-    rate past 100%.
+    the request has already been charged (*already_counted*, e.g. a 4xx), so one
+    request is never counted as failed twice.
     """
     stats.extract_failures += len(failures)
     if not already_counted:
@@ -981,11 +979,10 @@ async def scenario_worker(
                 if fresh_session_per_iteration:
                     session.clear_cookies()
                 iteration_aborted = False
-                # An iteration contributes at most one error to the aggregate
-                # total: a failed request, a failed extraction, and the ${var}
-                # that could not resolve because of it are one broken flow, not
-                # three. The dedicated counters still record every occurrence.
-                iteration_error_counted = False
+                # Every attempted step is one request in total_requests and, if
+                # it failed, one error. So errors == total_requests exactly when
+                # no attempt succeeded. The dedicated counters (extract_failures,
+                # template_errors, error_types) still record every occurrence.
                 # Think time of the step the iteration reached, reused to pace a
                 # retry after an abort.
                 pace = 0.0
@@ -1036,9 +1033,8 @@ async def scenario_worker(
                         stats.total_requests += 1
                         stats.template_errors += 1
                         stats.error_types[f"TemplateError: {exc}"] += 1
-                        if not iteration_error_counted:
-                            stats.errors += 1
-                            iteration_error_counted = True
+                        stats.errors += 1
+                        interval_count += 1
                         logger.warning(
                             "Scenario user %d step '%s' template error: %s", user_id, step_name, exc
                         )
@@ -1052,9 +1048,8 @@ async def scenario_worker(
                         _record_step_error(stats, step_name)
                         key = f"HeaderInjection: {exc.header}"
                         stats.error_types[key] += 1
-                        if not iteration_error_counted:
-                            stats.errors += 1
-                            iteration_error_counted = True
+                        stats.errors += 1
+                        interval_count += 1
                         if stats.error_types[key] == 1:
                             # Every iteration hits the same bad header, so log
                             # the first and let error_types carry the count --
@@ -1092,15 +1087,14 @@ async def scenario_worker(
                             stats.error_types[outcome.error or "WsError"] += 1
                             # A handshake failure is already counted in
                             # stats.errors by the ws layer; charge the
-                            # iteration once, not twice.
-                            if stats.errors > errors_before_ws:
-                                iteration_error_counted = True
-                            if not iteration_error_counted:
+                            # attempt once, not twice.
+                            if stats.errors == errors_before_ws:
                                 stats.errors += 1
-                                iteration_error_counted = True
+                            interval_count += 1
                             iteration_aborted = True
                             break
                         stats.total_requests += 1
+                        interval_count += 1
                         _record_step_latency(stats, step_name, outcome.latency)
                         stats.latencies.append(outcome.latency)
                         if stats.window_latencies is not None:
@@ -1109,10 +1103,7 @@ async def scenario_worker(
                             values, failures = apply_extractors(step.extract, outcome.body, {})
                             variables.update(values)
                             if failures:
-                                _record_extract_failures(
-                                    stats, failures, step_name, user_id, iteration_error_counted
-                                )
-                                iteration_error_counted = True
+                                _record_extract_failures(stats, failures, step_name, user_id, False)
                                 if abort_on_extract_failure:
                                     iteration_aborted = True
                                     break
@@ -1147,8 +1138,6 @@ async def scenario_worker(
                     )
                     if result.cancelled:
                         return
-                    if result.counted_error:
-                        iteration_error_counted = True
 
                     interval_count += 1
                     now = time.monotonic()
@@ -1165,9 +1154,8 @@ async def scenario_worker(
                             variables.update(values)
                             if failures:
                                 _record_extract_failures(
-                                    stats, failures, step_name, user_id, iteration_error_counted
+                                    stats, failures, step_name, user_id, result.counted_error
                                 )
-                                iteration_error_counted = True
                                 iteration_aborted = abort_on_extract_failure
                         else:
                             # The request itself failed, so there is no response

@@ -189,14 +189,14 @@ class TestScenarioAccounting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats.errors, stats.total_requests)
         self.assertEqual(code, 1)
 
-    async def test_5xx_mixed_with_aborts_never_exceeds_total_or_goes_negative(self):
+    async def test_5xx_then_abort_is_all_failed(self):
+        # Step "a" answers 500, step "b" aborts on an unbound variable: neither
+        # attempt succeeded, so errors == total_requests and the run exits 1.
         steps = [ScenarioStep(path="/ok", name="a"), ScenarioStep(path="/${missing}", name="b")]
         _, stats, code = await self._run(steps, status=500)
-        self.assertLessEqual(stats.errors, stats.total_requests)
-        # Scenario errors are counted once per failed iteration, so a 5xx step
-        # followed by an abort is one error for two requests: not "all failed".
         self.assertGreater(stats.errors, 0)
-        self.assertEqual(code, 0)
+        self.assertEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
         buf = io.StringIO()
         print_results(stats, 1.0, 1, 0.0, BenchmarkConfig(url="http://x/", users=1), file=buf)
         self.assertNotIn("Success Rate:      -", buf.getvalue())
@@ -209,6 +209,33 @@ class TestScenarioAccounting(unittest.IsolatedAsyncioTestCase):
         config = BenchmarkConfig(url="http://x/", num_requests=3, connections=1)
         print_results(WorkerStats(total_requests=3, errors=4), 1.0, 1, 0.0, config, file=buf)
         self.assertIn("Success Rate:      0.00% (0/3)", buf.getvalue())
+
+    async def test_ws_handshake_failure_is_charged_once(self):
+        async def handler(request):
+            return web.Response(status=200)
+
+        app = web.Application()
+        app.router.add_get("/ok", handler)
+        async with TestServer(app) as server:
+            base = f"http://127.0.0.1:{server.port}"
+            ws = f"ws://127.0.0.1:{server.port}/nope"
+            config = BenchmarkConfig(
+                url=base + "/",
+                users=1,
+                duration=0.6,
+                connections=1,
+                _quiet=True,
+                scenario=Scenario(base_url=base, steps=[ScenarioStep(path=ws, ws=ws, name="f")]),
+            )
+            stats, code = await run_user_simulation(config, install_signal_handlers=False)
+        self.assertGreater(stats.total_requests, 0)
+        self.assertEqual(stats.errors, stats.total_requests)
+        self.assertEqual(code, 1)
+
+    async def test_timeline_agrees_with_total_requests(self):
+        steps = [ScenarioStep(path="/ok", name="a"), ScenarioStep(path="/${missing}", name="b")]
+        _, stats, _ = await self._run(steps)
+        self.assertEqual(sum(c for _, c in stats.rps_timeline), stats.total_requests)
 
 
 class TestDistributedExitCode(unittest.IsolatedAsyncioTestCase):
