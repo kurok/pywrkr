@@ -604,16 +604,55 @@ async def _think_time_wait(
 def _calc_effective_timeout(
     config: BenchmarkConfig,
     start_time: float,
+    deadline: float | None = None,
 ) -> float:
     """Calculate effective request timeout considering remaining duration.
+
+    *deadline* is the run's shared wall-clock deadline (see
+    :func:`_run_deadline`); without it the deadline is derived from
+    ``config.duration`` and *start_time*.
 
     Returns at least 0.1s to avoid zero/negative timeouts when the
     benchmark has overrun its duration window.
     """
-    if config.duration is not None:
-        remaining = config.duration - (time.monotonic() - start_time)
-        return max(0.1, min(config.timeout_sec, remaining + 1))
+    if deadline is None and config.duration is not None:
+        deadline = start_time + config.duration
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        # Past the deadline a request still on the wire gets the stop grace and is
+        # then cancelled (not counted); the client timeout must not fire first and
+        # turn that cancellation into a TimeoutError. Add a little margin.
+        return max(0.1, min(config.timeout_sec, remaining + _STOP_GRACE_SECONDS + 0.5))
     return config.timeout_sec
+
+
+def _run_deadline(config: BenchmarkConfig, start_time: float) -> float | None:
+    """The run's single wall-clock deadline, or None when it has no duration."""
+    duration = _normalize_config_duration(config)
+    return None if duration is None else start_time + duration
+
+
+async def _stop_at_deadline(deadline: float, stop_event: asyncio.Event) -> None:
+    """Set *stop_event* once the wall clock reaches *deadline*.
+
+    Workers only look at the clock between requests, so a worker parked in a
+    rate-limiter sleep or in a slow request would otherwise run past the
+    duration. Cancelled when the run ends first.
+    """
+    delay = deadline - time.monotonic()
+    if delay > 0:
+        await asyncio.sleep(delay)
+    stop_event.set()
+
+
+async def _cancel_task(task: "asyncio.Task | None") -> None:
+    """Cancel *task* (if any) and wait for it to finish."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        _ = await task
 
 
 # ---------------------------------------------------------------------------
@@ -628,6 +667,7 @@ async def worker(
     stop_event: asyncio.Event,
     request_counter: RequestCounter | None = None,
     rate_limiter: RateLimiter | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Async worker coroutine that sends HTTP requests in a loop.
 
@@ -642,6 +682,8 @@ async def worker(
     """
     logger.debug("Worker starting (target=%s)", loggable_url(config.url))
     start_time = time.monotonic()
+    if deadline is None:
+        deadline = _run_deadline(config, start_time)
     interval_start = start_time
     interval_count = 0
 
@@ -654,10 +696,8 @@ async def worker(
     # library's default jar unless cookie sessions were explicitly turned off.
     async with backend.create_session(stats, isolate_cookies=False) as session:
         while not stop_event.is_set():
-            if config.duration is not None:
-                elapsed = time.monotonic() - start_time
-                if elapsed >= config.duration:
-                    break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
 
             if request_counter is not None:
                 if request_counter.remaining <= 0:
@@ -665,12 +705,19 @@ async def worker(
                 request_counter.remaining -= 1
 
             if rate_limiter is not None:
-                await rate_limiter.acquire()
-                if stop_event.is_set():
+                allowed = await rate_limiter.acquire(deadline, stop_event)
+                if (
+                    not allowed
+                    or stop_event.is_set()
+                    or (deadline is not None and time.monotonic() >= deadline)
+                ):
+                    # No request was sent: give the claimed slot back.
+                    if request_counter is not None:
+                        request_counter.remaining += 1
                     break
 
-            if config.duration is not None:
-                client_timeout = _calc_effective_timeout(config, start_time)
+            if deadline is not None:
+                client_timeout = _calc_effective_timeout(config, start_time, deadline)
             request_url = make_url(config.url, config.random_param)
             trace_ctx = {} if config.latency_breakdown else None
 
@@ -718,6 +765,7 @@ async def user_worker(
     start_time: float,
     active_users: ActiveUsers,
     rate_limiter: RateLimiter | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Simulate a single virtual user with configurable think time.
 
@@ -727,6 +775,8 @@ async def user_worker(
     recorded per-request here but batched per-second in worker. See #123.
     """
     logger.debug("User %d starting", user_id)
+    if deadline is None:
+        deadline = _run_deadline(config, start_time)
     req_headers = _build_request_headers(config)
     expected_length_ref: list[int | None] = [None]
     read_body = needs_body(config)
@@ -740,8 +790,7 @@ async def user_worker(
         # replayed only to this user, so N VUs look like N distinct clients.
         async with backend.create_session(stats) as session:
             while not stop_event.is_set():
-                elapsed = time.monotonic() - start_time
-                if config.duration is not None and elapsed >= config.duration:
+                if deadline is not None and time.monotonic() >= deadline:
                     break
 
                 # The rate limiter is authoritative whenever present. Previously
@@ -750,12 +799,16 @@ async def user_worker(
                 # Think time (applied below) is now additive on top of the rate
                 # cap rather than overriding it.
                 if rate_limiter is not None:
-                    await rate_limiter.acquire()
-                    if stop_event.is_set():
+                    allowed = await rate_limiter.acquire(deadline, stop_event)
+                    if (
+                        not allowed
+                        or stop_event.is_set()
+                        or (deadline is not None and time.monotonic() >= deadline)
+                    ):
                         break
 
-                if config.duration is not None:
-                    client_timeout = _calc_effective_timeout(config, start_time)
+                if deadline is not None:
+                    client_timeout = _calc_effective_timeout(config, start_time, deadline)
                 request_url = make_url(config.url, config.random_param)
                 trace_ctx = {} if config.latency_breakdown else None
 
@@ -922,6 +975,7 @@ async def scenario_worker(
     request_counter: RequestCounter | None = None,
     rate_limiter: RateLimiter | None = None,
     data_runtime: "DataRuntime | None" = None,
+    deadline: float | None = None,
 ) -> None:
     """Execute a scripted multi-step scenario in a loop.
 
@@ -944,6 +998,8 @@ async def scenario_worker(
     per-request here but batched per-second in worker. See #123.
     """
     logger.debug("Scenario user %d starting", user_id)
+    if deadline is None:
+        deadline = _run_deadline(config, start_time)
     scenario = config.scenario
     if not scenario:
         return
@@ -990,10 +1046,8 @@ async def scenario_worker(
                     if stop_event.is_set():
                         break
 
-                    if config.duration is not None:
-                        elapsed = time.monotonic() - start_time
-                        if elapsed >= config.duration:
-                            return
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return
 
                     if request_counter is not None:
                         if request_counter.remaining <= 0:
@@ -1005,12 +1059,18 @@ async def scenario_worker(
                     # never consulted, so --rate was silently ignored for every
                     # scenario run.
                     if rate_limiter is not None:
-                        await rate_limiter.acquire()
-                        if stop_event.is_set():
+                        allowed = await rate_limiter.acquire(deadline, stop_event)
+                        if (
+                            not allowed
+                            or stop_event.is_set()
+                            or (deadline is not None and time.monotonic() >= deadline)
+                        ):
+                            if request_counter is not None:
+                                request_counter.remaining += 1
                             return
 
-                    if config.duration is not None:
-                        client_timeout = _calc_effective_timeout(config, start_time)
+                    if deadline is not None:
+                        client_timeout = _calc_effective_timeout(config, start_time, deadline)
 
                     step_name = step.name or f"{step.method} {step.path}"
                     think = step.think_time if step.think_time is not None else scenario.think_time
@@ -1454,6 +1514,7 @@ async def _finalize_run(
     on_complete: "Callable[[WorkerStats, float, int], None] | None" = None,
     streaming: "StreamingExporter | None" = None,
     force_event: "asyncio.Event | None" = None,
+    deadline_task: "asyncio.Task | None" = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
 
@@ -1469,6 +1530,7 @@ async def _finalize_run(
         # increments, so awaiting it can block up to ~1s past the real end of
         # load, which would inflate the reported duration and deflate RPS.
         end_time = time.monotonic()
+        await _cancel_task(deadline_task)
 
         # Surface (rather than silently swallow) any unexpected worker crash.
         # _execute_request only catches network errors; any other exception
@@ -1488,6 +1550,7 @@ async def _finalize_run(
         # always stopped (it loops on `while not stop.is_set()`), even if this
         # coroutine is cancelled while awaiting gather above.
         stop_event.set()
+        await _cancel_task(deadline_task)
         if not progress_task.done():
             progress_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1665,6 +1728,7 @@ async def run_benchmark(
     all_stats: list[WorkerStats] = []
     tasks = []
     start_time = time.monotonic()
+    deadline = _run_deadline(config, start_time)
     # One runtime for the whole run so row cursors and counters are shared.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
 
@@ -1696,13 +1760,22 @@ async def run_benchmark(
                             request_counter,
                             rate_limiter,
                             data_runtime,
+                            deadline,
                         )
                     )
                 )
             else:
                 tasks.append(
                     asyncio.create_task(
-                        worker(config, ws, backend, stop_event, request_counter, rate_limiter)
+                        worker(
+                            config,
+                            ws,
+                            backend,
+                            stop_event,
+                            request_counter,
+                            rate_limiter,
+                            deadline,
+                        )
                     )
                 )
 
@@ -1730,21 +1803,30 @@ async def run_benchmark(
     if streaming is not None:
         await streaming.start()
 
-    return await _finalize_run(
-        tasks,
-        stop_event,
-        progress_task,
-        backend,
-        all_stats,
-        start_time,
-        config,
-        rate_limiter,
-        config.connections,
-        quiet=quiet,
-        on_complete=on_complete,
-        streaming=streaming,
-        force_event=force_event,
+    deadline_task = (
+        asyncio.create_task(_stop_at_deadline(deadline, stop_event))
+        if deadline is not None
+        else None
     )
+    try:
+        return await _finalize_run(
+            tasks,
+            stop_event,
+            progress_task,
+            backend,
+            all_stats,
+            start_time,
+            config,
+            rate_limiter,
+            config.connections,
+            quiet=quiet,
+            on_complete=on_complete,
+            streaming=streaming,
+            force_event=force_event,
+            deadline_task=deadline_task,
+        )
+    finally:
+        await _cancel_task(deadline_task)
 
 
 # ---------------------------------------------------------------------------
@@ -1850,6 +1932,8 @@ async def run_user_simulation(
     tasks = []
     active_users = ActiveUsers()
     start_time = time.monotonic()
+    deadline = start_time + duration
+    deadline_task: asyncio.Task | None = None
     # One runtime for the whole run: row cursors are shared so `unique` is unique
     # across users, and counter() is monotonic across the run rather than per user.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
@@ -1885,6 +1969,7 @@ async def run_user_simulation(
     # the pool and already-spawned worker tasks would otherwise be orphaned
     # (leaked sockets, never-cancelled tasks).
     try:
+        deadline_task = asyncio.create_task(_stop_at_deadline(deadline, stop_event))
         for i in range(num_users):
             if stop_event.is_set():
                 break
@@ -1906,6 +1991,7 @@ async def run_user_simulation(
                             None,
                             rate_limiter,
                             data_runtime,
+                            deadline,
                         )
                     )
                 )
@@ -1921,6 +2007,7 @@ async def run_user_simulation(
                             start_time,
                             active_users,
                             rate_limiter,
+                            deadline,
                         )
                     )
                 )
@@ -1941,12 +2028,14 @@ async def run_user_simulation(
             on_complete=on_complete,
             streaming=streaming,
             force_event=force_event,
+            deadline_task=deadline_task,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:
         # stop and reap outstanding worker tasks, cancel the progress task,
         # and close the pool if _finalize_run did not already do so.
         stop_event.set()
+        await _cancel_task(deadline_task)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

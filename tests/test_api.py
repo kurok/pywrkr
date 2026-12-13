@@ -444,14 +444,16 @@ class TestSyncRun(AioHTTPTestCase):
         app.router.add_get("/", lambda r: web.Response(text="ok"))
         return app
 
-    def test_run_spins_its_own_loop(self):
-        # Exercised outside the async test methods, since run() refuses to be
-        # called from a running loop.
+    async def test_run_spins_its_own_loop(self):
+        # run() refuses to be called from a running loop, so it goes to a worker
+        # thread; the test's own loop stays free to serve the requests. (When the
+        # loop was blocked on join() the server never answered, and the test only
+        # passed on the timed-out requests that --duration now cancels instead.)
         url = f"http://127.0.0.1:{self.server.port}/"
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            result = _run_in_thread(url)
+            result = await asyncio.to_thread(_run_in_thread, url)
         self.assertGreater(result.total_requests, 0)
         self.assertEqual(buf.getvalue(), "")
 

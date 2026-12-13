@@ -149,7 +149,7 @@ def test_tp5_zero_rate_phase_pauses_not_unthrottled():
         profile = StepProfile(levels=[0.0, 1000.0])
         rl = RateLimiter(rate=1000, traffic_profile=profile, duration=60)
         # First call only seeds the start time.
-        await rl.acquire()
+        assert await rl.acquire() is True
         # Drive several acquires while still in the 0-RPS phase (elapsed << 30s).
         start = time.monotonic()
         for _ in range(3):
