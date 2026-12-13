@@ -205,7 +205,7 @@ def _scenario_with_unnamed_query_step(tmp_path):
     import json
 
     f = tmp_path / "s.json"
-    f.write_text(json.dumps({"name": "s", "steps": [{"path": "/x?api_key=SECRET&a=1"}]}))
+    f.write_text(json.dumps({"name": "s", "steps": [{"path": "/x?api_key=TOPSECRETVAL&a=1"}]}))
     return str(f)
 
 
@@ -224,7 +224,7 @@ def test_a_step_threshold_on_an_unnamed_step_with_a_query_validates_and_is_evalu
     from pywrkr.reporting import evaluate_thresholds
 
     scenario = _scenario_with_unnamed_query_step(tmp_path)
-    name = default_step_name("GET", "/x?api_key=SECRET&a=1", 1)
+    name = default_step_name("GET", "/x?api_key=TOPSECRETVAL&a=1", 1)
     assert name == "Step 1: GET /x?<redacted>"
     config, _ = _parse(
         "http://x/", "-d", "1", "--scenario", scenario, "--threshold", f"step:{name} p95 < 1s"
@@ -233,7 +233,7 @@ def test_a_step_threshold_on_an_unnamed_step_with_a_query_validates_and_is_evalu
     stats.step_latencies[name].extend([0.01, 0.02])
     stats.total_requests = 2
     verdicts = evaluate_thresholds(config.thresholds, stats, 1.0)
-    assert verdicts[0].passed
+    assert verdicts[0][1] is not None and verdicts[0][2]
 
 
 def test_the_known_steps_error_is_redacted(tmp_path, capsys):
@@ -243,4 +243,4 @@ def test_the_known_steps_error_is_redacted(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "Known steps" in err
     assert "GET /x?<redacted>" in err
-    assert "SECRET" not in err
+    assert "TOPSECRETVAL" not in err
