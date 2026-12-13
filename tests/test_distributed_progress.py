@@ -269,7 +269,14 @@ class TestExporterSinks(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen)
 
     async def test_an_endpoint_and_a_sink_both_get_the_snapshot(self):
-        """A worker with its own endpoint must not lose it by also reporting up."""
+        """The exporter can feed an endpoint and a sink at once.
+
+        A distributed worker no longer has an endpoint of its own (the master
+        exports the merged result, #375), so this combination is not what a
+        worker runs. It stays supported because the endpoint push and the sinks
+        are independent paths in the one class, and a regression where adding a
+        sink silently disabled the push would be invisible elsewhere.
+        """
         from pywrkr.config import WorkerStats
         from pywrkr.streaming import StreamingExporter
 
@@ -418,7 +425,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await asyncio.sleep(0.35)
@@ -432,7 +439,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await exporter.aclose(now=999.0)
@@ -443,7 +450,7 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await asyncio.sleep(0.25)
@@ -460,11 +467,42 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         calls = []
         with patch(
             "pywrkr.reporting.export_to_otel",
-            side_effect=lambda r, e, t: (calls.append(t), True)[1],
+            side_effect=lambda r, e, t, error_sink=None: (calls.append(t), True)[1],
         ):
             await exporter.start()
             await exporter.aclose(now=100.0)
         self.assertEqual(calls[-1]["workers_reporting"], "2")
+
+    async def test_a_slow_push_does_not_block_the_event_loop(self):
+        """A dead collector stalls a push for seconds; the loop must keep serving workers."""
+        import time
+
+        config, agg, exporter = self.make()
+        agg.record(0, progress(seq=1, at=999.0))
+        ticks = []
+        during = []
+
+        def slow_push(results, tags, cfg, log):
+            before = len(ticks)
+            time.sleep(0.6)
+            during.append(len(ticks) - before)
+            return True
+
+        async def ticker():
+            while True:
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.02)
+
+        with patch("pywrkr.distributed.push_results", slow_push):
+            tick_task = asyncio.create_task(ticker())
+            await exporter.start()
+            await asyncio.sleep(0.5)  # an interval push is now sleeping in its thread
+            await exporter.aclose(now=999.0)
+            tick_task.cancel()
+        # A blocked loop records no ticks while a push sleeps; a free one records
+        # ~30. Compared against a floor far below that, so jitter cannot trip it.
+        self.assertGreater(during[0], 5, during)
+        self.assertGreaterEqual(exporter.exported, 2)
 
     async def test_a_failed_export_is_counted_not_raised(self):
         config, agg, exporter = self.make()
@@ -616,7 +654,17 @@ class TestDistributedStreamingEndToEnd(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(result)
         merged, _ = result
-        master_exports = [e for e in exports if e["role"] == "master"]
+        # Workers no longer export (#375): every push in the run is the master's,
+        # streamed during the run or the one merged export at the end.
+        self.assertTrue(all(e["role"] == "master" for e in exports), exports)
+        master_exports = [e for e in exports if e["export"] is not None]
+        merged_exports = [e for e in exports if e["export"] is None]
+
+        # The merged cluster result is exported once, after the run, tagged
+        # role=master, and it is the authoritative number.
+        self.assertEqual(len(merged_exports), 1, exports)
+        self.assertIs(exports[-1], merged_exports[0])
+        self.assertEqual(merged_exports[0]["total"], merged.total_requests)
 
         # Exported during the run, not only at the end.
         intervals = [e for e in master_exports if e["export"] == "interval"]

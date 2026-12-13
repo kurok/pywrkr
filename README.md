@@ -545,9 +545,12 @@ modes, which ignore it, and `compare` does not compare a `null`. The autofind JS
 example shows the new keys with the existing ones abridged.
 
 `export_errors` is always present: `[]` when every configured export succeeded (or none was
-configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "..."}`
-entry per failed export, with the endpoint redacted. The file is written after the exports run, so
-it records their outcome. See [Exit codes](#exit-codes).
+configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "...",
+"phase": "final"|"streaming"}` entry per failed export, with the endpoint redacted. `final` is the
+end-of-run export; `streaming` is one aggregated entry per endpoint for `--export-interval` pushes
+(`"N of M streaming pushes failed (last: ...)"`), and one more with `"exporter": "streaming"` when
+snapshots were dropped or never delivered. The file is written after the exports run, so it records
+their outcome. See [Exit codes](#exit-codes).
 
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
 removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
@@ -561,7 +564,7 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | `1` | The run failed: every request failed, a worker crashed, an output file could not be written, distributed workers were missing, an OpenAPI spec could not be read, or a worker gave up. Also a `compare`/`summary` usage error |
 | `2` | A `--threshold` was breached, `--autofind` found no sustainable load, or a CLI usage error (argparse) |
 | `3` | Baseline regression (`--fail-on` fired) |
-| `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run |
+| `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike (except `--autofind`, #376) |
 | `130` | Interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
@@ -1863,9 +1866,13 @@ Nothing extra is needed on the workers: the master asks for progress in the conf
 sends, and only when it has somewhere to put the data. A run without an export endpoint puts no
 extra traffic on the wire, and an older master simply never asks.
 
-Master-side exports carry `role="master"` and a `workers_reporting` count so they are separable
-from any per-worker exports, and `export="final"` marks the closing snapshot — which is what leaves
-a run killed mid-flight with its last state rather than nothing.
+Only the master exports; workers push nothing to the collector, so the series are never duplicated.
+Master streaming exports carry `role="master"` and a `workers_reporting` count, and
+`export="final"` marks the closing snapshot — which is what leaves
+a run killed mid-flight with its last state rather than nothing. After the run the master also
+exports the merged result (tagged `role="master"`, no `export` label), with or without
+`--export-interval`. A failed push, streaming or final, makes the master exit `4` (when nothing
+else fired) and is listed in `export_errors`.
 
 Two things worth knowing about the numbers:
 

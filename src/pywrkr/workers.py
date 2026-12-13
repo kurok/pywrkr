@@ -1566,10 +1566,14 @@ async def _finalize_run(
                 _ = await progress_task
         await backend.aclose()
 
+    streaming_errors: list[dict[str, str]] = []
     if streaming is not None:
         # Emits a final snapshot, so a run cut short by SIGINT still leaves its
         # last state in the TSDB.
         await streaming.aclose()
+        # Closed, so the counts are final. A push that failed mid-run is a
+        # failed export even if the closing push got through.
+        streaming_errors = streaming.export_errors()
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
@@ -1587,9 +1591,10 @@ async def _finalize_run(
     # and _finalize_run is a coroutine. Blocking here stalls the streaming
     # exporter and, in distributed mode, the worker connections that the same
     # loop is still servicing.
-    export_errors = await asyncio.to_thread(
+    final_errors = await asyncio.to_thread(
         run_observability_exports, merged, actual_duration, concurrency, config, rate_limiter
     )
+    export_errors = streaming_errors + final_errors
     # Library callers (api.arun) read this; the CLI reads the return value.
     config._export_errors = export_errors  # type: ignore[attr-defined]
 

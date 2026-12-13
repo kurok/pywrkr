@@ -283,7 +283,7 @@ class TestStreamingExporter(unittest.IsolatedAsyncioTestCase):
         exporter = _exporter([self._stats(requests=1)])
         seen = []
 
-        def fake_prom(results, endpoint, tags):
+        def fake_prom(results, endpoint, tags, error_sink=None):
             seen.append(dict(tags))
             return True
 

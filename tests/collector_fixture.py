@@ -7,6 +7,11 @@ benchmark target in a CLI test. A receiver that accepted any path is what let
 #318 (metrics posted to the collector's root) pass its tests; do not make this
 one permissive. ``refuse=True`` answers 404 on the signal paths too, so the
 failure case can be tested against the same fixture.
+
+Failure modes for the streaming tests (#375): ``unavailable=True`` answers 503 on
+every signal path; ``fail_first=N`` answers 503 to the first N signal POSTs and
+then behaves normally (a flaky collector that accepts the closing push). A
+closed port, for "connection refused", needs no fixture.
 """
 
 from __future__ import annotations
@@ -34,11 +39,14 @@ class CollectorReceiver:
     """Start with :meth:`start`, stop with :meth:`stop` (or use as a context manager)."""
 
     refuse: bool = False
+    unavailable: bool = False
+    fail_first: int = 0
     requests: list[ReceivedRequest] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._server: ThreadingHTTPServer | None = None
         self._lock = threading.Lock()
+        self._signal_posts = 0
 
     @property
     def url(self) -> str:
@@ -76,6 +84,12 @@ class CollectorReceiver:
                 path = self.path.split("?", 1)[0]
                 signal = path == OTLP_METRICS_PATH or _PUSHGATEWAY_PATH.match(path)
                 status = 200 if signal and not receiver.refuse else 404
+                if signal:
+                    with receiver._lock:
+                        receiver._signal_posts += 1
+                        nth = receiver._signal_posts
+                    if receiver.unavailable or nth <= receiver.fail_first:
+                        status = 503
                 self._record(status, body)
                 self.send_response(status)
                 self.send_header("Content-Length", "0")
