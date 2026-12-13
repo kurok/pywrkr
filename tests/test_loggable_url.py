@@ -22,6 +22,15 @@ from pywrkr.config import BenchmarkConfig, loggable_url
         ("https://h/p;jsessionid=SECRET#frag", "https://h/p;<redacted>#<redacted>"),
         ("user:SECRET@host/p?x=1", "host/p?<redacted>"),
         ("http://[::1/x", "<unparseable url>"),
+        ("http://h/a;x=1/c", "http://h/a;<redacted>/c"),
+        ("http://h/a;x=1/b;y=2/c?q=1", "http://h/a;<redacted>/b;<redacted>/c?<redacted>"),
+        ("h.example/a;sid=SECRET?t=x", "h.example/a;<redacted>?<redacted>"),
+        ("file:///x;S", "file:///x;<redacted>"),
+        ("/p;sid=S", "/p;<redacted>"),
+        ("/users/@me/x", "/users/@me/x"),
+        ("/files/a@b.txt", "/files/a@b.txt"),
+        ("user:pw@host/p", "host/p"),
+        ("${base}/x@y", "${base}/x@y"),
     ],
 )
 def test_loggable_url(url, expected):
@@ -56,3 +65,220 @@ def test_url_host_drops_userinfo():
     config = BenchmarkConfig(url="https://user:pass@h.example/x")
     results = build_results_dict(WorkerStats(), 1.0, 0, config=config)
     assert results["config"]["url_host"] == "h.example"
+
+
+_SECRET_URLS = [
+    "http://user:pass@h.example/a",
+    "http://h.example/a?token=SECRET",
+    "http://h.example/a;jsessionid=SECRET",
+    "http://h.example/a#SECRET",
+]
+
+
+def _assert_clean(text: str) -> None:
+    assert "SECRET" not in text
+    assert "pass" not in text
+
+
+@pytest.mark.parametrize("url", _SECRET_URLS)
+class TestReportOutputsRedactTheTargetUrl:
+    """Saved reports and the dashboard never carry a target URL's secrets."""
+
+    def test_html_report(self, url, tmp_path):
+        from pywrkr.config import WorkerStats
+        from pywrkr.reporting import generate_gatling_html_report, write_html_report
+
+        stats = WorkerStats()
+        config = BenchmarkConfig(url=url, connections=1, duration=1.0)
+        html = generate_gatling_html_report(stats, 1.0, 1, config, start_time=1000.0)
+        path = tmp_path / "report.html"
+        write_html_report(str(path), html)
+        _assert_clean(path.read_text())
+
+    def test_url_file_json(self, url):
+        import json
+
+        from pywrkr.config import WorkerStats
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        result = MultiUrlResult(
+            url=url, method="GET", stats=WorkerStats(), duration=1.0, exit_code=0
+        )
+        _assert_clean(json.dumps(build_multi_url_json([result])))
+
+    def test_autofind_json(self, url, tmp_path):
+        from pywrkr.config import AutofindConfig
+        from pywrkr.workers import _write_autofind_json
+
+        path = tmp_path / "autofind.json"
+        config = AutofindConfig(url=url, json_output=str(path))
+        _write_autofind_json(config, [], None)
+        _assert_clean(path.read_text())
+
+    def test_live_dashboard_target_row(self, url):
+        pytest.importorskip("rich")
+        from rich.console import Console
+
+        from pywrkr.config import WorkerStats
+        from pywrkr.workers import LiveDashboard
+
+        config = BenchmarkConfig(url=url, connections=1, duration=1.0)
+        dash = LiveDashboard([WorkerStats()], config, start_time=0.0)
+        console = Console(record=True, width=120)
+        console.print(dash._build_display([]))
+        _assert_clean(console.export_text())
+
+
+_LEAKY = [
+    "h.example/a;sid=SECRET?t=x",
+    "file:///x;SECRET",
+    "/p;sid=SECRET",
+    "ftp://u:pass@h/x?k=SECRET",
+]
+
+
+@pytest.mark.parametrize("url", _LEAKY)
+def test_the_scheme_error_redacts_the_url(url):
+    from pywrkr.config import check_url_scheme
+
+    with pytest.raises(ValueError) as exc:
+        check_url_scheme(url)
+    _assert_clean(str(exc.value))
+
+
+@pytest.mark.parametrize("url", _SECRET_URLS)
+class TestOtherMessagesRedactTheUrl:
+    def test_spec_fetch_errors(self, url, monkeypatch):
+        import urllib.error
+        import urllib.request
+
+        from pywrkr.openapi_import import SpecError, _fetch_remote
+
+        def boom(*a, **k):
+            raise urllib.error.URLError("refused")
+
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        with pytest.raises(SpecError) as exc:
+            _fetch_remote(url)
+        _assert_clean(str(exc.value))
+
+        def http_err(*a, **k):
+            raise urllib.error.HTTPError(url, 500, "bad", None, None)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(urllib.request, "urlopen", http_err)
+        with pytest.raises(SpecError) as exc2:
+            _fetch_remote(url)
+        _assert_clean(str(exc2.value))
+
+    def test_unnamed_scenario_step_name(self, url, tmp_path):
+        import json
+
+        from pywrkr.config import load_scenario
+
+        path = "/x" + url.split("h.example/a", 1)[1]
+        f = tmp_path / "s.json"
+        f.write_text(json.dumps({"steps": [{"path": path}, {"path": path + "z"}]}))
+        names = [s.name for s in load_scenario(str(f)).steps]
+        for n in names:
+            _assert_clean(n)
+        assert len(set(names)) == 2  # the step index keeps them apart
+
+    def test_url_file_json_has_an_index(self, url):
+        from pywrkr.config import WorkerStats
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        rs = [
+            MultiUrlResult(url=url, method="GET", stats=WorkerStats(), duration=1.0, exit_code=0)
+        ] * 2
+        assert [e["index"] for e in build_multi_url_json(rs)["endpoints"]] == [1, 2]
+
+
+def test_unnamed_steps_that_differ_by_an_at_sign_keep_distinct_runtime_names():
+    from pywrkr.config import default_step_name
+
+    assert default_step_name("GET", "/users/@me") != default_step_name("GET", "/teams/@me")
+
+
+def _scenario_with_unnamed_query_step(tmp_path):
+    import json
+
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"name": "s", "steps": [{"path": "/x?api_key=TOPSECRETVAL&a=1"}]}))
+    return str(f)
+
+
+def _parse(*argv):
+    from unittest.mock import patch
+
+    from pywrkr.main import _build_parser, _parse_and_validate_args
+
+    parser = _build_parser()
+    with patch("sys.argv", ["pywrkr", *argv]):
+        return _parse_and_validate_args(parser, parser.parse_args(list(argv)))
+
+
+def test_a_step_threshold_on_an_unnamed_step_with_a_query_validates_and_is_evaluated(tmp_path):
+    from pywrkr.config import WorkerStats, default_step_name
+    from pywrkr.reporting import evaluate_thresholds
+
+    scenario = _scenario_with_unnamed_query_step(tmp_path)
+    name = default_step_name("GET", "/x?api_key=TOPSECRETVAL&a=1", 1)
+    assert name == "Step 1: GET /x?<redacted>"
+    config, _ = _parse(
+        "http://x/", "-d", "1", "--scenario", scenario, "--threshold", f"step:{name} p95 < 1s"
+    )
+    stats = WorkerStats()
+    stats.step_latencies[name].extend([0.01, 0.02])
+    stats.total_requests = 2
+    verdicts = evaluate_thresholds(config.thresholds, stats, 1.0)
+    assert verdicts[0][1] is not None and verdicts[0][2]
+
+
+def test_the_known_steps_error_is_redacted(tmp_path, capsys):
+    scenario = _scenario_with_unnamed_query_step(tmp_path)
+    with pytest.raises(SystemExit):
+        _parse("http://x/", "-d", "1", "--scenario", scenario, "--threshold", "step:nope p95 < 1s")
+    err = capsys.readouterr().err
+    assert "Known steps" in err
+    assert "GET /x?<redacted>" in err
+    assert "TOPSECRETVAL" not in err
+
+
+def test_a_har_entry_with_a_token_gets_a_redacted_step_name_but_a_raw_path(tmp_path):
+    import json
+
+    from pywrkr.har_import import convert_har
+
+    har = {
+        "log": {
+            "entries": [
+                {
+                    "startedDateTime": "2024-01-01T00:00:00.000Z",
+                    "time": 10,
+                    "request": {
+                        "method": "GET",
+                        "url": "https://api.example.com/x?token=TOPSECRETVAL",
+                        "headers": [],
+                        "queryString": [],
+                    },
+                    "response": {"status": 200, "headers": [], "content": {"size": 0}},
+                }
+            ]
+        }
+    }
+    f = tmp_path / "t.har"
+    f.write_text(json.dumps(har))
+    step = json.loads(convert_har(str(f), output_format="scenario"))["steps"][0]
+    assert "TOPSECRETVAL" not in step["name"]
+    assert step["path"] == "/x?token=TOPSECRETVAL"
+
+
+def test_a_worker_extract_error_does_not_show_the_raw_path_of_an_unnamed_step():
+    from pywrkr.distributed import _deserialize_scenario_step
+
+    data = {"path": "/x?token=TOPSECRETVAL", "extract": {"v": {"bogus": 1}}}
+    with pytest.raises(ValueError) as exc:
+        _deserialize_scenario_step(data)
+    assert "TOPSECRETVAL" not in str(exc.value)

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
 
+from pywrkr.config import default_step_name
+
 logger = logging.getLogger(__name__)
 
 
@@ -585,7 +587,7 @@ def har_to_scenario(
             path += "?" + parsed.query
 
         step: dict = {
-            "name": f"{entry.method} {path}",
+            "name": default_step_name(entry.method, path),
             "path": path,
             "method": entry.method,
         }

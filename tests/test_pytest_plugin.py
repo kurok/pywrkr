@@ -364,6 +364,25 @@ def _point_ini_at_server(base_url, pytestconfig):
         result.assert_outcomes(failed=1)
         result.stdout.fnmatch_lines(["*pywrkr: every request failed (*/*)*"])
 
+    def test_the_failure_message_redacts_the_url(self, perf_project):
+        perf_project.makepyfile(
+            """
+            import pytest
+
+            @pytest.mark.pywrkr(
+                url="http://u:pass@127.0.0.1:1/x?token=SECRET", connections=2, duration=1
+            )
+            def test_dead(pywrkr_result):
+                pass
+            """
+        )
+        result = perf_project.runpytest("--pywrkr-run")
+        result.assert_outcomes(failed=1)
+        out = result.stdout.str()
+        assert "every request failed" in out
+        assert "SECRET" not in out
+        assert "pass@" not in out
+
     def test_a_breached_threshold_fails_the_test_naming_metric_and_bound(self, perf_project):
         """A declarative SLO should need no assert, and read as a perf failure."""
         perf_project.makepyfile(

@@ -28,6 +28,7 @@ from pywrkr.config import (
     StepResult,
     WorkerStats,
     _setup_signal_handlers,
+    default_step_name,
     loggable_url,
     merge_stats,
 )
@@ -263,7 +264,7 @@ class LiveDashboard:
         table.add_column("key", style="bold cyan", width=16)
         table.add_column("value")
 
-        table.add_row("Target:", self.config.url)
+        table.add_row("Target:", loggable_url(self.config.url))
         table.add_row("Mode:", mode_str)
         table.add_row("", progress_str)
         table.add_row("", "")
@@ -1071,7 +1072,7 @@ async def scenario_worker(
                     if deadline is not None:
                         client_timeout = _calc_effective_timeout(config, start_time, deadline)
 
-                    step_name = step.name or f"{step.method} {step.path}"
+                    step_name = step.name or default_step_name(step.method, step.path)
                     think = step.think_time if step.think_time is not None else scenario.think_time
                     if think <= 0 and config.think_time > 0:
                         think = config.think_time
@@ -2239,7 +2240,7 @@ def _write_autofind_json(
 ) -> None:
     """Write autofind results to a JSON file."""
     data = {
-        "url": config.url,
+        "url": loggable_url(config.url),
         "max_error_rate": config.max_error_rate,
         "max_p95": config.max_p95,
         "step_duration": config.step_duration,
