@@ -570,10 +570,6 @@ class TestRpsTimelineRendering(unittest.TestCase):
         self.assertRegex(html, r"<title>\d+s: ")  # real second labels present
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestHtmlRunDetails(unittest.TestCase):
     """The Run details block, the all-failed banner and the export warning (#374)."""
 
@@ -773,3 +769,7 @@ def _esc(s):
     from html import escape
 
     return escape(s)
+
+
+if __name__ == "__main__":
+    unittest.main()
