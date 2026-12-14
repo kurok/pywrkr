@@ -90,9 +90,9 @@ def test_url_chars_accepts_encoded():
 # --- CLI ---------------------------------------------------------------------
 
 
-def test_cli_basic_auth_without_colon_exits_2(capsys):
+def test_cli_basic_auth_without_colon_exits_64(capsys):
     code, _, err = cli([BASE, "-A", "useronly"], capsys)
-    assert code == 2
+    assert code == 64
     assert "--basic-auth (-A) expects user:pass" in err
     assert "useronly" not in err.replace("--basic-auth", "")
 
@@ -103,9 +103,9 @@ def test_cli_basic_auth_accepted(value, capsys):
 
 
 @pytest.mark.parametrize("value", ["-1", "5", "99"])
-def test_cli_verbosity_out_of_range_exits_2(value, capsys):
+def test_cli_verbosity_out_of_range_exits_64(value, capsys):
     code, _, err = cli([BASE, f"-v={value}"], capsys)
-    assert code == 2
+    assert code == 64
     assert "--verbosity (-v) must be between 0 and 4" in err
 
 
@@ -115,19 +115,19 @@ def test_cli_verbosity_accepted(value, capsys):
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_positional_url_whitespace_exits_2(bad, capsys):
+def test_cli_positional_url_whitespace_exits_64(bad, capsys):
     code, _, err = cli([f"http://h.invalid/a{bad}b"], capsys)
-    assert code == 2
+    assert code == 64
     assert "whitespace or a control character at position 18" in err
     assert "h.invalid" not in err
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_url_file_whitespace_exits_2(bad, tmp_path, capsys):
+def test_cli_url_file_whitespace_exits_64(bad, tmp_path, capsys):
     f = tmp_path / "urls.txt"
     f.write_bytes(f"http://h.invalid/a{bad}b\n".encode())
     code, _, err = cli(["--url-file", str(f)], capsys)
-    assert code == 2
+    assert code == 64
     assert "h.invalid" not in err
 
 
@@ -138,10 +138,10 @@ def _scenario(tmp_path, path):
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_scenario_path_whitespace_exits_2(bad, tmp_path, capsys):
+def test_cli_scenario_path_whitespace_exits_64(bad, tmp_path, capsys):
     f = _scenario(tmp_path, f"/a{bad}b")
     code, _, err = cli([BASE, "--scenario", str(f)], capsys)
-    assert code == 2
+    assert code == 64
     assert "scenario step 1 path contains whitespace" in err
     assert "/a" not in err.split("position")[0].split("step 0")[0]
 
@@ -293,5 +293,5 @@ def test_scenario_step_numbers_are_one_based(tmp_path):
 
 def test_autofind_basic_auth_reports_autofind_first(capsys):
     code, _, err = cli([BASE, "--autofind", "-A", "useronly"], capsys)
-    assert code == 2
+    assert code == 64
     assert "not supported in autofind" in err

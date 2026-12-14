@@ -85,7 +85,7 @@ def test_old_names_still_resolve():
     from pywrkr.compare import EXIT_REGRESSION as c_reg
     from pywrkr.compare import EXIT_USAGE
 
-    assert (c_reg, EXIT_USAGE, api.EXIT_THRESHOLD_BREACH) == (3, 1, 2)
+    assert (c_reg, EXIT_USAGE, api.EXIT_THRESHOLD_BREACH) == (3, 64, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +371,33 @@ class TestActionVerdict(unittest.TestCase):
         self.assertEqual(self.run_verdict("threshold").returncode, 1)
         self.assertEqual(self.run_verdict("regression").returncode, 1)
         self.assertIn("exited 1", self.run_verdict("pass", run_rc="1").stdout)
+
+    # Exit 64 (a rejected command line) is its own verdict, never "threshold".
+
+    def test_summary_step_maps_exit_64_to_usage_error(self):
+        self.assertIn("64) VERDICT=usage-error", self.summary)
+
+    def test_usage_error_fails_the_step_with_a_clear_message(self):
+        proc = self.run_verdict("usage-error", run_rc="0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("exit 64", proc.stdout)
+        self.assertNotIn("was breached", proc.stdout)
+
+    def test_soft_fail_reports_a_usage_error_without_failing(self):
+        proc = self.run_verdict("usage-error", soft_fail="true")
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("exit 64", proc.stdout)
+
+    def test_a_run_that_exited_64_is_explained(self):
+        proc = self.run_verdict("pass", run_rc="64")
+        self.assertEqual(proc.returncode, 64)
+        self.assertIn("rejected its command line", proc.stdout)
+
+    def test_run_step_explains_exit_64_when_no_results_were_written(self):
+        action = yaml.safe_load((REPO_ROOT / "action.yml").read_text(encoding="utf-8"))
+        run_step = next(s for s in action["runs"]["steps"] if s.get("id") == "run")
+        self.assertIn('"$RC" = "64"', run_step["run"])
+        self.assertIn("rejected its command line", run_step["run"])
 
 
 # ---------------------------------------------------------------------------

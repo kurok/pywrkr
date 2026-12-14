@@ -114,7 +114,7 @@ pywrkr -c 5 -d 5 \
 - [`threshold-check-output.txt`](threshold-check-output.txt) — terminal output with PASS/FAIL results
 - [`threshold-check.json`](threshold-check.json) — JSON results
 
-Exit code is `0` if all thresholds pass, `2` if any breach.
+Exit code is `0` if all thresholds pass and `2` if any breach. `64` means the command line itself is invalid (a bad flag or threshold expression, a missing file), so a CI script can tell "the target is too slow" from "fix the command".
 
 ### 7. HAR Import (Browser Recording)
 

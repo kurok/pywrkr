@@ -27,6 +27,7 @@ from pywrkr.compare import (
     parse_fail_on,
     render_report,
 )
+from pywrkr.exit_codes import EXIT_FAILED
 from pywrkr.main import _build_compare_parser, _build_parser, _parse_and_validate_args, _run_compare
 
 # A minimal but complete results doc, shaped exactly like --json output.
@@ -611,7 +612,10 @@ class TestCompareSubcommand(unittest.TestCase):
 class TestBaselineCliOptions(unittest.TestCase):
     def _parse(self, argv):
         parser = _build_parser()
-        return _parse_and_validate_args(parser, parser.parse_args(argv))
+        # The files these flag tests name do not exist; the up-front existence
+        # check has its own tests (test_usage_exit_code.py).
+        with patch("pywrkr.main._check_baseline_input"):
+            return _parse_and_validate_args(parser, parser.parse_args(argv))
 
     def _expect_error(self, argv):
         with self.assertRaises(SystemExit), patch("sys.stderr", new_callable=StringIO) as err:
@@ -804,7 +808,7 @@ class TestBaselineGateIntegration(AioHTTPTestCase):
         self.assertIn("OK:", out.getvalue())
         self.assertIn("OK:", out.getvalue())
 
-    async def test_missing_baseline_exits_1(self):
+    async def test_baseline_vanishing_mid_run_exits_1(self):
         out = StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", new_callable=StringIO):
             _, code = await pywrkr.run_benchmark(
@@ -812,7 +816,7 @@ class TestBaselineGateIntegration(AioHTTPTestCase):
                     baseline="/nonexistent/base.json", fail_on=[parse_fail_on("p95 > +1%")]
                 )
             )
-        self.assertEqual(code, EXIT_USAGE)
+        self.assertEqual(code, EXIT_FAILED)
 
     async def test_threshold_breach_outranks_a_regression(self):
         # Both gates fire; exit 2 wins because an absolute SLO breach is the
@@ -864,7 +868,7 @@ class TestBaselineGateIntegration(AioHTTPTestCase):
             _, code = await pywrkr.run_benchmark(
                 self._config(connections=8, baseline=baseline_path, strict_config=True)
             )
-        self.assertEqual(code, EXIT_USAGE)
+        self.assertEqual(code, EXIT_FAILED)
 
 
 if __name__ == "__main__":

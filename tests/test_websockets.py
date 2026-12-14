@@ -421,7 +421,7 @@ class TestCliValidation(unittest.TestCase):
     def assert_rejected(self, *argv, containing: str = ""):
         with self.assertRaises(SystemExit) as ctx:
             self.parse(*argv)
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
         if containing:
             self.assertIn(containing, self.stderr.getvalue())
 

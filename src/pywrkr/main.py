@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import sys
+from typing import NoReturn
 from urllib.parse import urlparse
 
 from pywrkr import ci, reporting
@@ -28,7 +29,6 @@ from pywrkr.backends import (
 from pywrkr.compare import (
     COMPARE_FORMATS,
     EXIT_REGRESSION,
-    EXIT_USAGE,
     ResultsError,
     compare_results,
     load_baseline,
@@ -74,6 +74,7 @@ from pywrkr.exit_codes import (
     EXIT_FAILED,
     EXIT_INTERRUPTED,
     EXIT_THRESHOLD,
+    EXIT_USAGE,
     autofind_exit_code,
     combine_exit_codes,
 )
@@ -114,6 +115,20 @@ def parse_header(s: str) -> tuple[str, str]:
             f"Invalid header {name!r}: names and values may not contain CR, LF or NUL"
         )
     return name, value
+
+
+class _Parser(argparse.ArgumentParser):
+    """ArgumentParser whose usage errors exit ``EXIT_USAGE`` (64) rather than 2.
+
+    Exit 2 belongs to a breached ``--threshold`` or an unsustainable
+    ``--autofind``; a CI job must be able to tell "the target is too slow" from
+    "the command line is wrong". Every ``parser.error`` call, argparse's own
+    failures, and any subparser built with ``parser_class=_Parser`` land here.
+    """
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 
 
 def _add_core_options(parser: argparse.ArgumentParser) -> None:
@@ -586,7 +601,7 @@ def _add_distributed_options(parser: argparse.ArgumentParser) -> None:
 
 def _build_har_import_parser() -> argparse.ArgumentParser:
     """Create the argument parser for the har-import subcommand."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="pywrkr har-import",
         description="Convert a HAR file (browser recording) into a pywrkr scenario or URL file",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -696,7 +711,7 @@ Examples:
 
 def _build_compare_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the `compare` subcommand."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="pywrkr compare",
         description="Compare two pywrkr --json result files and gate on the deltas",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -719,7 +734,8 @@ Examples:
   # Ready to paste into a PR comment
   pywrkr compare base.json cur.json --fail-on 'p95 > +10%%' --format markdown
 
-Exit codes: 0 = no regression, 3 = a --fail-on rule fired, 1 = usage/schema error.
+Exit codes: 0 = no regression, 3 = a --fail-on rule fired,
+64 = bad command line, missing or invalid file.
 """,
     )
     parser.add_argument("baseline", help="Baseline --json file, or a glob to average")
@@ -743,7 +759,7 @@ Exit codes: 0 = no regression, 3 = a --fail-on rule fired, 1 = usage/schema erro
         "--strict-config",
         action="store_true",
         default=False,
-        help="Fail (exit 1) instead of warning when the two runs used different load shapes",
+        help="Fail (exit 64) instead of warning when the two runs used different load shapes",
     )
     return parser
 
@@ -779,7 +795,7 @@ def _run_compare(args: argparse.Namespace) -> None:
 
 def _build_summary_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the `summary` subcommand."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="pywrkr summary",
         description="Render a CI job summary / PR comment from a --json results file",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -790,7 +806,7 @@ Examples:
   pywrkr summary results.json --baseline .perf/baseline.json --fail-on 'p95 > +10%%'
 
 Exit codes: 0 = all checks passed, 2 = a threshold was breached,
-3 = a --fail-on rule fired, 1 = usage/schema error.
+3 = a --fail-on rule fired, 64 = bad command line, missing or invalid file.
 """,
     )
     parser.add_argument("results", help="Results file written by --json")
@@ -971,7 +987,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
 
 def _build_openapi_import_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the `openapi-import` subcommand."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="pywrkr openapi-import",
         description="Generate a load-test scenario from an OpenAPI 3.x document",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1099,7 +1115,9 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         )
     except SpecError as e:
         print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_USAGE)
+    except OSError as e:
+        _exit_for_import_oserror(e, args.output)
 
     if args.output:
         label = "scenario" if args.format == "scenario" else "URL file"
@@ -1116,7 +1134,7 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     """Create and configure the argument parser."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description="pywrkr - HTTP benchmarking tool with extended statistics (wrk + ab features)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -1275,7 +1293,7 @@ def _validate_mode_conflicts(
 
     Mode dispatch (``_determine_and_run_mode``) picks a single mode by if/elif
     order, which would otherwise drop the other flags without warning. Surface
-    those conflicts as clear ``parser.error`` (exit 2) failures.
+    those conflicts as clear ``parser.error`` (exit 64) failures.
     """
     # --autofind drives its own user ramp and ignores all load-shape flags.
     if args.autofind:
@@ -1792,6 +1810,27 @@ def _check_output_paths(args: argparse.Namespace) -> None:
             sys.exit(EXIT_USAGE)
 
 
+def _check_baseline_input(args: argparse.Namespace) -> None:
+    """Fail before the run when ``--baseline`` names a missing or invalid file.
+
+    The baseline is otherwise read only after the run, when the load is already
+    spent. A baseline that this same run writes with ``--save-baseline`` is not
+    checked (it is saved first, then compared), and neither is an autofind run,
+    which never gates on one. A file that goes bad between this check and the end
+    of the run is still reported cleanly there, with exit 1.
+    """
+    spec = getattr(args, "baseline", None)
+    if not spec or getattr(args, "autofind", False):
+        return
+    if spec == getattr(args, "save_baseline", None):
+        return
+    try:
+        load_baseline(spec)
+    except ResultsError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+
+
 def _parse_and_validate_args(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -1973,6 +2012,8 @@ def _parse_and_validate_args(
         except ValueError as e:
             parser.error(str(e))
 
+    # Last, so a malformed flag is reported as such before a file is opened.
+    _check_baseline_input(args)
     return config, args
 
 
@@ -2014,7 +2055,7 @@ def _determine_and_run_mode(config: BenchmarkConfig, args: argparse.Namespace) -
         # Checked up front for every target we can see; this is the net for a
         # bundle that went bad (or a URL built from a template) mid-run.
         print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
+        sys.exit(EXIT_FAILED)
     except OutputWriteError as exc:
         # A runner that returns a list rather than an exit code reports an
         # unwritable output by raising; the work it did rides along.
@@ -2138,6 +2179,17 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
         sys.exit(exit_code)
 
 
+def _exit_for_import_oserror(exc: OSError, output: "str | None") -> NoReturn:
+    """Exit for an OS error from har-import / openapi-import.
+
+    A failure on the OUTPUT file is a failed run (1); anything else is the named
+    input that cannot be read (64).
+    """
+    print(f"Error: {exc}", file=sys.stderr)
+    on_output = bool(output) and exc.filename is not None and str(exc.filename) == str(output)
+    sys.exit(EXIT_FAILED if on_output else EXIT_USAGE)
+
+
 def _run_har_import(args: argparse.Namespace) -> None:
     """Execute the har-import subcommand."""
     config = HarImportConfig(
@@ -2162,7 +2214,9 @@ def _run_har_import(args: argparse.Namespace) -> None:
     # reported the same way as one that is malformed, not as a traceback.
     except (FileNotFoundError, TypeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(EXIT_USAGE)
+    except OSError as e:
+        _exit_for_import_oserror(e, args.output)
 
     if args.output:
         entries_word = "scenario" if args.format == "scenario" else "URL file"

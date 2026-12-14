@@ -864,7 +864,7 @@ class TestCli(unittest.TestCase):
         with patch("sys.stderr", new_callable=io.StringIO) as err:
             with self.assertRaises(SystemExit) as ctx:
                 _run_openapi_import(args)
-        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(ctx.exception.code, 64)
         self.assertIn("/nope/spec.json", err.getvalue())
 
     def test_the_subcommand_is_reachable_from_main(self):

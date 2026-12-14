@@ -577,10 +577,11 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | Code | Meaning |
 |------|---------|
 | `0` | Clean run |
-| `1` | The run failed: every request failed, a worker crashed, an output file could not be written, distributed workers were missing, an OpenAPI spec could not be read, a worker gave up, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx). Also a `compare`/`summary` usage error |
-| `2` | A `--threshold` was breached, `--autofind` found no sustainable load (the target responded but no step passed), or a CLI usage error (argparse) |
+| `1` | The run failed after it started: every request failed, a worker crashed, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
+| `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression (`--fail-on` fired) |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
+| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (`--baseline`, `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
@@ -590,8 +591,11 @@ outside this table (such as `130`) outranks all of them. The `--json` file recor
 CI that tests `!= 0` is unaffected; CI that tests `== 1` for "something went wrong" must also accept
 `4`.
 
-Note that `2` is shared by a breached threshold and by an argparse usage error, and that
-`compare`/`summary` usage errors use `1`.
+`64` is a rule about timing: it is reported when the command line, or a file or path it names, is
+invalid *before* any request is sent, and it never combines with another code. A failure after the
+run has started stays `1`. In CI, `2` therefore means only "the target is too slow", and `64` means
+"fix the command". Previously usage errors exited `2` (`compare`, `summary`, the import commands and
+bad referenced inputs exited `1`); scripts that check `$?` should treat `64` as a usage error.
 
 ## Benchmarking Modes
 
@@ -898,7 +902,7 @@ Note the asymmetry for `error_rate`: `+0.5` is half a percentage point, while `+
 *relative* to the baseline error rate.
 
 **Exit codes:** `0` no regression · `2` an absolute `--threshold` was breached · `3` a `--fail-on`
-rule fired · `1` usage or schema error. When both a threshold and a regression fire, `2` wins. The
+rule fired · `64` usage or schema error (a bad flag, a missing or invalid file). When both a threshold and a regression fire, `2` wins. The
 full table, including `4` for a failed metrics export, is under [Exit codes](#exit-codes).
 
 **A threshold on a metric the run did not produce fails.** If nothing was measured there is no p95,

@@ -776,7 +776,7 @@ class TestMasterRequiresSecretOffLoopback(unittest.IsolatedAsyncioTestCase):
                     err = StringIO()
                     with patch("sys.stderr", err), self.assertRaises(SystemExit) as cm:
                         self._parse([*base, "--bind", bind])
-                    self.assertEqual(cm.exception.code, 2)
+                    self.assertEqual(cm.exception.code, 64)
                     self.assertIn("--worker-secret", err.getvalue())
             # The default bind is every interface, so it is refused too.
             with patch("sys.stderr", StringIO()), self.assertRaises(SystemExit):
@@ -932,7 +932,7 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                     self.assertRaises(SystemExit) as cm,
                 ):
                     main()
-                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(cm.exception.code, 64)
                 self.assertIn("--worker-secret", err.getvalue())
                 run.assert_not_called()
 
@@ -1339,7 +1339,7 @@ class TestWorkerWaitTimeoutCli(unittest.TestCase):
             with self.subTest(argv=argv), patch("sys.stderr", new_callable=StringIO):
                 with self.assertRaises(SystemExit) as ctx:
                     self._parse(argv)
-                self.assertEqual(ctx.exception.code, 2)
+                self.assertEqual(ctx.exception.code, 64)
 
 
 if __name__ == "__main__":
