@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-14
+
 ### Fixed
 
+- `har-import` now says when it skips WebSocket (`ws:`/`wss:`) or `ftp:` entries. A recording of only such traffic used to fail with advice to change `--include-static`, `--domain` or `--exclude`; it now fails with `Skipped N of M HAR entries due to unsupported URL schemes (wss: N)` and says that only HTTP and HTTPS are supported. A recording that mixes them with HTTP(S) requests prints that line once as a warning, with the number of entries kept, and its output is unchanged. Only the scheme names and counts are printed, never the URLs. Browser pseudo-URLs (`data:`, `blob:`, `about:`) are still skipped without a message. (#393)
 - **Breaking:** a run stopped by SIGINT or SIGTERM now exits 130, as the exit-code table already documented; it used to exit 0. The JSON, terminal and HTML reports mark it with `interrupted`. `--url-file` no longer hangs on a signal (it stops and writes the endpoints it finished), `--autofind` reports an interrupted ramp as inconclusive instead of a sustainable load, and the distributed master reports and exits 130 instead of a traceback. (#389)
 - The pytest plugin's summary table now shows `FAIL` and `every request failed` for a benchmark in which every request failed; it printed `PASS` next to 100.00 % errors. `Result.passed` is unchanged and still covers thresholds only: use `Result.exit_code` (or `Result.all_failed`) for the CLI's verdict. The README library example now checks `exit_code`. `pywrkr_bench` still never fails a test by itself. (#388)
 - The Jenkins report generator (`infra/jenkins/generate_report.py`) no longer loads Chart.js from a CDN. Its percentile and status-code charts are now drawn as inline SVG with `pywrkr.svg_charts`, so `report.html` works offline. It no longer crashes on a non-numeric status-code key or an unexpected percentile key, and percentile labels and run settings are now HTML-escaped. (#373)
