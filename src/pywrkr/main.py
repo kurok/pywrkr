@@ -737,7 +737,8 @@ Examples:
   pywrkr compare base.json cur.json --fail-on 'p95 > +10%%' --format markdown
 
 Exit codes: 0 = no regression, 3 = a --fail-on rule fired,
-64 = bad command line, missing or invalid file.
+64 = bad command line, missing or invalid file,
+1 = --strict-config and the run configurations differ.
 """,
     )
     parser.add_argument("baseline", help="Baseline --json file, or a glob to average")
@@ -761,7 +762,7 @@ Exit codes: 0 = no regression, 3 = a --fail-on rule fired,
         "--strict-config",
         action="store_true",
         default=False,
-        help="Fail (exit 64) instead of warning when the two runs used different load shapes",
+        help="Fail (exit 1) instead of warning when the two runs used different load shapes",
     )
     return parser
 

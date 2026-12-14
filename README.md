@@ -577,11 +577,11 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | Code | Meaning |
 |------|---------|
 | `0` | Clean run |
-| `1` | The run failed after it started: every request failed, a worker crashed, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
+| `1` | The run failed after it started: every request failed, a worker crashed, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression (`--fail-on` fired) |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
-| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (`--baseline`, `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
+| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never

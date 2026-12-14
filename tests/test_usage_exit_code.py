@@ -598,3 +598,28 @@ def test_fetch_remote_classifies_failures(failure, expected, monkeypatch):
     with pytest.raises(oi.SpecError) as exc:
         oi._fetch_remote("http://127.0.0.1:9/s.json")
     assert type(exc.value).__name__ == expected
+
+
+def test_har_import_output_that_is_a_directory_exits_1_in_process(tmp_path, capsys):
+    from pywrkr.main import _build_har_import_parser, _run_har_import
+
+    har = tmp_path / "ok.har"
+    har.write_text(
+        json.dumps(
+            {
+                "log": {
+                    "entries": [
+                        {
+                            "request": {"url": "http://h/x", "method": "GET", "headers": []},
+                            "response": {"status": 200},
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    args = _build_har_import_parser().parse_args([str(har), "-o", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        _run_har_import(args)
+    assert exc.value.code == 1
+    assert "Error:" in capsys.readouterr().err
