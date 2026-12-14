@@ -1,3 +1,6 @@
+# NOTE: keep this module stdlib-only and importable on Python 3.8 (no 3.9+ syntax
+# evaluated at runtime): infra/jenkins/generate_report.py loads it by file path on
+# a Jenkins agent that has no pywrkr installed.
 """Dependency-free inline SVG charts for the self-contained HTML report.
 
 Every function returns a single ``<svg>`` string with a ``viewBox`` and
@@ -101,15 +104,26 @@ def _open(width: int, height: int, label: str) -> str:
     )
 
 
-def _text(x: float, y: float, content: str, anchor: str = "middle", size: int = 11) -> str:
+def _text(
+    x: float,
+    y: float,
+    content: str,
+    anchor: str = "middle",
+    size: int = 11,
+    color: str = _TEXT,
+) -> str:
     return (
         f'<text x="{_num(x)}" y="{_num(y)}" text-anchor="{anchor}" '
-        f'font-size="{size}" fill="{_TEXT}">{_esc(content)}</text>'
+        f'font-size="{size}" fill="{_esc(color)}">{_esc(content)}</text>'
     )
 
 
-def _empty(width: int, height: int, label: str) -> str:
-    return _open(width, height, label) + _text(width / 2, height / 2, "No data", size=13) + "</svg>"
+def _empty(width: int, height: int, label: str, color: str = _TEXT) -> str:
+    return (
+        _open(width, height, label)
+        + _text(width / 2, height / 2, "No data", size=13, color=color)
+        + "</svg>"
+    )
 
 
 def _pick_labels(count: int, limit: int) -> set[int]:
@@ -132,6 +146,7 @@ def bar_chart(
     width: int = 600,
     height: int = 300,
     max_labels: int = 15,
+    text_color: str = _TEXT,
 ) -> str:
     """Render a bar chart as inline SVG.
 
@@ -146,13 +161,14 @@ def bar_chart(
         width: viewBox width.
         height: viewBox height.
         max_labels: Maximum category labels drawn on a vertical-bar axis.
+        text_color: Colour of axis labels and titles.
 
     Returns:
         An ``<svg>`` string.
     """
     n = min(len(labels), len(values))
     if n == 0:
-        return _empty(width, height, y_title or "Bar chart")
+        return _empty(width, height, y_title or "Bar chart", text_color)
     vals = _clean(values[:n])
     cols = [colors] * n if isinstance(colors, str) else [colors[i % len(colors)] for i in range(n)]
     ticks = nice_ticks(max(vals))
@@ -169,14 +185,14 @@ def bar_chart(
             parts.append(
                 f'<line x1="{_num(x)}" y1="{up}" x2="{_num(x)}" y2="{up + ph}" stroke="{_GRID}"/>'
             )
-            parts.append(_text(x, up + ph + 16, _fmt(t)))
+            parts.append(_text(x, up + ph + 16, _fmt(t), color=text_color))
         else:
             y = up + ph - frac * ph
             parts.append(
                 f'<line x1="{left}" y1="{_num(y)}" x2="{left + pw}" y2="{_num(y)}" '
                 f'stroke="{_GRID}"/>'
             )
-            parts.append(_text(left - 6, y + 4, _fmt(t), anchor="end"))
+            parts.append(_text(left - 6, y + 4, _fmt(t), anchor="end", color=text_color))
 
     slot = (ph if horizontal else pw) / n
     thick = slot * 0.8
@@ -190,7 +206,9 @@ def bar_chart(
                 f'<rect x="{left}" y="{_num(y)}" width="{_num(length)}" height="{_num(thick)}" '
                 f'rx="3" fill="{_esc(cols[i])}">{title}</rect>'
             )
-            parts.append(_text(left - 6, y + thick / 2 + 4, labels[i], anchor="end"))
+            parts.append(
+                _text(left - 6, y + thick / 2 + 4, labels[i], anchor="end", color=text_color)
+            )
         else:
             x = left + i * slot + (slot - thick) / 2
             parts.append(
@@ -198,14 +216,14 @@ def bar_chart(
                 f'height="{_num(length)}" rx="2" fill="{_esc(cols[i])}">{title}</rect>'
             )
             if i in shown:
-                parts.append(_text(x + thick / 2, up + ph + 16, labels[i]))
+                parts.append(_text(x + thick / 2, up + ph + 16, labels[i], color=text_color))
 
     if x_title:
-        parts.append(_text(left + pw / 2, height - 8, x_title))
+        parts.append(_text(left + pw / 2, height - 8, x_title, color=text_color))
     if y_title:
         parts.append(
             f'<text transform="translate(12 {_num(up + ph / 2)}) rotate(-90)" '
-            f'text-anchor="middle" font-size="11" fill="{_TEXT}">{_esc(y_title)}</text>'
+            f'text-anchor="middle" font-size="11" fill="{_esc(text_color)}">{_esc(y_title)}</text>'
         )
     parts.append("</svg>")
     return "".join(parts)
@@ -321,6 +339,7 @@ def donut_chart(
     *,
     width: int = 600,
     height: int = 300,
+    text_color: str = _TEXT,
 ) -> str:
     """Render a donut chart with a legend as inline SVG.
 
@@ -330,6 +349,7 @@ def donut_chart(
         colors: One colour per slice (cycled if shorter than ``labels``).
         width: viewBox width.
         height: viewBox height.
+        text_color: Colour of the legend text.
 
     Returns:
         An ``<svg>`` string. If every value is zero, an empty-state chart.
@@ -338,7 +358,7 @@ def donut_chart(
     vals = _clean(values[:n])
     total = sum(vals)
     if n == 0 or total <= 0 or not colors:
-        return _empty(width, height, "Distribution")
+        return _empty(width, height, "Distribution", text_color)
     row = 22
     # Every slice gets a legend row; grow the viewBox rather than drop entries.
     full_height = max(height, n * row + 24)
@@ -374,6 +394,15 @@ def donut_chart(
             f'<rect x="{_num(lx)}" y="{_num(y - 10)}" width="12" height="12" rx="2" '
             f'fill="{_esc(colors[i % len(colors)])}"/>'
         )
-        parts.append(_text(lx + 18, y, f"{labels[i]} ({_fmt(vals[i])})", anchor="start", size=12))
+        parts.append(
+            _text(
+                lx + 18,
+                y,
+                f"{labels[i]} ({_fmt(vals[i])})",
+                anchor="start",
+                size=12,
+                color=text_color,
+            )
+        )
     parts.append("</svg>")
     return "".join(parts)

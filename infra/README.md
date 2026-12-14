@@ -98,7 +98,7 @@ Checkout ─▶ Verify AWS ─▶ Prepare Vars ─▶ Terraform Init ─▶ Plan
      ┌──────────────────────────────────────────────────────────────────┘
      ▼
   Run Load Test ─▶ Poll CloudWatch ─▶ Extract JSON ─▶ Generate HTML ─▶ Publish
-     (force new      (wait for           (regex           (Chart.js       (archive +
+     (force new      (wait for           (regex           (inline SVG    (archive +
       deployment)     JSON_END marker)    extraction)      report)         HTML Publisher)
                                                                         │
      ┌──────────────────────────────────────────────────────────────────┘
@@ -1061,7 +1061,7 @@ Environment variables available in scenarios:
 2. After the test, the JSON is echoed to stdout between `---PYWRKR_JSON_START---` and `---PYWRKR_JSON_END---` markers
 3. The Jenkins pipeline polls CloudWatch Logs for the end marker
 4. JSON is extracted from the logs using regex
-5. `generate_report.py` converts the JSON to a self-contained HTML report with Chart.js
+5. `generate_report.py` converts the JSON to a self-contained HTML report; its charts are drawn as inline SVG by `src/pywrkr/svg_charts.py` (loaded from the checkout, so pywrkr need not be installed)
 
 ### Report Contents
 
@@ -1074,7 +1074,7 @@ The HTML report includes:
 - **Error Table** — Error types with counts and percentages (shown only when errors exist)
 - **Transfer Metrics** — Total bytes transferred, transfer rate, error count
 
-The report is a single self-contained HTML file that loads Chart.js from CDN. It uses a dark theme with responsive layout.
+The report is a single self-contained HTML file with no external script, stylesheet or network request, so it also works offline. It uses a dark theme with responsive layout.
 
 ### Generating Reports Manually
 

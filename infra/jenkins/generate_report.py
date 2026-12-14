@@ -4,14 +4,52 @@
 Usage: python3 generate_report.py results.json report.html
 """
 
+import importlib.util
 import json
 import sys
 from html import escape
 from pathlib import Path
 
+_TEXT_COLOR = "#94a3b8"  # readable on the #0f172a / #1e293b dark theme
+
+
+def _load_svg_charts():
+    """Load pywrkr's stdlib-only svg_charts module.
+
+    The Jenkins agent checks out the repository but does not install pywrkr, so
+    the module is loaded by file path from the checkout. If that file is missing,
+    fall back to an installed ``pywrkr``.
+    """
+    try:
+        path = Path(__file__).resolve().parents[2] / "src" / "pywrkr" / "svg_charts.py"
+    except IndexError:  # script copied somewhere too shallow to hold a checkout
+        path = Path("src") / "pywrkr" / "svg_charts.py"
+    if path.is_file():
+        spec = importlib.util.spec_from_file_location("pywrkr_svg_charts", path)
+        if spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    try:
+        import pywrkr.svg_charts as module
+    except ImportError as exc:
+        raise RuntimeError(
+            f"cannot find pywrkr.svg_charts: {path} is missing and pywrkr is not installed"
+        ) from exc
+    return module
+
+
+def _pct_sort_key(item):
+    """Sort percentile keys numerically; an odd key sorts last instead of crashing."""
+    try:
+        return (0, float(str(item[0]).replace("p", "")))
+    except ValueError:
+        return (1, 0.0)
+
 
 def generate_html(data: dict) -> str:
-    """Build a self-contained HTML report with Chart.js visualizations."""
+    """Build a self-contained HTML report with inline SVG charts."""
+    svg_charts = _load_svg_charts()
 
     duration = data.get("duration_sec", 0)
     total_req = data.get("total_requests", 0)
@@ -57,15 +95,24 @@ def generate_html(data: dict) -> str:
     sc_values = list(status_codes.values())
     sc_colors = []
     for code in sc_labels:
-        c = int(code)
+        try:
+            c = int(code)
+        except (TypeError, ValueError):
+            c = 0
         if 200 <= c < 300:
-            sc_colors.append("'#22c55e'")
+            sc_colors.append("#22c55e")
         elif 300 <= c < 400:
-            sc_colors.append("'#3b82f6'")
+            sc_colors.append("#3b82f6")
         elif 400 <= c < 500:
-            sc_colors.append("'#f59e0b'")
+            sc_colors.append("#f59e0b")
         else:
-            sc_colors.append("'#ef4444'")
+            sc_colors.append("#ef4444")
+    pct_chart = svg_charts.bar_chart(
+        pct_labels, pct_values, "#6366f1", y_title="ms", unit=" ms", text_color=_TEXT_COLOR
+    )
+    sc_chart = svg_charts.donut_chart(
+        [str(k) for k in sc_labels], sc_values, sc_colors, text_color=_TEXT_COLOR
+    )
 
     # Error table rows
     error_rows = ""
@@ -88,11 +135,8 @@ def generate_html(data: dict) -> str:
         )
 
     pct_rows = "".join(
-        f"<tr><td>{k}</td><td>{fmt_ms(v)}</td></tr>"
-        for k, v in sorted(
-            percentiles.items(),
-            key=lambda x: float(x[0].replace("p", "")),
-        )
+        f"<tr><td>{escape(str(k))}</td><td>{fmt_ms(v)}</td></tr>"
+        for k, v in sorted(percentiles.items(), key=_pct_sort_key)
     )
     error_section = (
         "<h2 class='section-title'>Errors</h2>"
@@ -113,7 +157,6 @@ def generate_html(data: dict) -> str:
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>pywrkr Load Test Report</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
   body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -138,7 +181,7 @@ def generate_html(data: dict) -> str:
   .charts {{ display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 32px; }}
   .chart-card {{ background: #1e293b; border-radius: 12px; padding: 20px; }}
   .chart-card h3 {{ font-size: 1rem; margin-bottom: 16px; color: #f8fafc; }}
-  .chart-card canvas {{ max-height: 300px; }}
+  .chart-card svg {{ max-height: 300px; }}
 
   table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 12px;
            overflow: hidden; margin-bottom: 24px; }}
@@ -160,8 +203,8 @@ def generate_html(data: dict) -> str:
 <div class="container">
   <h1>pywrkr Load Test Report</h1>
   <div class="subtitle">
-    Duration: {duration:.1f}s &middot; Connections: {connections} &middot;
-    {f"Target RPS: {target_rps}" if target_rps else "Unlimited RPS"}
+    Duration: {duration:.1f}s &middot; Connections: {escape(str(connections))} &middot;
+    {f"Target RPS: {escape(str(target_rps))}" if target_rps else "Unlimited RPS"}
   </div>
   {tags_html}
 
@@ -203,11 +246,11 @@ def generate_html(data: dict) -> str:
   <div class="charts">
     <div class="chart-card">
       <h3>Latency Percentiles</h3>
-      <canvas id="pctChart"></canvas>
+      {pct_chart}
     </div>
     <div class="chart-card">
       <h3>Status Code Distribution</h3>
-      <canvas id="scChart"></canvas>
+      {sc_chart}
     </div>
   </div>
 
@@ -242,50 +285,6 @@ def generate_html(data: dict) -> str:
     Generated by pywrkr &middot; {duration:.1f}s load test
   </div>
 </div>
-
-<script>
-new Chart(document.getElementById('pctChart'), {{
-  type: 'bar',
-  data: {{
-    labels: {json.dumps(pct_labels)},
-    datasets: [{{
-      label: 'Latency (ms)',
-      data: {json.dumps(pct_values)},
-      backgroundColor: 'rgba(99, 102, 241, 0.7)',
-      borderColor: 'rgb(99, 102, 241)',
-      borderWidth: 1,
-      borderRadius: 4,
-    }}]
-  }},
-  options: {{
-    responsive: true,
-    plugins: {{ legend: {{ display: false }} }},
-    scales: {{
-      y: {{ title: {{ display: true, text: 'ms', color: '#94a3b8' }},
-            ticks: {{ color: '#94a3b8' }}, grid: {{ color: '#334155' }} }},
-      x: {{ ticks: {{ color: '#94a3b8' }}, grid: {{ display: false }} }}
-    }}
-  }}
-}});
-
-new Chart(document.getElementById('scChart'), {{
-  type: 'doughnut',
-  data: {{
-    labels: {json.dumps(sc_labels)},
-    datasets: [{{
-      data: {json.dumps(sc_values)},
-      backgroundColor: [{", ".join(sc_colors)}],
-      borderWidth: 0,
-    }}]
-  }},
-  options: {{
-    responsive: true,
-    plugins: {{
-      legend: {{ position: 'bottom', labels: {{ color: '#94a3b8' }} }}
-    }}
-  }}
-}});
-</script>
 </body>
 </html>"""
 
