@@ -407,7 +407,7 @@ def filter_entries(
 
 def _filter_entries(
     entries: list[HarEntry], config: HarImportConfig
-) -> tuple[list[HarEntry], Counter[str]]:
+) -> tuple[list[HarEntry], Counter[str], bool]:
     # Compile user-supplied patterns once up front so an invalid regex fails
     # before we touch any entries, and so each URL is matched against
     # precompiled objects rather than re-parsing on every iteration.
@@ -417,19 +417,16 @@ def _filter_entries(
     allowed_domains = [_split_domain(d) for d in config.allowed_domains]
     result = []
     unsupported: Counter[str] = Counter()
+    had_http = False
     for entry in entries:
-        # Drop non-HTTP(S) pseudo-requests (data:, blob:, about:) and
-        # relative/host-less URLs. These yield a garbage base_url like
-        # "://" or "data://" and are not replayable, so they must not
-        # become scenario steps or pollute base_url derivation.
         parsed = urlparse(entry.url)
-        if parsed.scheme and parsed.scheme not in HTTP_SCHEMES:
-            # Bound the diagnostic and never echo the URL or arbitrary scheme names.
-            known = ("ws", "wss", "data", "blob", "file", "ftp", "about")
-            unsupported[parsed.scheme if parsed.scheme in known else "other"] += 1
+        if parsed.scheme not in HTTP_SCHEMES or not parsed.netloc:
+            # Only report known network protocols. Browser pseudo-URLs
+            # (data:, blob:, about:) are normal and should stay quiet.
+            if parsed.netloc and parsed.scheme in ("ws", "wss", "ftp"):
+                unsupported[parsed.scheme] += 1
             continue
-        if not parsed.scheme or not parsed.netloc:
-            continue
+        had_http = True
 
         # Filter static assets
         if not config.include_static and _is_static(entry.url):
@@ -449,7 +446,7 @@ def _filter_entries(
 
         result.append(entry)
 
-    return result, unsupported
+    return result, unsupported, had_http
 
 
 def _build_step_headers(
@@ -1073,7 +1070,7 @@ def convert_har(
         config = HarImportConfig()
 
     entries = parse_har(har_path)
-    filtered, unsupported = _filter_entries(entries, config)
+    filtered, unsupported, had_http = _filter_entries(entries, config)
     skipped = ""
     if unsupported:
         counts = ", ".join(f"{scheme}: {n}" for scheme, n in sorted(unsupported.items()))
@@ -1081,7 +1078,7 @@ def convert_har(
             f"Skipped {unsupported.total()} of {len(entries)} HAR entries "
             f"due to unsupported URL schemes ({counts})."
         )
-        if unsupported.total() == len(entries):
+        if not had_http:
             raise ValueError(f"No requests remained. {skipped} Only HTTP and HTTPS are supported.")
         if filtered:
             logger.warning(

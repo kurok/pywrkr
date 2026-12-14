@@ -670,6 +670,27 @@ class TestConvertHar(unittest.TestCase):
         self.assertNotIn("--include-static", message)
         self.assertNotIn("--domain", message)
 
+    def test_browser_pseudo_urls_are_silent(self):
+        urls = ["data:image/png;base64,AAAA", "blob:https://example.com/id", "about:blank"]
+        self.har["log"]["entries"].extend(_make_entry(url) for url in urls)
+        path = _write_har(self.har)
+        self.addCleanup(os.unlink, path)
+        with self.assertNoLogs("pywrkr.har_import", "WARNING"):
+            self.assertEqual(convert_har(path, name="shop"), convert_har(self.path, name="shop"))
+
+    def test_inline_data_does_not_mask_websocket_only_traffic(self):
+        entries = [_make_entry("data:text/plain,hello"), _make_entry("wss://example.com/feed")]
+        path = _write_har(_make_har(entries))
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(ValueError, "No requests remained") as error:
+            convert_har(path)
+        message = str(error.exception)
+        self.assertIn("Skipped 1 of 2", message)
+        self.assertIn("wss: 1", message)
+        self.assertNotIn("data:", message)
+        self.assertNotIn("--include-static", message)
+        self.assertNotIn("--domain", message)
+
     def test_mixed_schemes_warn_once_and_keep_http_output(self):
         self.har["log"]["entries"].extend(
             [_make_entry("wss://example.com/private?key=secret", status=101)] * 2
