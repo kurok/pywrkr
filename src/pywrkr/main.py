@@ -11,6 +11,7 @@ Usage:
 import argparse
 import asyncio
 import dataclasses
+import glob
 import json
 import logging
 import math
@@ -85,6 +86,7 @@ from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
     SpecError,
+    SpecFetchError,
     convert_openapi,
 )
 from pywrkr.reporting import OutputWriteError, parse_threshold
@@ -785,11 +787,12 @@ def _run_compare(args: argparse.Namespace) -> None:
     render_report(report, args.format)
 
     if report.config_warnings and args.strict_config:
+        # A verdict about the data, not a malformed command: same as a live run.
         print(
             "Error: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        sys.exit(EXIT_USAGE)
+        sys.exit(EXIT_FAILED)
     sys.exit(report.exit_code)
 
 
@@ -1113,6 +1116,10 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
             ssl_config=SSLConfig(verify=args.ssl_verify, ca_bundle=args.ca_bundle),
             timeout=args.timeout,
         )
+    except SpecFetchError as e:
+        # The spec's host failed to answer: transient, not a malformed command.
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(EXIT_FAILED)
     except SpecError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
@@ -1811,24 +1818,32 @@ def _check_output_paths(args: argparse.Namespace) -> None:
 
 
 def _check_baseline_input(args: argparse.Namespace) -> None:
-    """Fail before the run when ``--baseline`` names a missing or invalid file.
+    """Fail before the run when ``--baseline`` names a file that is malformed.
 
-    The baseline is otherwise read only after the run, when the load is already
-    spent. A baseline that this same run writes with ``--save-baseline`` is not
-    checked (it is saved first, then compared), and neither is an autofind run,
-    which never gates on one. A file that goes bad between this check and the end
-    of the run is still reported cleanly there, with exit 1.
+    Only a file that exists and cannot be parsed (bad JSON, wrong shape, newer
+    schema) is rejected up front. A baseline that is *missing* is left to the
+    post-run check (exit 1): a rolling ``runs/*.json`` glob matches nothing on
+    the first run, and another job may create the file while this run is going.
+    A file that this same run overwrites with ``--save-baseline`` is not read,
+    and an autofind run, which never gates on a baseline, skips the check.
     """
     spec = getattr(args, "baseline", None)
     if not spec or getattr(args, "autofind", False):
         return
-    if spec == getattr(args, "save_baseline", None):
-        return
-    try:
-        load_baseline(spec)
-    except ResultsError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
+    if any(ch in spec for ch in "*?[") and not os.path.isfile(spec):
+        paths = sorted(glob.glob(spec))
+    else:
+        paths = [spec]
+    save = getattr(args, "save_baseline", None)
+    save_real = os.path.realpath(save) if save else None
+    for path in paths:
+        if not os.path.isfile(path) or os.path.realpath(path) == save_real:
+            continue
+        try:
+            load_results(path)
+        except ResultsError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(EXIT_USAGE)
 
 
 def _parse_and_validate_args(
@@ -2187,7 +2202,10 @@ def _exit_for_import_oserror(exc: OSError, output: "str | None") -> NoReturn:
     """
     print(f"Error: {exc}", file=sys.stderr)
     on_output = bool(output) and exc.filename is not None and str(exc.filename) == str(output)
-    sys.exit(EXIT_FAILED if on_output else EXIT_USAGE)
+    # A missing output directory is a bad path on the command line (as in the
+    # main command's pre-flight); any other write failure is a failed run.
+    missing_dir = isinstance(exc, FileNotFoundError)
+    sys.exit(EXIT_FAILED if on_output and not missing_dir else EXIT_USAGE)
 
 
 def _run_har_import(args: argparse.Namespace) -> None:

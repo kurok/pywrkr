@@ -213,16 +213,48 @@ def test_unwritable_output_after_the_run_starts_exits_1(server, tmp_path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
-def test_missing_baseline_exits_64_before_any_request(tmp_path):
-    proc = cli(UNREACHABLE, "-n", "1", "--baseline", str(tmp_path / "nope.json"))
-    assert proc.returncode == 64, proc.stdout + proc.stderr
-    assert "Total Requests" not in proc.stdout
+def test_missing_baseline_is_left_to_the_post_run_check(server, tmp_path):
+    # A missing file may be created by another job during the run, so it is not
+    # rejected up front: the run happens, then the comparison fails with 1.
+    proc = cli(server, "-n", "2", "--baseline", str(tmp_path / "nope.json"))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Total Requests" in proc.stdout or "Requests/sec" in proc.stdout
 
 
 def test_bad_baseline_content_exits_64(server, tmp_path):
     bad = tmp_path / "b.json"
     bad.write_text("not json")
     proc = cli(server, "-n", "1", "--baseline", str(bad))
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+
+
+def test_rolling_glob_on_the_first_run_is_accepted(server, tmp_path):
+    (tmp_path / "runs").mkdir()
+    out = tmp_path / "runs" / "new.json"
+    proc = cli(
+        server, "-n", "3", "--baseline", str(tmp_path / "runs" / "*.json"),
+        "--save-baseline", str(out),
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out.exists()
+
+
+def test_same_baseline_spelled_two_ways_is_accepted(server, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    proc = cli(server, "-n", "3", "--baseline", "./b.json", "--save-baseline", "b.json")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_malformed_existing_baseline_that_will_be_overwritten_is_accepted(server, tmp_path):
+    path = tmp_path / "b.json"
+    path.write_text("garbage")
+    proc = cli(server, "-n", "3", "--baseline", str(path), "--save-baseline", str(path))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_baseline_glob_with_a_malformed_match_exits_64(server, tmp_path):
+    (tmp_path / "a.json").write_text("garbage")
+    proc = cli(server, "-n", "1", "--baseline", str(tmp_path / "*.json"))
     assert proc.returncode == 64, proc.stdout + proc.stderr
 
 
@@ -357,3 +389,212 @@ def test_no_bare_numeric_exit_on_usage_paths():
         assert not re.search(r"parser\.exit\(\s*[12]\b", body)
     # Nothing aliases a usage code onto another one any more.
     assert "_EXIT_FAILED" not in (SRC / "compare.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups: strict-config, remote spec fetch, missing output directory
+# ---------------------------------------------------------------------------
+
+
+def test_compare_strict_config_mismatch_exits_1(results_file, tmp_path):
+    other = json.loads(Path(results_file).read_text())
+    other["config"]["connections"] = 99
+    path = tmp_path / "other.json"
+    path.write_text(json.dumps(other))
+    proc = cli("compare", results_file, str(path), "--strict-config")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+def test_har_import_missing_output_directory_exits_64(tmp_path):
+    har = tmp_path / "ok.har"
+    har.write_text(
+        json.dumps(
+            {
+                "log": {
+                    "entries": [
+                        {
+                            "request": {"url": "http://h/x", "method": "GET", "headers": []},
+                            "response": {"status": 200},
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    proc = cli("har-import", str(har), "-o", str(tmp_path / "nope" / "s.json"))
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+
+
+def test_openapi_import_missing_output_directory_exits_64(tmp_path):
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "t", "version": "1"},
+                "servers": [{"url": "http://localhost:9"}],
+                "paths": {"/a": {"get": {"responses": {"200": {"description": "ok"}}}}},
+            }
+        )
+    )
+    proc = cli("openapi-import", str(spec), "-o", str(tmp_path / "nope" / "s.json"))
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+
+
+class _SpecHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        code = {"/missing": 404, "/boom": 503}.get(self.path, 200)
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def spec_server():
+    httpd = HTTPServer(("127.0.0.1", 0), _SpecHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join(5)
+
+
+def test_openapi_import_remote_4xx_exits_64(spec_server):
+    assert cli("openapi-import", spec_server + "/missing").returncode == 64
+
+
+def test_openapi_import_remote_5xx_exits_1(spec_server):
+    assert cli("openapi-import", spec_server + "/boom").returncode == 1
+
+
+def test_openapi_import_remote_refused_connection_exits_1():
+    assert cli("openapi-import", "http://127.0.0.1:9/spec.json").returncode == 1
+
+
+def test_openapi_import_remote_invalid_spec_exits_64(spec_server):
+    # 200 with an empty body: fetched fine, but not an OpenAPI document.
+    assert cli("openapi-import", spec_server + "/empty").returncode == 64
+
+
+def test_spec_fetch_error_is_a_spec_error():
+    from pywrkr.openapi_import import SpecError, SpecFetchError
+
+    assert issubclass(SpecFetchError, SpecError)
+
+
+# ---------------------------------------------------------------------------
+# In-process checks of the same paths (the subprocess tests above do not count
+# towards coverage)
+# ---------------------------------------------------------------------------
+
+
+def _ns(**kw):
+    import argparse
+
+    base = {"baseline": None, "save_baseline": None, "autofind": False}
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def test_check_baseline_input_in_process(results_file, tmp_path, monkeypatch, capsys):
+    from pywrkr.main import _check_baseline_input
+
+    _check_baseline_input(_ns())  # no baseline
+    _check_baseline_input(_ns(baseline=results_file))  # valid
+    _check_baseline_input(_ns(baseline=str(tmp_path / "gone.json")))  # missing: post-run
+    _check_baseline_input(_ns(baseline=str(tmp_path / "none-*.json")))  # empty glob
+    bad = tmp_path / "bad.json"
+    bad.write_text("garbage")
+    _check_baseline_input(_ns(baseline=str(bad), autofind=True))  # autofind skips
+    _check_baseline_input(_ns(baseline=str(bad), save_baseline=str(bad)))  # overwritten
+    monkeypatch.chdir(tmp_path)
+    _check_baseline_input(_ns(baseline="./bad.json", save_baseline="bad.json"))
+    for spec in (str(bad), str(tmp_path / "ba*.json")):
+        with pytest.raises(SystemExit) as exc:
+            _check_baseline_input(_ns(baseline=spec))
+        assert exc.value.code == 64
+    assert "not valid JSON" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "exc,output,expected",
+    [
+        (FileNotFoundError(2, "No such file", "/x/out.json"), "/x/out.json", 64),
+        (PermissionError(13, "denied", "/x/out.json"), "/x/out.json", 1),
+        (PermissionError(13, "denied", "/x/in.har"), "/x/out.json", 64),
+        (OSError("no filename"), None, 64),
+    ],
+)
+def test_import_oserror_exit_codes(exc, output, expected):
+    from pywrkr.main import _exit_for_import_oserror
+
+    with pytest.raises(SystemExit) as raised:
+        _exit_for_import_oserror(exc, output)
+    assert raised.value.code == expected
+
+
+def test_openapi_import_fetch_error_exits_1_in_process(monkeypatch):
+    from pywrkr.main import _build_openapi_import_parser, _run_openapi_import
+    from pywrkr.openapi_import import SpecError, SpecFetchError
+
+    args = _build_openapi_import_parser().parse_args(["http://127.0.0.1:9/s.json"])
+    for error, code in ((SpecFetchError("down"), 1), (SpecError("bad"), 64)):
+
+        def boom(*a, error=error, **k):
+            raise error
+
+        monkeypatch.setattr("pywrkr.main.convert_openapi", boom)
+        with pytest.raises(SystemExit) as exc:
+            _run_openapi_import(args)
+        assert exc.value.code == code
+    monkeypatch.setattr(
+        "pywrkr.main.convert_openapi",
+        lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "d", "x")),
+    )
+    with pytest.raises(SystemExit) as exc:
+        _run_openapi_import(args)
+    assert exc.value.code == 64
+
+
+def test_unwritable_baseline_after_the_run_is_1(tmp_path, capsys):
+    from pywrkr.config import BenchmarkConfig, WorkerStats
+    from pywrkr.reporting import run_baseline_gate
+
+    cfg = BenchmarkConfig(url="http://x/", save_baseline=str(tmp_path / "no" / "b.json"))
+    stats = WorkerStats()
+    assert run_baseline_gate(stats, 1.0, 1, cfg, None) == exit_codes.EXIT_FAILED
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        ("http503", "SpecFetchError"),
+        ("http404", "SpecError"),
+        ("refused", "SpecFetchError"),
+        ("timeout", "SpecFetchError"),
+        ("value", "SpecError"),
+    ],
+)
+def test_fetch_remote_classifies_failures(failure, expected, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from pywrkr import openapi_import as oi
+
+    def fake(request, timeout=None, context=None):
+        if failure.startswith("http"):
+            raise urllib.error.HTTPError(request.full_url, int(failure[4:]), "x", {}, None)
+        raise {
+            "refused": urllib.error.URLError("refused"),
+            "timeout": TimeoutError("timed out"),
+            "value": ValueError("bad url"),
+        }[failure]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    with pytest.raises(oi.SpecError) as exc:
+        oi._fetch_remote("http://127.0.0.1:9/s.json")
+    assert type(exc.value).__name__ == expected

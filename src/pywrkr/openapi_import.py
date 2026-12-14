@@ -88,6 +88,15 @@ class SpecError(ValueError):
     """A spec that cannot be read, with a pointer to where it went wrong."""
 
 
+class SpecFetchError(SpecError):
+    """A remote spec could not be fetched: refused, timed out, or a 5xx.
+
+    Transient and about the server, not the command line, so the CLI exits 1
+    for it. A 4xx answer, and a spec that is fetched but invalid, stay plain
+    :class:`SpecError` (the command names the wrong thing).
+    """
+
+
 @dataclass
 class OpenApiImportConfig:
     """What to select from the spec and how to render it."""
@@ -216,8 +225,13 @@ def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
         ) as response:
             return response.read().decode("utf-8")
     except urllib.error.HTTPError as e:
-        raise SpecError(f"{loggable_url(url)}: server returned {e.code} {e.reason}") from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        message = f"{loggable_url(url)}: server returned {e.code} {e.reason}"
+        if e.code >= 500:
+            raise SpecFetchError(message) from None
+        raise SpecError(message) from None
+    except (urllib.error.URLError, OSError) as e:
+        raise SpecFetchError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
+    except ValueError as e:
         raise SpecError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
 
 

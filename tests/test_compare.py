@@ -550,12 +550,12 @@ class TestCompareSubcommand(unittest.TestCase):
         code, _, _ = self._run([self.base_path, current])
         self.assertEqual(code, 0)
 
-    def test_missing_file_exits_1(self):
+    def test_missing_file_exits_64(self):
         code, _, err = self._run([self.base_path, "/nonexistent.json"])
         self.assertEqual(code, EXIT_USAGE)
         self.assertIn("not found", err)
 
-    def test_bad_expression_exits_1(self):
+    def test_bad_expression_exits_64(self):
         current = write_json(BASE, self.tmp.name)
         code, _, err = self._run([self.base_path, current, "--fail-on", "nonsense"])
         self.assertEqual(code, EXIT_USAGE)
@@ -568,9 +568,10 @@ class TestCompareSubcommand(unittest.TestCase):
         self.assertIn("WARNING: config differs", out)
 
     def test_strict_config_exits_1(self):
+        # A verdict about the data, not a malformed command: 1, as in a live run.
         current = write_json(variant(**{"config.users": 100}), self.tmp.name)
         code, _, err = self._run([self.base_path, current, "--strict-config"])
-        self.assertEqual(code, EXIT_USAGE)
+        self.assertEqual(code, EXIT_FAILED)
         self.assertIn("--strict-config", err)
 
     def test_strict_config_passes_when_configs_match(self):

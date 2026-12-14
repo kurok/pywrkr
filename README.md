@@ -1011,7 +1011,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `job-summary` | `true` | Append the report to the job summary. |
 | `title` | `pywrkr performance report` | Heading used in the report. |
 
-Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `error`), `p50`, `p95`, `p99`,
+Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-failed` / `usage-error` / `error`), `p50`, `p95`, `p99`,
 `rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`. Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a
 downstream step can tell "no data" from "zero".
