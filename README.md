@@ -266,8 +266,8 @@ docker pull ghcr.io/kurok/pywrkr:latest
 docker pull docker.io/ryabikov/pywrkr:latest
 ```
 
-Both registries carry the same tags — `latest`, the release version (`2.0.0`), the minor line
-(`2.0`) and the commit (`sha-…`). Run it like the CLI:
+Both registries carry the same tags — `latest`, the release version (`3.0.0`), the minor line
+(`3.0`) and the commit (`sha-…`). Run it like the CLI:
 
 ```bash
 docker run --rm ghcr.io/kurok/pywrkr:latest https://example.com -c 10 -d 5
@@ -499,7 +499,7 @@ Use `--json results.json` to save structured results:
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "2.0.0",
+  "pywrkr_version": "3.0.0",
   "started_at": "2026-12-13T10:15:02+02:00",
   "duration_sec": 124.15,
   "connections": 300,
