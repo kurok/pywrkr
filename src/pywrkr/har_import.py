@@ -14,11 +14,12 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
 
-from pywrkr.config import default_step_name, encode_url_chars
+from pywrkr.config import HTTP_SCHEMES, default_step_name, encode_url_chars
 
 logger = logging.getLogger(__name__)
 
@@ -401,6 +402,12 @@ def filter_entries(
             an ``allowed_domains`` value is empty, has no host, or has a port
             that is not a number in 1-65535.
     """
+    return _filter_entries(entries, config)[0]
+
+
+def _filter_entries(
+    entries: list[HarEntry], config: HarImportConfig
+) -> tuple[list[HarEntry], Counter[str]]:
     # Compile user-supplied patterns once up front so an invalid regex fails
     # before we touch any entries, and so each URL is matched against
     # precompiled objects rather than re-parsing on every iteration.
@@ -409,14 +416,19 @@ def filter_entries(
 
     allowed_domains = [_split_domain(d) for d in config.allowed_domains]
     result = []
+    unsupported: Counter[str] = Counter()
     for entry in entries:
         # Drop non-HTTP(S) pseudo-requests (data:, blob:, about:) and
         # relative/host-less URLs. These yield a garbage base_url like
         # "://" or "data://" and are not replayable, so they must not
         # become scenario steps or pollute base_url derivation.
         parsed = urlparse(entry.url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            logger.debug("Skipping non-HTTP(S) HAR URL: %r", entry.url)
+        if parsed.scheme and parsed.scheme not in HTTP_SCHEMES:
+            # Bound the diagnostic and never echo the URL or arbitrary scheme names.
+            known = ("ws", "wss", "data", "blob", "file", "ftp", "about")
+            unsupported[parsed.scheme if parsed.scheme in known else "other"] += 1
+            continue
+        if not parsed.scheme or not parsed.netloc:
             continue
 
         # Filter static assets
@@ -437,7 +449,7 @@ def filter_entries(
 
         result.append(entry)
 
-    return result
+    return result, unsupported
 
 
 def _build_step_headers(
@@ -1061,7 +1073,20 @@ def convert_har(
         config = HarImportConfig()
 
     entries = parse_har(har_path)
-    filtered = filter_entries(entries, config)
+    filtered, unsupported = _filter_entries(entries, config)
+    skipped = ""
+    if unsupported:
+        counts = ", ".join(f"{scheme}: {n}" for scheme, n in sorted(unsupported.items()))
+        skipped = (
+            f"Skipped {unsupported.total()} of {len(entries)} HAR entries "
+            f"due to unsupported URL schemes ({counts})."
+        )
+        if unsupported.total() == len(entries):
+            raise ValueError(f"No requests remained. {skipped} Only HTTP and HTTPS are supported.")
+        if filtered:
+            logger.warning(
+                "%s Kept %d of %d after filtering.", skipped, len(filtered), len(entries)
+            )
 
     if not filtered:
         hint = ""
@@ -1071,7 +1096,7 @@ def convert_har(
             hosts: list[str] = []
             for e in entries:
                 p = urlparse(e.url)
-                if p.scheme not in ("http", "https") or not p.hostname:
+                if p.scheme not in HTTP_SCHEMES or not p.hostname:
                     continue
                 host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
                 try:
@@ -1089,6 +1114,8 @@ def convert_har(
                 + (" ..." if len(hosts) > 10 else "")
                 + "."
             )
+        if skipped:
+            hint = f" {skipped}{hint}"
         raise ValueError(
             f"No requests remained after filtering {len(entries)} HAR entries. "
             f"Try --include-static or adjusting --domain / --exclude filters.{hint}"
