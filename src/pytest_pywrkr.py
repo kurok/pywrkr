@@ -78,7 +78,9 @@ class BenchRecord:
 
     @property
     def verdict(self) -> str:
-        return "PASS" if self.result.passed else "FAIL"
+        # Based on the test's outcome (thresholds, or nothing succeeded), not on
+        # exit_code: an export-only failure (exit 4) does not fail a test.
+        return "FAIL" if not self.result.passed or self.result.all_failed else "PASS"
 
     @property
     def breaches(self) -> list:
@@ -135,6 +137,8 @@ def format_summary(records: "list[BenchRecord]") -> list[str]:
         )
         for verdict in record.breaches:
             lines.append(f"{'':<{name_width}}    breached: {verdict.expression}")
+        if result.all_failed:
+            lines.append(f"{'':<{name_width}}    every request failed")
     return lines
 
 
