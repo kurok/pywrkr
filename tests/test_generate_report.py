@@ -129,4 +129,6 @@ def test_svg_charts_text_color_parameter():
 
 
 def test_svg_charts_parses_as_python_38():
+    # Grammar only: this catches 3.9+ syntax, not 3.9+ code evaluated at import
+    # time (e.g. ``list[int]`` outside an annotation) or newer stdlib calls.
     ast.parse(_SVG.read_text(), feature_version=(3, 8))

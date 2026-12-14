@@ -20,7 +20,10 @@ def _load_svg_charts():
     the module is loaded by file path from the checkout. If that file is missing,
     fall back to an installed ``pywrkr``.
     """
-    path = Path(__file__).resolve().parents[2] / "src" / "pywrkr" / "svg_charts.py"
+    try:
+        path = Path(__file__).resolve().parents[2] / "src" / "pywrkr" / "svg_charts.py"
+    except IndexError:  # script copied somewhere too shallow to hold a checkout
+        path = Path("src") / "pywrkr" / "svg_charts.py"
     if path.is_file():
         spec = importlib.util.spec_from_file_location("pywrkr_svg_charts", path)
         if spec is not None and spec.loader is not None:
