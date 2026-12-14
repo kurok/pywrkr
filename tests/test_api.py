@@ -161,6 +161,31 @@ class TestResultShape(unittest.TestCase):
         self.assertEqual(failing.exit_code, EXIT_THRESHOLD_BREACH)
 
 
+class TestVerdictMatrix(unittest.TestCase):
+    """`passed` is thresholds-only; `exit_code` is the CLI's overall verdict."""
+
+    def test_verdicts_across_outcomes(self):
+        breach = (ThresholdVerdict("p95 < 1ms", "p95", 0.5, False),)
+        cases = [
+            # name, requests, errors, thresholds, passed, all_failed, exit_code
+            ("clean", 100, 0, (), True, False, 0),
+            ("partial", 100, 40, (), True, False, 0),
+            ("all-failed", 100, 100, (), True, True, 1),
+            ("breach", 100, 0, breach, False, False, 2),
+            ("breach+all-failed", 100, 100, breach, False, True, 2),
+        ]
+        for name, requests, errors, thresholds, passed, all_failed, code in cases:
+            with self.subTest(name):
+                r = Result(
+                    _data={"total_requests": requests, "total_errors": errors},
+                    stats=pywrkr.WorkerStats(),
+                    thresholds=thresholds,
+                )
+                self.assertEqual(r.passed, passed)
+                self.assertEqual(r.all_failed, all_failed)
+                self.assertEqual(r.exit_code, code)
+
+
 class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_a_non_url_target(self):
         for bad in (None, 42, "", "   "):

@@ -171,7 +171,7 @@ Nothing is printed, no signal handlers are installed, and a breached threshold c
 result = pywrkr.run(url, duration=30, thresholds=["p95 < 300ms", "error_rate < 1%"])
 for verdict in result.thresholds:
     print(verdict.expression, "->", "pass" if verdict.passed else "FAIL", verdict.actual)
-if not result.passed:
+if result.exit_code:
     raise SystemExit(result.exit_code)  # same code the CLI would use
 ```
 
@@ -223,7 +223,8 @@ expression strings (`"p95 < 300ms"`) as well as parsed objects.
 
 `Result` exposes `total_requests`, `total_errors`, `error_rate`, `requests_per_sec`, `duration`,
 `total_bytes`, `latency`, `percentiles`, `status_codes`, `error_types`, `http_versions`,
-`rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `exit_code`, and the raw `stats`.
+`rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `all_failed`, `exit_code`, and the raw `stats`.
+`passed` covers thresholds only; for the CLI's verdict (which also fails a run where every request failed) use `exit_code`.
 
 **`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version`, same keys (`started_at`, `pywrkr_version`, `successful_requests`, …) — so a
 result can be fed straight to `pywrkr compare`, a dashboard, or a golden file. `to_json()`
@@ -1206,6 +1207,10 @@ A breached threshold **fails the test**, naming the metric, the bound and what w
 E   Failed: pywrkr threshold(s) breached for /health:
 E     - p95 < 200ms (measured p95 = 412.30ms)
 ```
+
+`pywrkr_bench` never fails the test itself; assert `result.exit_code == 0` or `not result.all_failed`.
+A `@pytest.mark.pywrkr` test fails on a breached threshold and on a run where every request failed. The
+summary table shows `FAIL` (with an `every request failed` line) for either.
 
 **Benchmarks skip by default.** They put real load on whatever the base URL points at, and a test
 suite is run casually and often. Pass `--pywrkr-run` to execute them; without it they skip with a

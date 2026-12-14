@@ -137,6 +137,31 @@ class TestFormatSummary(unittest.TestCase):
         self.assertIn("FAIL", lines[2])
         self.assertIn("p95 < 50ms", lines[3])
 
+    def test_all_failed_without_thresholds_says_fail_with_a_sub_line(self):
+        lines = format_summary([record(data={"total_requests": 50, "total_errors": 50})])
+        self.assertIn("FAIL", lines[2])
+        self.assertIn("every request failed", lines[3])
+
+    def test_partial_errors_still_say_pass(self):
+        lines = format_summary([record(data={"total_requests": 50, "total_errors": 49})])
+        self.assertIn("PASS", lines[2])
+        self.assertEqual(len(lines), 3)
+
+    def test_an_export_failure_alone_stays_pass(self):
+        errors = [{"exporter": "otel", "endpoint": "http://x", "error": "boom"}]
+        lines = format_summary([record(data={"export_errors": errors})])
+        self.assertIn("PASS", lines[2])
+        self.assertEqual(len(lines), 3)
+
+    def test_a_breach_on_an_all_failed_run_lists_both_lines(self):
+        verdict = ThresholdVerdict("p95 < 50ms", "p95", 0.12, False)
+        lines = format_summary(
+            [record(thresholds=[verdict], data={"total_requests": 5, "total_errors": 5})]
+        )
+        self.assertIn("FAIL", lines[2])
+        self.assertIn("breached: p95 < 50ms", lines[3])
+        self.assertIn("every request failed", lines[4])
+
     def test_the_record_name_drops_the_file_path(self):
         self.assertEqual(record("test_health").name, "test_health")
 
@@ -499,6 +524,43 @@ class TestTerminalSummary:
                 "test_health*PASS*",
             ]
         )
+
+    def test_a_bare_bench_against_a_closed_port_passes_but_the_table_says_fail(self, perf_project):
+        perf_project.makepyfile(
+            """
+            import socket
+
+            def test_down(pywrkr_bench):
+                s = socket.socket()
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+                s.close()
+                pywrkr_bench(f"http://127.0.0.1:{port}/", connections=2, duration=1)
+            """
+        )
+        result = perf_project.runpytest("--pywrkr-run")
+        result.assert_outcomes(passed=1)
+        result.stdout.fnmatch_lines(["test_down*FAIL*", "*every request failed*"])
+
+    def test_a_marked_test_against_a_closed_port_fails_and_the_table_says_fail(self, perf_project):
+        perf_project.makepyfile(
+            """
+            import socket
+            import pytest
+
+            s = socket.socket()
+            s.bind(("127.0.0.1", 0))
+            PORT = s.getsockname()[1]
+            s.close()
+
+            @pytest.mark.pywrkr(url=f"http://127.0.0.1:{PORT}/", connections=2, duration=1)
+            def test_down(pywrkr_result):
+                pass
+            """
+        )
+        result = perf_project.runpytest("--pywrkr-run")
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines(["test_down*FAIL*", "*every request failed*"])
 
     def test_no_summary_when_nothing_benchmarked(self, pytester):
         pytester.makepyfile("def test_normal(): pass")

@@ -251,7 +251,8 @@ class Result:
     def passed(self) -> bool:
         """True when every threshold passed (vacuously true with none).
 
-        Threshold-only: see :attr:`all_failed` for a run where nothing succeeded.
+        Threshold-only: see :attr:`all_failed` for a run where nothing succeeded;
+        for the CLI's overall verdict use :attr:`exit_code`.
         """
         return all(v.passed for v in self.thresholds)
 
