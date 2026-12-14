@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "pywrkr_version": "2.0.0",
-  "duration_sec": 5.002,
+  "duration_sec": 5.001,
   "connections": 5,
   "total_requests": 42,
   "total_errors": 0,
   "successful_requests": 42,
   "requests_per_sec": 8.4,
   "successful_requests_per_sec": 8.4,
-  "transfer_per_sec_bytes": 4937.65,
+  "transfer_per_sec_bytes": 4937.99,
   "total_bytes": 24696,
   "content_length_errors": 0,
   "extract_failures": 0,
@@ -26,47 +26,47 @@
       3
     ],
     [
-      1.165,
+      1.095,
       2
     ],
     [
-      2.321,
+      2.157,
       2
     ],
     [
-      3.443,
-      2
+      3.246,
+      3
     ],
     [
       0.0,
       3
     ],
     [
-      1.438,
+      1.393,
       2
     ],
     [
-      2.551,
+      2.447,
       3
     ],
     [
-      3.75,
-      2
+      3.91,
+      1
     ],
     [
       0.0,
       2
     ],
     [
-      1.292,
+      1.106,
       2
     ],
     [
-      2.605,
+      2.113,
       2
     ],
     [
-      3.962,
+      3.38,
       2
     ],
     [
@@ -74,43 +74,44 @@
       1
     ],
     [
-      1.221,
+      1.23,
       2
     ],
     [
-      2.231,
-      2
-    ],
-    [
-      3.351,
+      2.34,
       3
+    ],
+    [
+      3.638,
+      2
     ],
     [
       0.0,
       1
     ],
     [
-      1.621,
+      1.619,
       3
     ],
     [
-      3.278,
+      3.011,
       2
     ],
     [
-      4.342,
+      4.099,
       1
     ]
   ],
   "rps_per_second": [
     5,
+    10,
     8,
-    10,
-    10,
-    9
+    11,
+    8
   ],
   "export_errors": [],
-  "started_at": "2026-12-13T18:48:53+00:00",
+  "interrupted": false,
+  "started_at": "2026-12-14T06:39:11+00:00",
   "config": {
     "mode": "users",
     "connections": 5,
@@ -118,25 +119,25 @@
     "duration": 5.0,
     "num_requests": null,
     "rate": null,
-    "url_host": "127.0.0.1:8080",
-    "url": "http://127.0.0.1:8080/",
+    "url_host": "127.0.0.1:18391",
+    "url": "http://127.0.0.1:18391/",
     "keep_alive": true,
     "threads": null,
     "timeout_sec": 30.0,
     "read_body": true
   },
   "latency": {
-    "min": 0.00799,
-    "max": 0.031613,
-    "mean": 0.020644,
-    "median": 0.020592,
-    "stdev": 0.007416
+    "min": 0.00635,
+    "max": 0.031445,
+    "mean": 0.019539,
+    "median": 0.018671,
+    "stdev": 0.007274
   },
   "percentiles": {
-    "p50": 0.020592,
-    "p75": 0.027779,
-    "p90": 0.029867,
-    "p95": 0.03085,
-    "p99": 0.031613
+    "p50": 0.018671,
+    "p75": 0.026336,
+    "p90": 0.029013,
+    "p95": 0.029753,
+    "p99": 0.031445
   }
 }

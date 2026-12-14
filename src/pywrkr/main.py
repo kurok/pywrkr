@@ -48,6 +48,7 @@ from pywrkr.config import (
     DEFAULT_WS_RECONNECT_DELAY,
     AutofindConfig,
     BenchmarkConfig,
+    Interrupt,
     Scenario,
     SSLConfig,
     Threshold,
@@ -71,6 +72,7 @@ from pywrkr.distributed import (
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
     EXIT_FAILED,
+    EXIT_INTERRUPTED,
     EXIT_THRESHOLD,
     autofind_exit_code,
     combine_exit_codes,
@@ -1376,7 +1378,7 @@ def _validate_url_and_mode(
             # 130 is the shell's convention for SIGINT, and beats printing a
             # KeyboardInterrupt traceback at whoever pressed Ctrl-C.
             print("\nWorker: interrupted.", file=sys.stderr)
-            sys.exit(130)
+            sys.exit(EXIT_INTERRUPTED)
 
     _validate_mode_conflicts(parser, args)
 
@@ -2028,6 +2030,45 @@ def _exit_code_of(result: object, args: argparse.Namespace) -> int:
     return combine_exit_codes(*(getattr(r, "exit_code", 0) for r in items))
 
 
+async def _run_master_with_signals(
+    config: BenchmarkConfig,
+    args: argparse.Namespace,
+    worker_secret: "str | None",
+    *,
+    worker_wait_timeout: float,
+):
+    """Run the master with SIGINT/SIGTERM handled.
+
+    The first signal makes the master report what it has and exit 130 (see
+    ``run_master``). A second one exits at once: no report, no traceback.
+    """
+    interrupt = Interrupt()
+    uninstall = interrupt.install()
+
+    async def _exit_on_second_signal() -> None:
+        await interrupt.force.wait()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # Not sys.exit: this is a task, and the master may be stuck in a socket
+        # call that cancellation would only abandon. The OS closes the sockets.
+        os._exit(EXIT_INTERRUPTED)
+
+    watcher = asyncio.create_task(_exit_on_second_signal())
+    try:
+        return await run_master(
+            config,
+            args.bind,
+            args.port,
+            args.expect_workers,
+            worker_secret=worker_secret,
+            worker_wait_timeout=worker_wait_timeout,
+            interrupt=interrupt,
+        )
+    finally:
+        watcher.cancel()
+        uninstall()
+
+
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
     """Run the selected mode and exit with its code."""
     if config.websocket is not None:
@@ -2046,12 +2087,10 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
     elif args.master:
         worker_secret = _resolve_worker_secret(args)
         result = asyncio.run(
-            run_master(
+            _run_master_with_signals(
                 config,
-                args.bind,
-                args.port,
-                args.expect_workers,
-                worker_secret=worker_secret,
+                args,
+                worker_secret,
                 # Resolved during validation; a hand-built Namespace may lack it.
                 worker_wait_timeout=(
                     DEFAULT_WORKER_WAIT_TIMEOUT

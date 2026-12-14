@@ -108,7 +108,7 @@ class TestMu5ConfigCloneDeepCopy(unittest.TestCase):
 
         captured: list[BenchmarkConfig] = []
 
-        async def fake_runner(cfg):
+        async def fake_runner(cfg, **kwargs):
             captured.append(cfg)
             from pywrkr.config import WorkerStats
 

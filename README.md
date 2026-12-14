@@ -54,7 +54,7 @@ That's it. Add `--json results.json`, `-w report.html`, `--threshold "p95<300ms"
 - **Multiple output formats:** terminal, CSV (`-e`), JSON (`--json`), HTML (`-w`)
 - **HTTP features:** keep-alive toggle, Basic auth (`-A`), cookies (`-C`), custom headers (`-H`), POST body (`-b`/`-p`), content-length verification (`-l`)
 - **Cache-busting** (`-R`): append a unique random query parameter to each request URL
-- **Graceful shutdown:** SIGINT/SIGTERM stops the run and reports what it measured; in-flight requests get a 2-second grace and are then cancelled, and a second Ctrl-C skips the grace
+- **Graceful shutdown:** SIGINT/SIGTERM stops the run, prints the report for what it measured, writes `--json`/`--csv`/`--html-report` and exits `130`; the results are marked `interrupted`. In-flight requests get a 2-second grace and are then cancelled, and a second Ctrl-C skips the grace. This holds for `-u`, `--url-file` (the endpoints finished so far plus the partial one are written) and `--autofind` (the ramp is reported as inconclusive). The distributed master reports the workers that had finished and exits `130`; it does not stop the workers yet
 - **Live progress display** with requests/sec, error count, and active user count
 - **SLO-aware thresholds** (`--threshold`): pass/fail criteria like `p95 < 300ms`, `error_rate < 1%` with non-zero exit code on breach — CI-ready
 - **Regression detection** (`pywrkr compare`, `--baseline`): gate a PR on *relative* change — "fail if p95 got 10% worse than main" — with a markdown delta table for the PR comment
@@ -545,6 +545,12 @@ modes, which ignore it, and `compare` does not compare a `null`. The autofind JS
 `pywrkr_version` and `started_at`. The
 example shows the new keys with the existing ones abridged.
 
+`interrupted` is always present: `true` when SIGINT/SIGTERM cut the run short (the numbers are
+partial, the exit code is `130`), `false` otherwise, including a run that simply reached its
+`-d` deadline. In a `--url-file` file it is also set on each endpoint (true only for the one in
+flight), and in an `--autofind` file it is set on the truncated step, with `max_sustainable_users`
+`null`. `schema_version` stays 1.
+
 `export_errors` is always present: `[]` when every configured export succeeded (or none was
 configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "...",
 "phase": "final"|"streaming"}` entry per failed export, with the endpoint redacted. `final` is the
@@ -575,7 +581,7 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | `2` | A `--threshold` was breached, `--autofind` found no sustainable load (the target responded but no step passed), or a CLI usage error (argparse) |
 | `3` | Baseline regression (`--fail-on` fired) |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
-| `130` | Interrupted |
+| `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
 hides a verdict about the target, and only decides the exit code when nothing else fired. A code

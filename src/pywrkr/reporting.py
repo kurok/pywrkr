@@ -784,6 +784,7 @@ def build_results_dict(
     rate_limiter: RateLimiter | None = None,
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
 ) -> dict:
     """Build a structured results dict for JSON/HTML/programmatic use.
 
@@ -793,6 +794,10 @@ def build_results_dict(
     ``export_errors`` is always present: ``[]`` when every configured export
     succeeded or none was configured, else one ``{"exporter", "endpoint",
     "error"}`` entry per failed export (endpoint redacted).
+
+    ``interrupted`` is always present: ``True`` when SIGINT/SIGTERM cut the run
+    short, so a consumer can tell a truncated run from a completed short one. A
+    run that simply reached its ``-d`` deadline is not interrupted.
     """
     rps = stats.total_requests / duration if duration > 0 else 0
     successful = max(stats.total_requests - stats.errors, 0)
@@ -836,6 +841,8 @@ def build_results_dict(
         # Failed OTel/Prometheus exports. Always present so a CI wrapper can
         # test it without a key-exists check; see the docstring.
         "export_errors": [dict(e) for e in export_errors or ()],
+        # True when a signal ended the run early; the numbers are partial.
+        "interrupted": bool(interrupted),
     }
     if started_at is not None:
         result["started_at"] = started_at
@@ -1013,6 +1020,7 @@ def generate_gatling_html_report(
     start_time: float = 0.0,
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
@@ -1030,7 +1038,13 @@ def generate_gatling_html_report(
     - Latency breakdown by phase (if available)
     """
     results = build_results_dict(
-        stats, duration, connections, config, rate_limiter, export_errors=export_errors
+        stats,
+        duration,
+        connections,
+        config,
+        rate_limiter,
+        export_errors=export_errors,
+        interrupted=interrupted,
     )
     latency = results.get("latency", {})
     percentiles = results.get("percentiles", {})
@@ -1265,7 +1279,9 @@ def generate_gatling_html_report(
         "p99_latency": esc(p99_latency),
         "p99_class": p99_class,
         "transfer_rate": esc(format_bytes(results.get("transfer_per_sec_bytes", 0))),
-        "banner_html": _banner_html(stats, results.get("export_errors", [])),
+        "banner_html": _banner_html(
+            stats, results.get("export_errors", []), bool(results.get("interrupted"))
+        ),
         "run_details_html": _run_details_html(
             stats, results, config, connections, all_failed, len(finite_lat) > 1
         ),
@@ -1282,9 +1298,15 @@ def generate_gatling_html_report(
     return template.safe_substitute(context)
 
 
-def _banner_html(stats: WorkerStats, export_errors: "Sequence[Mapping[str, str]]") -> str:
-    """The all-failed banner and one warning row per failed metrics export."""
+def _banner_html(
+    stats: WorkerStats,
+    export_errors: "Sequence[Mapping[str, str]]",
+    interrupted: bool = False,
+) -> str:
+    """The interrupted and all-failed banners, and one warning row per failed export."""
     parts: list[str] = []
+    if interrupted:
+        parts.append('<div class="banner red">Interrupted: partial results.</div>')
     if all_requests_failed(stats):
         text = _html_escape(f"All {stats.total_requests:,} requests failed.")
         parts.append(f'<div class="banner red">{text}</div>')
@@ -1872,6 +1894,7 @@ def run_baseline_gate(
     rate_limiter: "RateLimiter | None" = None,
     file: TextIO | None = None,
     started_at: str | None = None,
+    interrupted: bool = False,
 ) -> int:
     """Write ``--save-baseline`` and apply ``--baseline`` in one pass.
 
@@ -1896,7 +1919,13 @@ def run_baseline_gate(
 
     out = file if file is not None else sys.stdout
     results = build_results_dict(
-        stats, duration, connections, config, rate_limiter, started_at=started_at
+        stats,
+        duration,
+        connections,
+        config,
+        rate_limiter,
+        started_at=started_at,
+        interrupted=interrupted,
     )
 
     if config.save_baseline:
@@ -2132,6 +2161,7 @@ def _print_console_results(
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
 ) -> None:
     """Render all console output for a completed benchmark run.
 
@@ -2151,6 +2181,8 @@ def _print_console_results(
     print(f"\n  Target:            {loggable_url(config.url)}", file=out)
     print(f"  Mode:              {mode}", file=out)
     print(f"  Duration:          {format_duration(duration)}", file=out)
+    if interrupted:
+        print("  Interrupted:       yes \u2014 partial results", file=out)
     if config.users:
         print(f"  Virtual Users:     {config.users}", file=out)
         print(f"  Ramp-up:           {format_duration(config.ramp_up)}", file=out)
@@ -2350,6 +2382,7 @@ def _write_output_files(
     file: TextIO | None = None,
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
 ) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
 
@@ -2385,6 +2418,7 @@ def _write_output_files(
             rate_limiter,
             started_at=started_at,
             export_errors=export_errors,
+            interrupted=interrupted,
         )
         if write_output(
             "JSON results",
@@ -2409,6 +2443,7 @@ def _write_output_files(
             start_time,
             started_at,
             export_errors,
+            interrupted,
         )
         if write_output(
             "HTML report",
@@ -2432,11 +2467,13 @@ def print_results(
     file: TextIO | None = None,
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
 ) -> bool:
     """Print full benchmark results to stdout and write any configured output files.
 
     *export_errors* (from :func:`run_observability_exports`) is printed as a
-    warning in the footer and recorded in the ``--json`` file.
+    warning in the footer and recorded in the ``--json`` file. *interrupted*
+    marks a run a signal cut short, in the summary, the JSON and the HTML report.
 
     Returns:
         False if an output file could not be written (the error is already on
@@ -2444,7 +2481,15 @@ def print_results(
         own threshold and baseline gates.
     """
     _print_console_results(
-        stats, duration, connections, start_time, config, rate_limiter, file, export_errors
+        stats,
+        duration,
+        connections,
+        start_time,
+        config,
+        rate_limiter,
+        file,
+        export_errors,
+        interrupted,
     )
     return _write_output_files(
         stats,
@@ -2456,6 +2501,7 @@ def print_results(
         file,
         started_at,
         export_errors,
+        interrupted,
     )
 
 
@@ -2477,7 +2523,9 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
     print("=" * 60)
     print("  AUTOFIND RESULTS")
     print("=" * 60)
-    if max_users is not None and max_users > 0:
+    if any(s.interrupted for s in steps):
+        print("  Interrupted: result inconclusive")
+    elif max_users is not None and max_users > 0:
         print(f"  Maximum sustainable load: {max_users} users")
     else:
         print("  Maximum sustainable load: could not be determined")
@@ -2488,7 +2536,7 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
         f" | {'p95':>7} | {'p99':>7} | {'Errors':>6} | Status"
     )
     for s in steps:
-        status = "OK" if s.passed else "FAIL"
+        status = "INTERRUPTED" if s.interrupted else "OK" if s.passed else "FAIL"
         print(
             f"  {s.users:>5} | {s.rps:>8.1f} | {_format_latency_short(s.p50):>7} | "
             f"{_format_latency_short(s.p95):>7} | {_format_latency_short(s.p99):>7} | "
@@ -2515,7 +2563,11 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
 # ---------------------------------------------------------------------------
 
 
-def print_multi_url_summary(results: "list[MultiUrlResult]", file: TextIO | None = None) -> None:  # noqa: F821
+def print_multi_url_summary(
+    results: "list[MultiUrlResult]",  # noqa: F821
+    file: TextIO | None = None,
+    interrupted: bool = False,
+) -> None:
     """Print a comparison table across all URLs."""
     out = file if file is not None else sys.stdout
     print(f"\n{'=' * 90}", file=out)
@@ -2567,15 +2619,32 @@ def print_multi_url_summary(results: "list[MultiUrlResult]", file: TextIO | None
         f"{total_errs:,} errors, {format_bytes(total_bytes)} transferred",
         file=out,
     )
+    if interrupted:
+        print("  Interrupted: yes \u2014 partial results", file=out)
     print(f"{'=' * 90}\n", file=out)
 
 
-def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
-    """Build a JSON-serializable dict for multi-URL results."""
+def build_multi_url_json(
+    results: "list[MultiUrlResult]",  # noqa: F821
+    interrupted: "bool | None" = None,
+) -> dict:
+    """Build a JSON-serializable dict for multi-URL results.
+
+    ``interrupted`` is true when a signal cut the run short; each endpoint
+    carries its own flag too, true only for the one that was in flight. Left as
+    ``None`` it is true when any endpoint was interrupted.
+    """
+    if interrupted is None:
+        interrupted = any(r.interrupted for r in results)
     endpoints = []
     for i, r in enumerate(results, 1):
         entry = build_results_dict(
-            r.stats, r.duration, 0, started_at=r.started_at, export_errors=r.export_errors
+            r.stats,
+            r.duration,
+            0,
+            started_at=r.started_at,
+            export_errors=r.export_errors,
+            interrupted=r.interrupted,
         )
         entry["index"] = i
         entry["url"] = loggable_url(r.url)
@@ -2584,6 +2653,7 @@ def build_multi_url_json(results: "list[MultiUrlResult]") -> dict:  # noqa: F821
 
     return {
         "mode": "multi_url",
+        "interrupted": interrupted,
         "endpoint_count": len(results),
         "total_requests": sum(r.stats.total_requests for r in results),
         "total_errors": sum(r.stats.errors for r in results),

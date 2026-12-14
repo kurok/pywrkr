@@ -28,6 +28,7 @@ from pywrkr.config import (
     DEFAULT_TIMEOUT,
     LATENCY_PHASES,
     BenchmarkConfig,
+    Interrupt,
     LatencyBreakdown,
     Scenario,
     ScenarioStep,
@@ -45,7 +46,12 @@ from pywrkr.config import (
     parse_extract_spec,
     rps_slot_duration,
 )
-from pywrkr.exit_codes import EXIT_EXPORT_FAILED, EXIT_FAILED, combine_exit_codes
+from pywrkr.exit_codes import (
+    EXIT_EXPORT_FAILED,
+    EXIT_FAILED,
+    EXIT_INTERRUPTED,
+    combine_exit_codes,
+)
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
     FEEDER_STRATEGIES,
@@ -1158,6 +1164,61 @@ def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
 DEFAULT_WORKER_WAIT_TIMEOUT = 300.0
 
 
+async def _wait_or_interrupt(
+    event: asyncio.Event, timeout: float, interrupt: "Interrupt | None"
+) -> bool:
+    """Wait for *event*; return True when *interrupt* fired first.
+
+    Raises ``asyncio.TimeoutError`` after *timeout* seconds, as ``wait_for`` does.
+    """
+    if interrupt is None:
+        await asyncio.wait_for(event.wait(), timeout=timeout)
+        return False
+    ready = asyncio.ensure_future(event.wait())
+    stop = asyncio.ensure_future(interrupt.interrupted.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {ready, stop}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        for fut in (ready, stop):
+            fut.cancel()
+    if not done:
+        raise asyncio.TimeoutError
+    return stop in done and ready not in done
+
+
+async def _gather_or_interrupt(tasks: list[asyncio.Task], interrupt: "Interrupt | None") -> bool:
+    """Wait for *tasks*; on a first interrupt cancel the unfinished ones.
+
+    Returns True when the interrupt cut the wait short. The tasks that already
+    finished keep their results; a task that raised still raises here, as
+    ``gather`` would have.
+    """
+    pending = set(tasks)
+    stop = asyncio.ensure_future(interrupt.interrupted.wait()) if interrupt is not None else None
+    interrupted = False
+    try:
+        while pending:
+            watch = pending if stop is None else pending | {stop}
+            done, _ = await asyncio.wait(watch, return_when=asyncio.FIRST_COMPLETED)
+            pending -= done
+            if stop is not None and stop in done:
+                interrupted = True
+                break
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending)
+    finally:
+        if stop is not None:
+            stop.cancel()
+    for task in tasks:
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()  # type: ignore[misc]
+    return interrupted
+
+
 async def run_master(
     config: BenchmarkConfig,
     host: str | Sequence[str] | None,
@@ -1166,8 +1227,16 @@ async def run_master(
     worker_secret: str | None = None,
     ready: asyncio.Event | None = None,
     worker_wait_timeout: float = DEFAULT_WORKER_WAIT_TIMEOUT,
+    interrupt: "Interrupt | None" = None,
 ) -> tuple[WorkerStats, int] | None:
     """Run in master mode: wait for workers, distribute config, collect results.
+
+    With *interrupt* (the CLI passes one and installs the handlers), a first
+    SIGINT/SIGTERM stops the wait: the master reports the workers that had
+    already finished, marks the result ``interrupted`` and returns exit code 130.
+    The workers are not told to stop, so they run on to the end of their own
+    duration; the master has no message for that yet. With no worker finished
+    there is nothing to report and the result is empty stats with code 130.
 
     The master waits up to *worker_wait_timeout* seconds for all
     *expect_workers* workers to connect and authenticate; if they have not by
@@ -1208,6 +1277,7 @@ async def run_master(
     # cancelled while still waiting for workers, long before these are built.
     aggregator: "ProgressAggregator | None" = None
     master_exporter: "_MasterExporter | None" = None
+    interrupted = False
 
     async def _authenticate_worker(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -1330,7 +1400,13 @@ async def run_master(
     try:
         # Wait for all workers with a timeout
         try:
-            await asyncio.wait_for(ready_event.wait(), timeout=worker_wait_timeout)
+            if await _wait_or_interrupt(ready_event, worker_wait_timeout, interrupt):
+                logger.warning("Master: interrupted while waiting for workers.")
+                for _, w in worker_connections:
+                    w.close()
+                    with contextlib.suppress(OSError, ConnectionError):
+                        await w.wait_closed()
+                return WorkerStats(), EXIT_INTERRUPTED
         except asyncio.TimeoutError:
             wait_over.set()
             logger.error(
@@ -1451,9 +1527,11 @@ async def run_master(
                 with contextlib.suppress(OSError, ConnectionError):
                     await writer.wait_closed()
 
-        await asyncio.gather(
-            *(_collect_one(i, reader, writer) for i, (reader, writer) in enumerate(selected))
-        )
+        collectors = [
+            asyncio.create_task(_collect_one(i, reader, writer))
+            for i, (reader, writer) in enumerate(selected)
+        ]
+        interrupted = await _gather_or_interrupt(collectors, interrupt)
     finally:
         if master_exporter is not None:
             # aclose() is idempotent, and emitting the final cluster snapshot
@@ -1465,6 +1543,9 @@ async def run_master(
             server.close()
 
     if not all_stats:
+        if interrupted:
+            logger.warning("Master: interrupted before any worker finished; nothing to report.")
+            return WorkerStats(), EXIT_INTERRUPTED
         logger.error("Master: no results received from workers.")
         return None
 
@@ -1559,6 +1640,7 @@ async def run_master(
         report_config,
         started_at=started_at,
         export_errors=export_errors,
+        interrupted=interrupted,
     )
 
     exit_code = 0
@@ -1568,7 +1650,13 @@ async def run_master(
     # partial set and exited 0 -- so a 4-node CI gate where 3 nodes failed
     # passed on a quarter of the intended load.
     reported = len(all_stats)
-    if reported < expect_workers:
+    if interrupted:
+        logger.warning(
+            "Master: interrupted; reporting the %s of %s workers that had finished.",
+            reported,
+            expect_workers,
+        )
+    elif reported < expect_workers:
         if config.allow_partial:
             logger.warning(
                 "Master: %s of %s workers returned results; "
@@ -1595,7 +1683,12 @@ async def run_master(
     # Baseline gate on the merged cluster result. As in single-node mode, an
     # absolute threshold breach (2) outranks a relative regression (3).
     baseline_code = run_baseline_gate(
-        merged, actual_duration, report_config.connections, report_config, started_at=started_at
+        merged,
+        actual_duration,
+        report_config.connections,
+        report_config,
+        started_at=started_at,
+        interrupted=interrupted,
     )
     exit_code = combine_exit_codes(exit_code, baseline_code)
 
@@ -1615,6 +1708,10 @@ async def run_master(
     # Weakest signal: it only decides an otherwise clean run (see exit_codes).
     if export_errors:
         exit_code = combine_exit_codes(exit_code, EXIT_EXPORT_FAILED)
+
+    # Outranks the rest: the report covers only the workers that had finished.
+    if interrupted:
+        exit_code = combine_exit_codes(exit_code, EXIT_INTERRUPTED)
 
     return merged, exit_code
 
