@@ -5,7 +5,8 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 
-from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
+from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
+from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
 from pywrkr.reporting import (
     OutputWriteError,
     _reported_write_failures,
@@ -95,6 +96,8 @@ class MultiUrlResult:
     started_at: str | None = None
     #: Failed observability exports for this endpoint (redacted).
     export_errors: list[dict[str, str]] = field(default_factory=list)
+    #: A signal cut this endpoint short, so its numbers are partial.
+    interrupted: bool = False
 
 
 async def run_multi_url(
@@ -103,24 +106,37 @@ async def run_multi_url(
 ) -> list[MultiUrlResult]:
     """Run benchmarks sequentially for each URL and collect results.
 
+    One :class:`~pywrkr.config.Interrupt` and one pair of signal handlers serve
+    every endpoint. SIGINT/SIGTERM stops the endpoint in flight, skips the rest,
+    and the combined summary and ``--json`` still cover the endpoints that ran
+    (the last one partial, ``"interrupted": true``). A per-endpoint handler used
+    to end only the current endpoint, so the run carried on and never wrote the
+    combined file.
+
     Raises:
         OutputWriteError: The combined ``--json`` file could not be written; the
             results are in its ``result`` attribute.
     """
     token = _reported_write_failures.set(set())
+    interrupt = Interrupt()
+    uninstall = interrupt.install()
     try:
-        return await _run_multi_url(url_entries, base_config)
+        return await _run_multi_url(url_entries, base_config, interrupt)
     finally:
+        uninstall()
         _reported_write_failures.reset(token)
 
 
 async def _run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
+    interrupt: Interrupt,
 ) -> list[MultiUrlResult]:
     results: list[MultiUrlResult] = []
 
     for i, entry in enumerate(url_entries, 1):
+        if interrupt.interrupted.is_set():
+            break
         sep = "\u2500" * 70
         logger.info("\n%s", sep)
         logger.info(
@@ -149,9 +165,9 @@ async def _run_multi_url(
         started_at = started_at_now()
         start = time.monotonic()
         if config.users is not None:
-            stats, exit_code = await run_user_simulation(config)
+            stats, exit_code = await run_user_simulation(config, interrupt=interrupt)
         else:
-            stats, exit_code = await run_benchmark(config)
+            stats, exit_code = await run_benchmark(config, interrupt=interrupt)
         duration = time.monotonic() - start
 
         results.append(
@@ -163,15 +179,23 @@ async def _run_multi_url(
                 exit_code=exit_code,
                 started_at=started_at,
                 export_errors=list(getattr(config, "_export_errors", None) or []),
+                interrupted=interrupt.interrupted.is_set(),
             )
         )
 
+    interrupted = interrupt.interrupted.is_set()
+    if interrupted and results and not any(r.interrupted for r in results):
+        # The signal landed between two endpoints: every one that ran is whole,
+        # but the run was still cut short and must exit 130.
+        last = results[-1]
+        last.exit_code = combine_exit_codes(last.exit_code, EXIT_INTERRUPTED)
+
     # Print comparison summary
-    print_multi_url_summary(results)
+    print_multi_url_summary(results, interrupted=interrupted)
 
     # JSON output
     if base_config.json_output:
-        data = build_multi_url_json(results)
+        data = build_multi_url_json(results, interrupted=interrupted)
         try:
             write_json_output(base_config.json_output, data)
         except OSError as exc:

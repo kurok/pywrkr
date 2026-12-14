@@ -42,10 +42,11 @@ import aiohttp
 
 from pywrkr.config import (
     BenchmarkConfig,
+    Interrupt,
     WorkerStats,
     WsStats,
     _count_second,
-    _setup_signal_handlers,
+    _relay_interrupt,
     fit_rps_per_second,
     merge_stats,
     merge_ws_stats,
@@ -54,6 +55,7 @@ from pywrkr.config import (
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
     EXIT_FAILED,
+    EXIT_INTERRUPTED,
     EXIT_THRESHOLD,
     combine_exit_codes,
 )
@@ -509,12 +511,25 @@ async def run_websocket_benchmark(
     *,
     install_signal_handlers: bool = True,
     quiet: "bool | None" = None,
+    interrupt: "Interrupt | None" = None,
 ) -> tuple[WorkerStats, int]:
     """Run a WebSocket benchmark and return merged stats with an exit code.
 
     Mirrors :func:`pywrkr.workers.run_benchmark`: same return contract, same
-    threshold/baseline/export gates, same exit codes.
+    threshold/baseline/export gates, same exit codes, and the same handling of
+    SIGINT/SIGTERM (report, mark ``interrupted``, exit 130). There is no second
+    signal to escalate to: sockets close as soon as the stop is set.
     """
+    if interrupt is None:
+        own_interrupt = Interrupt()
+        uninstall = own_interrupt.install() if install_signal_handlers else None
+        try:
+            return await run_websocket_benchmark(
+                config, install_signal_handlers=False, quiet=quiet, interrupt=own_interrupt
+            )
+        finally:
+            if uninstall is not None:
+                uninstall()
     from pywrkr.reporting import (
         evaluate_thresholds,
         print_results,
@@ -532,8 +547,7 @@ async def run_websocket_benchmark(
     quiet = config._quiet if quiet is None else quiet
 
     stop = asyncio.Event()
-    if install_signal_handlers:
-        _setup_signal_handlers(stop)
+    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop))
 
     count = max(config.connections, 1)
     all_stats = [WorkerStats() for _ in range(count)]
@@ -545,6 +559,7 @@ async def run_websocket_benchmark(
     connector = aiohttp.TCPConnector(limit=0, ssl=ssl_ctx if ssl_ctx is not None else True)
     session = aiohttp.ClientSession(connector=connector)
     stop_stamp: list[float] = []
+    interrupted = False
     start_time = time.monotonic()
     started_at = started_at_now()
     try:
@@ -570,13 +585,17 @@ async def run_websocket_benchmark(
         stamper = asyncio.create_task(_stamp_when_stopped(stop, stop_stamp))
         results = await asyncio.gather(*tasks, return_exceptions=True)
         end_time = time.monotonic()
+        # Read before stop.set(): the run's timer sets it too, and reaching -d is
+        # not an interrupt.
+        interrupted = interrupt.interrupted.is_set()
         stop.set()
-        for task in (timer, stamper):
+        for task in (timer, stamper, relay_task):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 _ = await task  # type: ignore[func-returns-value]
     finally:
         stop.set()
+        relay_task.cancel()
         await session.close()
 
     worker_crashed = False
@@ -615,6 +634,7 @@ async def run_websocket_benchmark(
             config,
             started_at=started_at,
             export_errors=export_errors,
+            interrupted=interrupted,
         )
 
     codes: list[int] = []
@@ -625,7 +645,11 @@ async def run_websocket_benchmark(
         if any(not passed for _, _, passed in th_results):
             codes.append(EXIT_THRESHOLD)
 
-    codes.append(run_baseline_gate(merged, duration, count, config, None, started_at=started_at))
+    codes.append(
+        run_baseline_gate(
+            merged, duration, count, config, None, started_at=started_at, interrupted=interrupted
+        )
+    )
 
     if worker_crashed:
         codes.append(EXIT_FAILED)
@@ -642,6 +666,8 @@ async def run_websocket_benchmark(
     # Weakest signal: only decides the exit code of an otherwise clean run.
     if export_errors:
         codes.append(EXIT_EXPORT_FAILED)
+    if interrupted:
+        codes.append(EXIT_INTERRUPTED)
     exit_code = combine_exit_codes(*codes)
 
     return merged, exit_code

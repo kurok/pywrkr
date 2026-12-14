@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -11,7 +12,7 @@ import random
 import signal
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Callable, TypeVar
 from urllib.parse import urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions
@@ -884,6 +885,9 @@ class StepResult:
     #: "error"}``, endpoint redacted). Last field so positional construction of
     #: ``StepResult`` keeps working.
     export_errors: list[dict[str, str]] = field(default_factory=list)
+    #: A signal cut this step short. Its numbers are partial, so it is kept in the
+    #: table but never counts towards the verdict. Last field for the same reason.
+    interrupted: bool = False
 
 
 @dataclass
@@ -1344,27 +1348,63 @@ def load_scenario(path: str) -> Scenario:
 # ---------------------------------------------------------------------------
 
 
-def _setup_signal_handlers(
-    stop_event: asyncio.Event, force_event: "asyncio.Event | None" = None
-) -> None:
-    """Register SIGINT/SIGTERM handlers that ask the run to stop.
+class Interrupt:
+    """What a SIGINT/SIGTERM asked of the process, shared by every run in it.
 
-    The first signal sets *stop_event*: workers finish what they are doing and
-    the run reports what it measured. A second signal sets *force_event*, which
-    drops the grace period and cancels whatever is still in flight.
+    ``interrupted`` is set by the first signal: the run stops gracefully and
+    reports what it measured. ``force`` is set by the next one and drops the grace
+    period. A run stopped by its own ``-d`` deadline never touches either event,
+    so a signal that arrives after the deadline (during the grace period or while
+    the report is built) is still a *first* interrupt, not a force.
 
-    Without the escalation a second Ctrl-C did nothing at all --
-    ``add_signal_handler`` has replaced Python's default SIGINT handler, so
-    there was no KeyboardInterrupt to fall back on and no way to abort a run
-    stuck on an unresponsive target.
+    One object serves a whole process: ``--url-file`` and ``--autofind`` run many
+    sub-runs, and a handler per sub-run used to end only the current one.
     """
-    loop = asyncio.get_running_loop()
 
-    def _handle() -> None:
-        if stop_event.is_set() and force_event is not None:
-            force_event.set()
+    def __init__(self) -> None:
+        self.interrupted = asyncio.Event()
+        self.force = asyncio.Event()
+
+    def handle_signal(self) -> None:
+        """The signal handler: the first signal interrupts, a later one forces."""
+        if self.interrupted.is_set():
+            self.force.set()
         else:
-            stop_event.set()
+            self.interrupted.set()
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, _handle)
+    def install(self) -> "Callable[[], None]":
+        """Register the handler for SIGINT and SIGTERM; return a function that undoes it.
+
+        Needs a running loop in the main thread. The caller owns the handlers, so
+        a library caller (which passes no ``Interrupt``) keeps its own.
+        """
+        loop = asyncio.get_running_loop()
+        signums = (signal.SIGINT, signal.SIGTERM)
+        for sig in signums:
+            # NotImplementedError: no signal support on this loop (Windows).
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, self.handle_signal)
+
+        def _uninstall() -> None:
+            for sig in signums:
+                with contextlib.suppress(Exception):
+                    loop.remove_signal_handler(sig)
+
+        return _uninstall
+
+
+async def _relay_interrupt(
+    interrupt: Interrupt,
+    stop_event: asyncio.Event,
+    force_event: "asyncio.Event | None" = None,
+) -> None:
+    """Copy *interrupt* onto one run's own events.
+
+    ``stop_event`` stays per run because the run's deadline sets it too, and that
+    must not read as an interrupt. Runs until cancelled.
+    """
+    await interrupt.interrupted.wait()
+    stop_event.set()
+    if force_event is not None:
+        await interrupt.force.wait()
+        force_event.set()

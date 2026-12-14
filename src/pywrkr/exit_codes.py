@@ -15,7 +15,7 @@ Code  Meaning
 3     A ``--fail-on`` baseline regression fired
 4     Only the OTel/Prometheus export failed; the benchmark itself was
       clean
-130   Interrupted (SIGINT)
+130   Interrupted (SIGINT or SIGTERM), in every mode
 ====  =============================================================
 """
 
@@ -26,6 +26,7 @@ from typing import Iterable, Protocol
 __all__ = [
     "EXIT_EXPORT_FAILED",
     "EXIT_FAILED",
+    "EXIT_INTERRUPTED",
     "EXIT_OK",
     "EXIT_REGRESSION",
     "EXIT_THRESHOLD",
@@ -38,6 +39,12 @@ EXIT_FAILED = 1
 EXIT_THRESHOLD = 2
 EXIT_REGRESSION = 3
 EXIT_EXPORT_FAILED = 4
+#: A run stopped by SIGINT or SIGTERM. Both signals give 130 (the shell's value
+#: for SIGINT), not 143 for SIGTERM: a caller that kills a run on a timeout
+#: needs one code for "this was cut short", and the report marks it the same way.
+#: Deliberately not in ``_PRECEDENCE``: an unknown code ranks above every verdict,
+#: so an interrupt is never masked by a threshold or a failed export.
+EXIT_INTERRUPTED = 130
 
 #: Strongest first: an absolute threshold breach beats a relative regression,
 #: which beats a failed run, which beats a failed telemetry export. A failed
@@ -71,6 +78,7 @@ class _StepLike(Protocol):
     total_errors: int
     passed: bool
     export_errors: list[dict[str, str]]
+    interrupted: bool
 
 
 def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
@@ -82,10 +90,14 @@ def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
     * 2 when the target responded but no step passed (no sustainable load).
     * 4 combined in (via :func:`combine_exit_codes`) when any step's metrics
       export failed, so it only decides the code when nothing stronger fired.
+    * 130 when a signal interrupted the ramp. That step's numbers are partial, so
+      it is left out of the verdict above, and 130 outranks every other code.
 
     No steps at all means no sustainable load: 2.
     """
-    items = list(steps)
+    all_items = list(steps)
+    interrupted = EXIT_INTERRUPTED if any(s.interrupted for s in all_items) else EXIT_OK
+    items = [s for s in all_items if not s.interrupted]
     all_failed = bool(items) and all(
         s.total_errors > 0 and s.total_errors >= s.total_requests for s in items
     )
@@ -96,4 +108,4 @@ def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
     else:
         base = EXIT_THRESHOLD
     export = EXIT_EXPORT_FAILED if any(s.export_errors for s in items) else EXIT_OK
-    return combine_exit_codes(base, export)
+    return combine_exit_codes(base, export, interrupted)

@@ -8,7 +8,6 @@ code. Tests only send load to localhost with tiny values.
 import asyncio
 import gzip
 import os
-import signal
 import tempfile
 import time
 import unittest
@@ -20,6 +19,7 @@ from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
 import pywrkr.workers as workers
+from pywrkr.config import Interrupt
 
 # ---------------------------------------------------------------------------
 # wk-10: cache-busting must land in the query, not the fragment
@@ -839,24 +839,16 @@ class TestStopCancelsInflight(AioHTTPTestCase):
         )
 
     async def _run_and_stop(self, force=False):
-        """Start a run, take the events the signal handler would have, stop it."""
-        captured: dict = {}
-
-        def _capture(stop_event, force_event=None):
-            captured["stop"] = stop_event
-            captured["force"] = force_event
-
+        """Start a run, then deliver the interrupt a signal handler would."""
+        interrupt = Interrupt()
         t0 = time.monotonic()
         with patch("sys.stdout", new_callable=StringIO):
-            with patch("pywrkr.workers._setup_signal_handlers", _capture):
-                run = asyncio.create_task(pywrkr.run_benchmark(self._config()))
-                while "stop" not in captured:
-                    await asyncio.sleep(0.01)
-                await asyncio.sleep(0.2)
-                captured["stop"].set()
-                if force:
-                    captured["force"].set()
-                _ = await run
+            run = asyncio.create_task(pywrkr.run_benchmark(self._config(), interrupt=interrupt))
+            await asyncio.sleep(0.5)
+            interrupt.handle_signal()
+            if force:
+                interrupt.handle_signal()
+            _ = await run
         return time.monotonic() - t0
 
     async def test_stop_event_cancels_inflight_requests_within_grace(self):
@@ -874,25 +866,13 @@ class TestStopCancelsInflight(AioHTTPTestCase):
         )
 
 
-class TestSignalEscalation(unittest.IsolatedAsyncioTestCase):
+class TestSignalEscalation(unittest.TestCase):
     """The first signal asks; the second one insists."""
 
-    async def test_first_signal_stops_second_forces(self):
-        from pywrkr.config import _setup_signal_handlers
-
-        stop, force = asyncio.Event(), asyncio.Event()
-        handlers: dict = {}
-
-        class _Loop:
-            def add_signal_handler(self, sig, cb):
-                handlers[sig] = cb
-
-        with patch("pywrkr.config.asyncio.get_running_loop", return_value=_Loop()):
-            _setup_signal_handlers(stop, force)
-
-        handle = handlers[signal.SIGINT]
-        handle()
-        self.assertTrue(stop.is_set())
-        self.assertFalse(force.is_set())
-        handle()
-        self.assertTrue(force.is_set())
+    def test_first_signal_interrupts_second_forces(self):
+        interrupt = Interrupt()
+        interrupt.handle_signal()
+        self.assertTrue(interrupt.interrupted.is_set())
+        self.assertFalse(interrupt.force.is_set())
+        interrupt.handle_signal()
+        self.assertTrue(interrupt.force.is_set())

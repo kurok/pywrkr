@@ -24,11 +24,12 @@ from pywrkr.config import (
     ActiveUsers,
     AutofindConfig,
     BenchmarkConfig,
+    Interrupt,
     RequestCounter,
     StepResult,
     WorkerStats,
     _count_second,
-    _setup_signal_handlers,
+    _relay_interrupt,
     default_step_name,
     fit_rps_per_second,
     loggable_url,
@@ -38,6 +39,7 @@ from pywrkr.config import (
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
     EXIT_FAILED,
+    EXIT_INTERRUPTED,
     EXIT_THRESHOLD,
     combine_exit_codes,
 )
@@ -1509,7 +1511,17 @@ async def _await_workers(
             forced = force_event is not None and force_event.is_set()
             grace = 0.0 if forced else max(0.0, min(timeout_sec, _STOP_GRACE_SECONDS))
             if grace > 0:
-                _, pending = await asyncio.wait(pending, timeout=grace)
+                # A second signal during the grace period ends it at once.
+                grace_end = time.monotonic() + grace
+                while pending and not (force_event is not None and force_event.is_set()):
+                    remaining = grace_end - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    watch = pending.union(waiters[1:])
+                    done, _ = await asyncio.wait(
+                        watch, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    pending -= done
             for task in pending:
                 task.cancel()
             if pending:
@@ -1540,16 +1552,25 @@ async def _finalize_run(
     force_event: "asyncio.Event | None" = None,
     deadline_task: "asyncio.Task | None" = None,
     started_at: str | None = None,
+    interrupt: "Interrupt | None" = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
+
+    *interrupt* says whether a signal (not the run's own deadline) cut the run
+    short: it is read once the workers have stopped, reported as ``interrupted``
+    and combined into the exit code as 130.
 
     *on_complete* receives ``(stats, actual_duration, concurrency)`` — the exact
     numbers this run reported with, so a library caller can build the same
     result the CLI prints rather than re-deriving the duration.
     """
     worker_crashed = False
+    interrupted = False
     try:
         results = await _await_workers(tasks, stop_event, config.timeout_sec, force_event)
+        # Read here, not from stop_event: the deadline sets that too, and a run
+        # that reached its -d is a complete run.
+        interrupted = interrupt is not None and interrupt.interrupted.is_set()
         # Sample end_time immediately after the workers finish, BEFORE tearing
         # down the progress task. The progress/dashboard task sleeps in ~1s
         # increments, so awaiting it can block up to ~1s past the real end of
@@ -1628,6 +1649,7 @@ async def _finalize_run(
             rate_limiter,
             started_at=started_at,
             export_errors=export_errors,
+            interrupted=interrupted,
         )
         summary = streaming.summary() if streaming is not None else None
         if summary:
@@ -1653,7 +1675,13 @@ async def _finalize_run(
     # combine_exit_codes: threshold (2) > regression (3) > failed (1) > export (4).
     codes.append(
         run_baseline_gate(
-            merged, actual_duration, concurrency, config, rate_limiter, started_at=started_at
+            merged,
+            actual_duration,
+            concurrency,
+            config,
+            rate_limiter,
+            started_at=started_at,
+            interrupted=interrupted,
         )
     )
 
@@ -1681,6 +1709,10 @@ async def _finalize_run(
     # the target, so it only decides the exit code of an otherwise clean run.
     if export_errors:
         codes.append(EXIT_EXPORT_FAILED)
+    # Outranks every verdict above: the numbers are partial, so a pass means
+    # nothing, and a caller must see that the run was cut short.
+    if interrupted:
+        codes.append(EXIT_INTERRUPTED)
     exit_code = combine_exit_codes(*codes)
 
     if on_complete is not None:
@@ -1701,6 +1733,7 @@ async def run_benchmark(
     install_signal_handlers: bool = True,
     on_complete: "Callable[[WorkerStats, float, int], None] | None" = None,
     on_snapshot: Callable[[Snapshot], None] | None = None,
+    interrupt: "Interrupt | None" = None,
 ) -> tuple[WorkerStats, int]:
     """Run a fixed-concurrency benchmark and return merged stats with exit code.
 
@@ -1723,9 +1756,30 @@ async def run_benchmark(
     Concurrency notes:
         Workers are distributed across thread groups. Each group shares a
         TCPConnector with a connection limit equal to the number of workers
-        in that group. Signal handlers (SIGINT/SIGTERM) set a stop_event
-        that all workers check between requests.
+        in that group. A SIGINT/SIGTERM sets a stop_event that all workers
+        check between requests; the run then reports what it measured and
+        exits 130. Pass *interrupt* to share one signal state (and one set of
+        handlers, which the caller installs) across several runs; without it
+        the run installs its own handlers unless *install_signal_handlers* is
+        False.
     """
+    if interrupt is None:
+        # No shared state from a caller: this run owns its signal handlers (unless
+        # a library caller asked for none) and tears them down when it ends.
+        own_interrupt = Interrupt()
+        uninstall = own_interrupt.install() if install_signal_handlers else None
+        try:
+            return await run_benchmark(
+                config,
+                on_tick=on_tick,
+                install_signal_handlers=False,
+                on_complete=on_complete,
+                on_snapshot=on_snapshot,
+                interrupt=own_interrupt,
+            )
+        finally:
+            if uninstall is not None:
+                uninstall()
     # Sub-runs (distributed workers, autofind steps) and library callers set
     # _quiet: they own the reporting, so this one stays silent.
     quiet = getattr(config, "_quiet", False)
@@ -1756,12 +1810,11 @@ async def run_benchmark(
         logger.info("  Cookies: %d", len(config.cookies))
     logger.info("")
 
+    # Per run, because the run's own deadline sets stop_event too and that is not
+    # an interrupt. The relay copies a signal onto them.
     stop_event = asyncio.Event()
     force_event = asyncio.Event()
-    if install_signal_handlers:
-        # A library caller must not have the process's SIGINT/SIGTERM handlers
-        # replaced out from under it.
-        _setup_signal_handlers(stop_event, force_event)
+    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
 
     rate_limiter = _create_rate_limiter(config, config.duration)
 
@@ -1880,9 +1933,11 @@ async def run_benchmark(
             force_event=force_event,
             deadline_task=deadline_task,
             started_at=started_at,
+            interrupt=interrupt,
         )
     finally:
         await _cancel_task(deadline_task)
+        await _cancel_task(relay_task)
 
 
 # ---------------------------------------------------------------------------
@@ -1897,6 +1952,7 @@ async def run_user_simulation(
     install_signal_handlers: bool = True,
     on_complete: "Callable[[WorkerStats, float, int], None] | None" = None,
     on_snapshot: Callable[[Snapshot], None] | None = None,
+    interrupt: "Interrupt | None" = None,
 ) -> tuple[WorkerStats, int]:
     """Run a virtual-user load test with ramp-up and think time.
 
@@ -1916,8 +1972,26 @@ async def run_user_simulation(
         All users share a single TCPConnector with
         limit=min(num_users, config.connections). Ramp-up is implemented by
         sleeping between task creation calls, so early users begin sending
-        requests while later users are still being launched.
+        requests while later users are still being launched. Signals behave as
+        in :func:`run_benchmark`.
     """
+    if interrupt is None:
+        # No shared state from a caller: this run owns its signal handlers (unless
+        # a library caller asked for none) and tears them down when it ends.
+        own_interrupt = Interrupt()
+        uninstall = own_interrupt.install() if install_signal_handlers else None
+        try:
+            return await run_user_simulation(
+                config,
+                on_tick=on_tick,
+                install_signal_handlers=False,
+                on_complete=on_complete,
+                on_snapshot=on_snapshot,
+                interrupt=own_interrupt,
+            )
+        finally:
+            if uninstall is not None:
+                uninstall()
     num_users = config.users
     duration = config.duration or 60.0
     quiet = getattr(config, "_quiet", False)
@@ -1952,12 +2026,11 @@ async def run_user_simulation(
                 )
         logger.info("")
 
+    # Per run, because the run's own deadline sets stop_event too and that is not
+    # an interrupt. The relay copies a signal onto them.
     stop_event = asyncio.Event()
     force_event = asyncio.Event()
-    if install_signal_handlers:
-        # A library caller must not have the process's SIGINT/SIGTERM handlers
-        # replaced out from under it.
-        _setup_signal_handlers(stop_event, force_event)
+    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
 
     rate_limiter = _create_rate_limiter(config, duration)
 
@@ -2087,6 +2160,7 @@ async def run_user_simulation(
             force_event=force_event,
             deadline_task=deadline_task,
             started_at=started_at,
+            interrupt=interrupt,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:
@@ -2094,6 +2168,7 @@ async def run_user_simulation(
         # and close the pool if _finalize_run did not already do so.
         stop_event.set()
         await _cancel_task(deadline_task)
+        await _cancel_task(relay_task)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -2104,6 +2179,8 @@ async def run_user_simulation(
         # aclose() is idempotent on both backends, so no "already closed" check.
         await backend.aclose()
         raise
+    finally:
+        await _cancel_task(relay_task)
 
 
 # ---------------------------------------------------------------------------
@@ -2164,6 +2241,12 @@ def _extract_step_result(
 async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     """Auto-ramp load to find maximum sustainable capacity.
 
+    SIGINT/SIGTERM ends the ramp. One handler serves every step (a handler per
+    step used to truncate only the step in flight and carry on). The truncated
+    step is kept in the results with ``interrupted`` set and is left out of the
+    verdict: the summary says the result is inconclusive and the JSON reports no
+    sustainable load, because a half-measured step proves nothing either way.
+
     Starts with start_users, doubles (or multiplies by step_multiplier) each
     step. When a step fails thresholds, binary-searches between the last good
     and first bad user count to refine the answer.
@@ -2197,6 +2280,17 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     logger.info("  Step multiplier: %sx", config.step_multiplier)
     logger.info("")
 
+    interrupt = Interrupt()
+    uninstall = interrupt.install()
+    try:
+        return await _run_autofind(config, started_at, interrupt)
+    finally:
+        uninstall()
+
+
+async def _run_autofind(
+    config: AutofindConfig, started_at: str, interrupt: Interrupt
+) -> list[StepResult]:
     steps: list[StepResult] = []
     last_good: int | None = None
     first_bad: int | None = None
@@ -2227,21 +2321,26 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
             tags={**config.tags, "step_users": str(num_users)},
             _quiet=True,
         )
-        stats, _ = await run_user_simulation(bench_config)
-        return _extract_step_result(
+        stats, _ = await run_user_simulation(bench_config, interrupt=interrupt)
+        step_result = _extract_step_result(
             stats,
             config.step_duration,
             num_users,
             config,
             getattr(bench_config, "_export_errors", None),
         )
+        if interrupt.interrupted.is_set():
+            # Partial numbers: neither a pass nor a fail, so out of the verdict.
+            step_result.interrupted = True
+            step_result.passed = False
+        return step_result
 
     # Phase 1: Exponential ramp-up
     while current_users <= config.max_users:
         logger.info("  Step: testing %d users ...", current_users)
         result = await _run_step(current_users)
         steps.append(result)
-        status = "OK" if result.passed else "FAIL"
+        status = "INTERRUPTED" if result.interrupted else "OK" if result.passed else "FAIL"
         logger.info(
             "  %s rps, p95=%s, err=%s%% -> %s",
             f"{result.rps:.1f}",
@@ -2250,6 +2349,8 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
             status,
         )
 
+        if result.interrupted:
+            break
         if result.passed:
             last_good = current_users
             next_users = int(current_users * config.step_multiplier)
@@ -2276,7 +2377,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
             logger.info("  Refine: testing %d users ...", mid)
             result = await _run_step(mid)
             steps.append(result)
-            status = "OK" if result.passed else "FAIL"
+            status = "INTERRUPTED" if result.interrupted else "OK" if result.passed else "FAIL"
             logger.info(
                 "  %s rps, p95=%s, err=%s%% -> %s",
                 f"{result.rps:.1f}",
@@ -2285,12 +2386,18 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
                 status,
             )
 
+            if result.interrupted:
+                break
             if result.passed:
                 lo = mid
                 last_good = mid
             else:
                 hi = mid
 
+    # An interrupted ramp has no verdict: the last whole step may well have been
+    # sustainable, but the ramp never found where it stops.
+    if any(s.interrupted for s in steps):
+        last_good = None
     print_autofind_summary(steps, last_good)
     if config.json_output:
         _write_autofind_json(config, steps, last_good, started_at)
@@ -2325,6 +2432,9 @@ def _write_autofind_json(
         "max_p95": config.max_p95,
         "step_duration": config.step_duration,
         "max_sustainable_users": max_users,
+        # True when a signal cut the ramp short: max_sustainable_users is then
+        # null (inconclusive), and the last step is partial.
+        "interrupted": any(s.interrupted for s in steps),
         "steps": [
             {
                 "users": s.users,
@@ -2336,6 +2446,7 @@ def _write_autofind_json(
                 "total_requests": s.total_requests,
                 "total_errors": s.total_errors,
                 "passed": s.passed,
+                "interrupted": s.interrupted,
                 # Says whether the p50/p95/p99 above are measurements at all.
                 "measured": s.measured,
                 "latency_samples": s.latency_samples,

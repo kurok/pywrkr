@@ -6699,7 +6699,7 @@ class TestAutofindBinarySearch(unittest.TestCase):
             json_output=None,
         )
 
-        async def _conditional_sim(cfg):
+        async def _conditional_sim(cfg, **kwargs):
             stats = pywrkr.WorkerStats()
             stats.total_requests = 100
             if cfg.users and cfg.users >= fail_at:
@@ -6743,7 +6743,7 @@ class TestAutofindBinarySearch(unittest.TestCase):
             json_output=None,
         )
 
-        async def _mock_sim(cfg):
+        async def _mock_sim(cfg, **kwargs):
             stats = pywrkr.WorkerStats()
             stats.total_requests = 100
             stats.latencies.extend([0.01] * 100)
@@ -6779,7 +6779,7 @@ class TestAutofindBinarySearch(unittest.TestCase):
             json_output=out_path,
         )
 
-        async def _mock_sim(cfg):
+        async def _mock_sim(cfg, **kwargs):
             stats = pywrkr.WorkerStats()
             stats.total_requests = 100
             # Fail at 2 users
@@ -6944,7 +6944,7 @@ class TestAutofindPoolSizing(unittest.TestCase):
     def _capture_step_configs(config):
         captured = []
 
-        async def _sim(cfg):
+        async def _sim(cfg, **kwargs):
             captured.append(cfg)
             stats = pywrkr.WorkerStats()
             stats.total_requests = 100
