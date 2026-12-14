@@ -658,6 +658,69 @@ class TestConvertHar(unittest.TestCase):
             convert_har(self.path, config=config)
         self.assertIn("No requests remained", str(ctx.exception))
 
+    def test_websocket_only_explains_empty_result(self):
+        path = _write_har(_make_har([_make_entry("wss://example.com/feed", status=101)]))
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(ValueError, "No requests remained") as error:
+            convert_har(path)
+        message = str(error.exception)
+        self.assertIn("Skipped 1 of 1", message)
+        self.assertIn("unsupported", message)
+        self.assertIn("wss", message)
+        self.assertNotIn("--include-static", message)
+        self.assertNotIn("--domain", message)
+
+    def test_browser_pseudo_urls_are_silent(self):
+        urls = ["data:image/png;base64,AAAA", "blob:https://example.com/id", "about:blank"]
+        self.har["log"]["entries"].extend(_make_entry(url) for url in urls)
+        path = _write_har(self.har)
+        self.addCleanup(os.unlink, path)
+        with self.assertNoLogs("pywrkr.har_import", "WARNING"):
+            self.assertEqual(convert_har(path, name="shop"), convert_har(self.path, name="shop"))
+
+    def test_inline_data_does_not_mask_websocket_only_traffic(self):
+        entries = [_make_entry("data:text/plain,hello"), _make_entry("wss://example.com/feed")]
+        path = _write_har(_make_har(entries))
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(ValueError, "No requests remained") as error:
+            convert_har(path)
+        message = str(error.exception)
+        self.assertIn("Skipped 1 of 2", message)
+        self.assertIn("wss: 1", message)
+        self.assertNotIn("data:", message)
+        self.assertNotIn("--include-static", message)
+        self.assertNotIn("--domain", message)
+
+    def test_mixed_schemes_warn_once_and_keep_http_output(self):
+        self.har["log"]["entries"].extend(
+            [_make_entry("wss://example.com/private?key=secret", status=101)] * 2
+        )
+        path = _write_har(self.har)
+        self.addCleanup(os.unlink, path)
+        for fmt in ("scenario", "url-file"):
+            with self.subTest(fmt=fmt):
+                expected = convert_har(self.path, output_format=fmt, name="shop")
+                with self.assertLogs("pywrkr.har_import", "WARNING") as logs:
+                    actual = convert_har(path, output_format=fmt, name="shop")
+                self.assertEqual(actual, expected)
+                (warning,) = logs.output
+                self.assertIn("Skipped 2 of 5", warning)
+                self.assertIn("wss", warning)
+                self.assertIn("Kept 2 of 5", warning)
+                self.assertNotIn("private", warning)
+                self.assertNotIn("secret", warning)
+
+    def test_domain_hint_survives_unsupported_schemes(self):
+        self.har["log"]["entries"].append(_make_entry("ws://example.com/feed", status=101))
+        path = _write_har(self.har)
+        self.addCleanup(os.unlink, path)
+        config = HarImportConfig(allowed_domains=["elsewhere.example"])
+        with self.assertRaisesRegex(ValueError, "No requests remained") as error:
+            convert_har(path, config=config)
+        message = str(error.exception)
+        self.assertIn("Skipped 1 of 4", message)
+        self.assertIn("--domain was", message)
+
     def test_convert_unknown_format(self):
         with self.assertRaises(ValueError):
             convert_har(self.path, output_format="xml")
