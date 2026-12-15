@@ -730,6 +730,9 @@ def _field_number(data: dict, key: str, default: float = 0) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number, got {type(value).__name__}")
+    if isinstance(value, float) and not math.isfinite(value):
+        # int(inf) is an OverflowError, which the caller does not expect.
+        raise ValueError(f"{key} must be a finite number, got {value}")
     return value
 
 
@@ -756,6 +759,9 @@ def _deserialize_stats(data: dict) -> WorkerStats:
     ws.extract_failures = int(_field_number(data, "extract_failures"))
     ws.template_errors = int(_field_number(data, "template_errors"))
     ws.crashed_workers = int(_field_number(data, "crashed_workers"))
+    if ws.crashed_workers < 0:
+        # It would cancel out another worker's crash in the merged total.
+        raise ValueError(f"crashed_workers must not be negative, got {ws.crashed_workers}")
     lat_items = _field_sequence(data, "latencies")
     lat_seen = int(_field_number(data, "latencies_total_seen", len(lat_items)))
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)

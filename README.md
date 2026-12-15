@@ -564,7 +564,7 @@ partial, the exit code is `130`), `false` otherwise, including a run that simply
 flight), and in an `--autofind` file it is set on the truncated step, with `max_sustainable_users`
 `null`. `schema_version` stays 1.
 
-`crashed_workers` is always present: the number of connections or virtual users that ended with an unexpected exception. Their remaining load was not sent and `total_errors` does not include them. Any value above 0 makes the run exit `1` or stronger. A distributed master adds up its workers' counts; a worker too old to report one counts as 0.
+`crashed_workers` is always present, except in an `--autofind` file: the number of connections or virtual users that ended with an unexpected exception. In a `--url-file` file it is on each endpoint, not at the top level. Their remaining load was not sent and `total_errors` does not include them. Any value above 0 makes the run exit `1` or stronger. A distributed master adds up its workers' counts; a worker too old to report one counts as 0.
 
 `export_errors` is always present: `[]` when every configured export succeeded (or none was
 configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "...",

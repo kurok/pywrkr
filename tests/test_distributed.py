@@ -1318,6 +1318,21 @@ class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "crashed_workers"):
             _deserialize_stats(payload)
 
+    def test_negative_crash_count_is_rejected(self):
+        payload = _serialize_stats(WorkerStats())
+        payload["crashed_workers"] = -1
+        with self.assertRaisesRegex(ValueError, "crashed_workers must not be negative"):
+            _deserialize_stats(payload)
+
+    def test_non_finite_number_is_rejected_by_name(self):
+        for key in ("crashed_workers", "total_requests", "latencies_total_seen"):
+            for value in (float("inf"), float("-inf"), float("nan")):
+                with self.subTest(key=key, value=value):
+                    payload = _serialize_stats(WorkerStats())
+                    payload[key] = value
+                    with self.assertRaisesRegex(ValueError, f"{key} must be a finite number"):
+                        _deserialize_stats(payload)
+
     def test_a_worker_that_does_not_report_a_count_reads_as_zero(self):
         payload = _serialize_stats(WorkerStats())
         payload.pop("crashed_workers", None)
