@@ -16,8 +16,7 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-import pywrkr
-from pywrkr.api import Result
+from pywrkr.api import Result, arun
 from pywrkr.config import (
     BenchmarkConfig,
     WorkerStats,
@@ -223,9 +222,7 @@ class TestWorkersCountCompletionSecond(unittest.IsolatedAsyncioTestCase):
 class TestResultAndJson(unittest.IsolatedAsyncioTestCase):
     async def test_result_matches_to_dict_and_sums_to_total(self):
         async with TestServer(_app()) as server:
-            result = await pywrkr.arun(
-                f"http://127.0.0.1:{server.port}/", connections=2, duration=2
-            )
+            result = await arun(f"http://127.0.0.1:{server.port}/", connections=2, duration=2)
         self.assertEqual(result.rps_per_second, result.to_dict()["rps_per_second"])
         self.assertEqual(sum(result.rps_per_second), result.total_requests)
         self.assertEqual(json.loads(result.to_json())["schema_version"], 1)
