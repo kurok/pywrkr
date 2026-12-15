@@ -570,7 +570,7 @@ use `rps_per_second`. Each `--url-file` endpoint entry carries both keys. `schem
 
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
 removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
-before a key existed simply lack it (`pywrkr compare` skips fields missing from either file).
+before a key existed simply lack it (`pywrkr compare` leaves such fields out of the table rows; a `--fail-on` rule on a missing field fails with exit 3, see the `--fail-on` section).
 
 ### Exit codes
 

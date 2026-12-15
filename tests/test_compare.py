@@ -312,6 +312,14 @@ class TestCompareMath(unittest.TestCase):
         self.assertIn("missing from the current run", verdict.reason)
         self.assertIn("login", verdict.reason)
 
+    def test_existing_step_without_the_field_lists_its_fields(self):
+        report = compare_results(BASE, BASE, [parse_fail_on("step:checkout.p95 > +10%")])
+        reason = report.verdicts[0].reason
+        self.assertFalse(report.verdicts[0].evaluated)
+        self.assertIn("step checkout has no p95 field", reason)
+        self.assertIn("fields: count", reason)
+        self.assertNotIn("steps in that run", reason)
+
     def test_run_without_steps_says_none(self):
         current = variant()
         del current["step_stats"]

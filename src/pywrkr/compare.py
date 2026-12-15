@@ -591,10 +591,20 @@ def _evaluate(
     if before is None or after is None:
         side = "baseline" if before is None else "current"
         reason = f"not evaluated: {rule.metric} missing from the {side} run"
-        if _split_step_metric(rule.metric) is not None and side_doc is not None:
-            steps = [m for m in known_metrics(side_doc[side]) if m.startswith(_STEP_PREFIX)]
-            names = sorted({m[len(_STEP_PREFIX) :].rsplit(".", 1)[0] for m in steps})
-            reason += f" (steps in that run: {', '.join(names) if names else 'none'})"
+        split = _split_step_metric(rule.metric)
+        if split is not None and side_doc is not None:
+            step_name, field_name = split
+            stats = (side_doc[side].get("step_stats") or {}).get(step_name)
+            if isinstance(stats, dict):
+                fields = sorted(f for f in stats if f in _STEP_FIELDS)
+                reason = (
+                    f"not evaluated: step {step_name} has no {field_name} field in the "
+                    f"{side} run (fields: {', '.join(fields) if fields else 'none'})"
+                )
+            else:
+                steps = [m for m in known_metrics(side_doc[side]) if m.startswith(_STEP_PREFIX)]
+                names = sorted({m[len(_STEP_PREFIX) :].rsplit(".", 1)[0] for m in steps})
+                reason += f" (steps in that run: {', '.join(names) if names else 'none'})"
         return Verdict(rule, delta, True, reason, evaluated=False)
 
     absolute = after - before
