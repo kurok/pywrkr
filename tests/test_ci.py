@@ -592,6 +592,51 @@ class TestSummaryCommand(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 64)
         self.assertIn("--fail-on requires --baseline", err.getvalue())
 
+    def _write(self, name, doc, raw=None):
+        path = os.path.join(self.dir, name)
+        text = json.dumps(doc)
+        if raw is not None:
+            text = text.replace('"@@"', raw)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def test_the_heading_does_not_print_credentials_from_url_host(self):
+        for host in ("http://user:PASSWORD@h.example", "user:PASSWORD@h.example"):
+            config = make_results()["config"] | {"url_host": host}
+            path = self._write("creds.json", make_results(config=config))
+            with patch("sys.stdout", new_callable=StringIO) as out:
+                _run_summary(_build_summary_parser().parse_args([path]))
+            self.assertNotIn("PASSWORD", out.getvalue())
+            self.assertIn("h.example", out.getvalue())
+
+    def test_a_non_finite_value_fails_a_threshold(self):
+        for token in ("-Infinity", "NaN", "Infinity"):
+            doc = make_results(percentiles={"p95": "@@"}, latency={"mean": 0.05})
+            path = self._write("inf.json", doc, raw=token)
+            with (
+                self.subTest(token=token),
+                patch("sys.stdout", new_callable=StringIO),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                _run_summary(
+                    _build_summary_parser().parse_args([path, "--threshold", "p95 < 500ms"])
+                )
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_a_malformed_step_stats_is_a_usage_error_as_results_and_as_baseline(self):
+        bad = self._write("bad.json", make_results(step_stats={"a": 1}))
+        for argv in ([bad], [self.results, "--baseline", bad, "--fail-on", "p95 > +10%"]):
+            with (
+                self.subTest(argv=len(argv)),
+                patch("sys.stdout", new_callable=StringIO),
+                patch("sys.stderr", new_callable=StringIO) as err,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                _run_summary(_build_summary_parser().parse_args(argv))
+            self.assertEqual(ctx.exception.code, 64)
+            self.assertIn("step_stats", err.getvalue())
+
     def test_a_missing_results_file_is_a_usage_error(self):
         args = _build_summary_parser().parse_args([os.path.join(self.dir, "nope.json")])
         with patch("sys.stderr", new_callable=StringIO), self.assertRaises(SystemExit) as ctx:

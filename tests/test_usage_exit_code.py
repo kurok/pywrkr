@@ -679,3 +679,47 @@ def test_url_file_with_baseline_flags_exits_64_and_sends_nothing(counting_server
     assert proc.returncode == 64, proc.stdout + proc.stderr
     assert handler.hits == 0
     assert not (tmp_path / "base.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# Unusable values in a baseline file (#434)
+# ---------------------------------------------------------------------------
+
+
+def _baseline_doc(**overrides):
+    doc = {
+        "schema_version": 1,
+        "duration_sec": 1.0,
+        "total_requests": 10,
+        "total_errors": 0,
+        "requests_per_sec": 10.0,
+        "latency": {"mean": 0.01},
+        "percentiles": {"p95": 0.02},
+        "config": {"url_host": "127.0.0.1", "connections": 1},
+    }
+    doc.update(overrides)
+    return doc
+
+
+@pytest.mark.parametrize("steps", [[1], {"a": 1}], ids=["list", "block-not-object"])
+def test_baseline_with_malformed_step_stats_exits_64_before_any_request(
+    counting_server, tmp_path, steps
+):
+    url, handler = counting_server
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps(_baseline_doc(step_stats=steps)))
+    proc = cli(url, "-n", "5", "--baseline", str(path), "--fail-on", "p95 > +10%")
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert handler.hits == 0
+    assert "Traceback" not in proc.stderr
+    assert "step_stats" in proc.stderr
+    assert len(proc.stderr.strip().splitlines()) == 1
+
+
+def test_run_time_gate_with_a_nan_baseline_exits_3(server, tmp_path):
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps(_baseline_doc(percentiles={"p95": "@@"})).replace('"@@"', "NaN"))
+    proc = cli(server, "-n", "5", "--baseline", str(path), "--fail-on", "p95 > +10%")
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "[UNKNOWN] p95" in proc.stdout
+    assert "Traceback" not in proc.stderr

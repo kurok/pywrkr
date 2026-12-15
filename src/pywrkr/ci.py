@@ -18,7 +18,9 @@ from typing import Any, Callable, Iterable, Sequence
 
 from pywrkr.compare import (
     ComparisonReport,
+    config_value,
     format_value,
+    malformed_result_field,
     metric_unit,
     metric_value,
     percentile_sample_note,
@@ -144,7 +146,7 @@ def render_markdown(
     lines.append("")
 
     config = results.get("config") or {}
-    descriptors = [d for d in (target or config.get("url_host"), config.get("mode")) if d]
+    descriptors = [d for d in (target or config_value(config, "url_host"), config.get("mode")) if d]
     if config.get("users"):
         descriptors.append(f"{config['users']} users")
     elif config.get("connections"):
@@ -269,6 +271,9 @@ def load_results(path: str) -> dict:
         data: Any = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
+    malformed = malformed_result_field(data)
+    if malformed is not None:
+        raise ValueError(f"{path}: has a malformed {malformed!r}")
     return data
 
 

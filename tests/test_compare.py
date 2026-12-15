@@ -1395,3 +1395,250 @@ class TestAveragedBaselineUnion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Unusable values in a results file (#434)
+# ---------------------------------------------------------------------------
+
+_TOKEN = "@@TOKEN@@"
+#: What Python's json reads as a number that is not a finite float.
+_NON_FINITE = ["NaN", "Infinity", "-Infinity", "1e999", "9" * 400]
+#: A dummy credential; it must never appear in any output.
+_SECRET = "PASSWORD"
+
+
+def write_raw(doc, token, directory):
+    """Write *doc* with every ``"@@TOKEN@@"`` string replaced by the raw JSON *token*."""
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".json", delete=False, dir=directory, encoding="utf-8"
+    )
+    handle.write(json.dumps(doc).replace(f'"{_TOKEN}"', token))
+    handle.close()
+    return handle.name
+
+
+class _CompareCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_compare(self, *argv):
+        args = _build_compare_parser().parse_args(list(argv))
+        out, err = StringIO(), StringIO()
+        with (
+            self.assertRaises(SystemExit) as ctx,
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            _run_compare(args)
+        return ctx.exception.code, out.getvalue(), err.getvalue()
+
+    def write(self, doc):
+        return write_json(doc, self.tmp.name)
+
+
+class TestNonFiniteValues(_CompareCli):
+    """NaN, Infinity and out-of-range numbers are not measured, so a rule on them fails."""
+
+    def test_baseline_p95_is_unknown_not_a_pass(self):
+        current = self.write(BASE)
+        for token in _NON_FINITE:
+            with self.subTest(token=token[:12]):
+                base = write_raw(variant(**{"percentiles.p95": _TOKEN}), token, self.tmp.name)
+                code, out, _ = self.run_compare(base, current, "--fail-on", "p95 > +10%")
+                self.assertEqual(code, EXIT_REGRESSION)
+                self.assertIn("[UNKNOWN] p95", out)
+                self.assertNotIn("[PASS]", out)
+
+    def test_current_p95_is_unknown_not_a_pass(self):
+        for token in _NON_FINITE:
+            with self.subTest(token=token[:12]):
+                cur = write_raw(variant(**{"percentiles.p95": _TOKEN}), token, self.tmp.name)
+                code, out, _ = self.run_compare(self.write(BASE), cur, "--fail-on", "p95 > +10%")
+                self.assertEqual(code, EXIT_REGRESSION)
+                self.assertIn("[UNKNOWN] p95", out)
+
+    def test_other_metrics_are_unknown_too(self):
+        cases = [
+            ("requests_per_sec", "rps < -10%"),
+            ("total_errors", "total_errors > +10%"),
+            ("total_errors", "error_rate > +10%"),
+        ]
+        for key, rule in cases:
+            with self.subTest(key=key, rule=rule):
+                base = write_raw(variant(**{key: _TOKEN}), "NaN", self.tmp.name)
+                code, out, _ = self.run_compare(base, self.write(BASE), "--fail-on", rule)
+                self.assertEqual(code, EXIT_REGRESSION)
+                self.assertIn("[UNKNOWN]", out)
+
+    def test_step_error_rate_with_valid_counts_is_unknown(self):
+        steps = {"a": {"count": 100, "errors": 1, "error_rate": _TOKEN}}
+        base = write_raw(variant(step_stats=steps), "NaN", self.tmp.name)
+        cur = self.write(variant(step_stats={"a": {"count": 100, "errors": 1, "error_rate": 1.0}}))
+        code, out, _ = self.run_compare(base, cur, "--fail-on", "step:a.error_rate > +10%")
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("[UNKNOWN] step:a.error_rate", out)
+
+    def test_step_metric_value_does_not_fall_back_for_a_stored_nan(self):
+        doc = variant(step_stats={"a": {"count": 100, "errors": 50}})
+        doc["step_stats"]["a"]["error_rate"] = float("nan")
+        self.assertIsNone(metric_value(doc, "step:a.error_rate"))
+        del doc["step_stats"]["a"]["error_rate"]  # absent: the fallback still applies
+        self.assertAlmostEqual(metric_value(doc, "step:a.error_rate"), 50.0)
+
+    def test_json_format_is_valid_json_with_null(self):
+        base = write_raw(variant(**{"percentiles.p95": _TOKEN}), "NaN", self.tmp.name)
+        code, out, _ = self.run_compare(
+            base, self.write(BASE), "--fail-on", "p95 > +10%", "--format", "json"
+        )
+        self.assertEqual(code, EXIT_REGRESSION)
+
+        def reject(name):
+            raise AssertionError(f"{name} in the output")
+
+        payload = json.loads(out, parse_constant=reject)
+        row = next(m for m in payload["metrics"] if m["metric"] == "p95")
+        self.assertIsNone(row["baseline"])
+
+    def test_a_non_finite_value_without_a_rule_is_shown_as_missing(self):
+        base = write_raw(variant(**{"percentiles.p95": _TOKEN}), "NaN", self.tmp.name)
+        code, out, _ = self.run_compare(base, self.write(BASE))
+        self.assertEqual(code, 0)
+        self.assertNotIn("nan", out.lower())
+
+    def test_metric_value_refuses_non_finite_numbers(self):
+        for value in (float("nan"), float("inf"), float("-inf"), 10**400):
+            with self.subTest(value=str(value)[:10]):
+                self.assertIsNone(metric_value(variant(**{"percentiles.p95": value}), "p95"))
+
+
+class TestNonFiniteAverage(unittest.TestCase):
+    """One bad run makes the metric unmeasured in the average, whatever the order."""
+
+    @staticmethod
+    def _with_steps(steps):
+        doc = variant()
+        doc["step_stats"] = steps
+        return doc
+
+    def test_nan_in_the_first_and_in_the_last_file(self):
+        for position in (0, 2):
+            with self.subTest(position=position):
+                docs = [variant(), variant(), variant()]
+                docs[position]["percentiles"]["p95"] = float("nan")
+                merged = average_results(docs)
+                self.assertIsNone(metric_value(merged, "p95"))
+                self.assertAlmostEqual(merged["percentiles"]["p99"], 0.12)
+
+    def test_infinity_is_not_averaged_in(self):
+        merged = average_results([variant(**{"percentiles.p95": float("-inf")}), variant()])
+        self.assertIsNone(metric_value(merged, "p95"))
+
+    def test_nan_total_errors_leaves_error_rate_unmeasured(self):
+        merged = average_results([variant(), variant(**{"total_errors": float("nan")})])
+        self.assertIsNone(metric_value(merged, "error_rate"))
+
+    def test_nan_step_count_leaves_the_pooled_step_error_rate_unmeasured(self):
+        steps = [
+            {"a": {"count": 10, "errors": 5, "error_rate": 50.0}},
+            {"a": {"count": float("nan"), "errors": 0, "error_rate": 0.0}},
+        ]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertIn("error_rate", merged["step_stats"]["a"])
+        self.assertIsNone(merged["step_stats"]["a"]["error_rate"])
+        self.assertIsNone(metric_value(merged, "step:a.error_rate"))
+
+    def test_a_key_missing_from_one_file_is_still_averaged_over_the_others(self):
+        first = variant()
+        del first["percentiles"]["p95"]
+        merged = average_results([first, variant(**{"percentiles.p95": 0.2})])
+        self.assertAlmostEqual(merged["percentiles"]["p95"], 0.2)
+
+
+class TestMalformedShape(_CompareCli):
+    BAD_STEPS = [[1], "x", {"a": 1}]
+
+    def test_step_stats_of_the_wrong_type_is_rejected_by_both_loaders(self):
+        for steps in self.BAD_STEPS:
+            with self.subTest(steps=steps):
+                path = self.write(variant(step_stats=steps))
+                with self.assertRaisesRegex(ResultsError, "step_stats"):
+                    load_results(path)
+                with self.assertRaisesRegex(ResultsError, "step_stats"):
+                    load_baseline(path)
+
+    def test_baseline_runs_of_the_wrong_type_is_rejected_for_a_single_run(self):
+        for value in ("x", 0, True, 1.5):
+            with self.subTest(value=value):
+                path = self.write(variant(baseline_runs=value))
+                with self.assertRaisesRegex(ResultsError, "baseline_runs"):
+                    load_results(path)
+
+    def test_compare_exits_64_for_either_side(self):
+        good = self.write(BASE)
+        for steps in self.BAD_STEPS:
+            bad = self.write(variant(step_stats=steps))
+            for argv in ([bad, good], [good, bad]):
+                with self.subTest(steps=steps, bad_first=argv[0] == bad):
+                    code, _, err = self.run_compare(*argv, "--fail-on", "p95 > +10%")
+                    self.assertEqual(code, EXIT_USAGE)
+                    self.assertIn("step_stats", err)
+                    self.assertNotIn("Traceback", err)
+
+    def test_null_and_absent_step_stats_still_load(self):
+        self.assertIsNone(load_results(self.write(variant(step_stats=None)))["step_stats"])
+        absent = variant()
+        del absent["step_stats"]
+        self.assertNotIn("step_stats", load_results(self.write(absent)))
+
+
+class TestCredentialsInUrlHost(_CompareCli):
+    """pywrkr 1.6.0 recorded url_host with userinfo: it must not be printed (#434)."""
+
+    HOSTS = [
+        f"http://user:{_SECRET}@other.example.com",
+        f"user:{_SECRET}@other.example.com",
+        f"http://u/x:{_SECRET}@other.example.com",
+        ["list", _SECRET],
+        {"k": _SECRET},
+    ]
+
+    def _all_formats(self, *paths, extra=()):
+        outputs = []
+        for fmt in ("table", "markdown", "json"):
+            code, out, err = self.run_compare(*paths, "--format", fmt, *extra)
+            outputs.append((fmt, out + err))
+        return outputs
+
+    def test_single_file_on_either_side(self):
+        current = self.write(BASE)
+        for host in self.HOSTS:
+            bad = self.write(variant(**{"config.url_host": host}))
+            for first, second in ((bad, current), (current, bad)):
+                for fmt, text in self._all_formats(first, second):
+                    with self.subTest(host=str(host)[:25], fmt=fmt, bad_first=first == bad):
+                        self.assertNotIn(_SECRET, text)
+
+    def test_glob_whose_files_disagree(self):
+        current = self.write(BASE)
+        for n, host in enumerate(self.HOSTS):
+            directory = os.path.join(self.tmp.name, f"runs{n}")
+            os.makedirs(directory)
+            for h in (host, "api.example.com"):
+                write_json(variant(**{"config.url_host": h}), directory)
+            for fmt, text in self._all_formats(os.path.join(directory, "*.json"), current):
+                with self.subTest(host=str(host)[:25], fmt=fmt):
+                    self.assertNotIn(_SECRET, text)
+
+    def test_a_different_host_is_still_reported_by_its_host_only(self):
+        base = self.write(variant(**{"config.url_host": f"user:{_SECRET}@other.example.com"}))
+        _, out, _ = self.run_compare(base, self.write(BASE))
+        self.assertIn("other.example.com", out)
+        self.assertIn("api.example.com", out)
+
+    def test_a_1_6_0_baseline_for_the_same_host_does_not_warn(self):
+        base = self.write(variant(**{"config.url_host": f"user:{_SECRET}@api.example.com"}))
+        code, out, _ = self.run_compare(base, self.write(BASE), "--strict-config")
+        self.assertEqual(code, 0)
+        self.assertNotIn("url_host", out)
