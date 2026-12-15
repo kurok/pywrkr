@@ -570,7 +570,7 @@ use `rps_per_second`. Each `--url-file` endpoint entry carries both keys. `schem
 
 **Compatibility policy.** New keys are additive; `schema_version` is bumped only when a key is
 removed, renamed or changes meaning. Readers must ignore keys they do not know, and files written
-before a key existed simply lack it (`pywrkr compare` skips fields missing from either file).
+before a key existed simply lack it (`pywrkr compare` leaves such fields out of the table rows; a `--fail-on` rule on a missing field fails with exit 3, see the `--fail-on` section).
 
 ### Exit codes
 
@@ -579,7 +579,7 @@ before a key existed simply lack it (`pywrkr compare` skips fields missing from 
 | `0` | Clean run |
 | `1` | The run failed after it started: every request failed, a worker crashed, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
-| `3` | Baseline regression (`--fail-on` fired) |
+| `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
 | `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
@@ -902,13 +902,22 @@ Note the asymmetry for `error_rate`: `+0.5` is half a percentage point, while `+
 *relative* to the baseline error rate.
 
 **Exit codes:** `0` no regression · `2` an absolute `--threshold` was breached · `3` a `--fail-on`
-rule fired · `64` usage or schema error (a bad flag, a missing or invalid file). When both a threshold and a regression fire, `2` wins. The
+rule fired or could not be evaluated · `64` usage or schema error (a bad flag, a missing or invalid file). When both a threshold and a regression fire, `2` wins. The
 full table, including `4` for a failed metrics export, is under [Exit codes](#exit-codes).
 
 **A threshold on a metric the run did not produce fails.** If nothing was measured there is no p95,
 and a gate that goes green because it found nothing to check is worse than no gate — the table
 prints `not measured` and the run exits `2`. A genuine zero is still a zero: a run with requests and
 no errors passes `error_rate < 1%`.
+
+**A `--fail-on` rule that cannot be evaluated fails too.** If the baseline or the current run has
+no such metric (a `step:checkout.mean` rule against runs without a `checkout` step, a percentile
+that was not recorded), the rule is shown as `[UNKNOWN]`, the summary says how many rules could not
+be evaluated, and the exit code is `3`. `OK: all N rule(s) passed` is printed only when every rule
+was checked and passed. The JSON output marks each rule `"status": "pass"`, `"fail"` or `"unknown"`
+(unknown rules also have `"regressed": true`). A relative rule against a baseline of 0 is still
+evaluated: 0 to 0 is `+0.00%` and passes, and 0 to any other value is an infinite change (`+inf%` or
+`-inf%`) that fires only when it goes in the rule's direction.
 
 **Output formats:** `--format markdown` produces a table ready to paste into a PR comment;
 `--format json` gives a machine-readable verdict. (On the main command the flag is

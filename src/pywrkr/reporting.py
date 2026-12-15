@@ -1908,9 +1908,9 @@ def run_baseline_gate(
 
     Returns:
         An exit code: 0 when there is nothing to do or nothing regressed,
-        ``EXIT_REGRESSION`` when a ``--fail-on`` rule fired, ``EXIT_FAILED``
-        when the baseline could not be read or written after the run, or the
-        configs differ under ``--strict-config``. The baseline is also
+        ``EXIT_REGRESSION`` when a ``--fail-on`` rule fired or could not be
+        evaluated, ``EXIT_FAILED`` when the baseline could not be read or
+        written after the run, or the configs differ under ``--strict-config``. The baseline is also
         validated up front (``EXIT_USAGE``) so that is the rare case.
     """
     if not config.save_baseline and not config.baseline:

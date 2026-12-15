@@ -736,7 +736,7 @@ Examples:
   # Ready to paste into a PR comment
   pywrkr compare base.json cur.json --fail-on 'p95 > +10%%' --format markdown
 
-Exit codes: 0 = no regression, 3 = a --fail-on rule fired,
+Exit codes: 0 = no regression, 3 = a --fail-on rule fired or could not be evaluated,
 64 = bad command line, missing or invalid file,
 1 = --strict-config and the run configurations differ.
 """,
@@ -810,7 +810,8 @@ Examples:
   pywrkr summary results.json --baseline .perf/baseline.json --fail-on 'p95 > +10%%'
 
 Exit codes: 0 = all checks passed, 2 = a threshold was breached,
-3 = a --fail-on rule fired, 64 = bad command line, missing or invalid file.
+3 = a --fail-on rule fired or could not be evaluated,
+64 = bad command line, missing or invalid file.
 """,
     )
     parser.add_argument("results", help="Results file written by --json")

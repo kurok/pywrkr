@@ -207,6 +207,34 @@ class TestRenderMarkdown(unittest.TestCase):
         both = ci.render_markdown(results, red, comparison)
         self.assertIn("breached and a regression", both)
 
+    def test_a_fired_rule_is_not_hidden_by_an_unknown_one(self):
+        baseline = make_results(percentiles={"p95": 0.01})
+        comparison = compare_results(
+            baseline,
+            make_results(),
+            [parse_fail_on("p95 > +10%"), parse_fail_on("step:checkout.mean > +5ms")],
+        )
+        line = ci._verdict_line([], comparison)
+        self.assertIn("1 baseline rule(s) fired", line)
+        self.assertIn("1 baseline rule(s) could not be evaluated", line)
+
+    def test_a_breach_with_only_an_unknown_rule_does_not_claim_a_regression(self):
+        results = make_results()
+        red = ci.evaluate_from_results(results, [parse_threshold("p95 < 5ms")])
+        comparison = compare_results(results, results, [parse_fail_on("step:checkout.mean > +5ms")])
+        line = ci._verdict_line(red, comparison)
+        self.assertIn("1 threshold(s) breached", line)
+        self.assertIn("could not be evaluated", line)
+        self.assertNotIn("regression was detected", line)
+
+    def test_an_unevaluated_rule_is_shown_and_fails(self):
+        results = make_results()
+        comparison = compare_results(results, results, [parse_fail_on("step:checkout.mean > +5ms")])
+        body = ci.render_markdown(results, [], comparison)
+        self.assertIn("⚠️ `step:checkout.mean > +5ms`", body)
+        self.assertIn("could not be evaluated", body)
+        self.assertNotIn("**Passed:**", body)
+
     def test_the_comparison_table_is_rendered(self):
         results = make_results()
         baseline = make_results(percentiles={"p95": 0.10, "p50": 0.04, "p99": 0.3})
@@ -446,6 +474,20 @@ class TestSummaryCommand(unittest.TestCase):
         with patch("sys.stdout", new_callable=StringIO), self.assertRaises(SystemExit) as ctx:
             _run_summary(self.parse("--threshold", "p95 < 5ms"))
         self.assertEqual(ctx.exception.code, 2)
+
+    def test_an_unevaluable_rule_exits_three(self):
+        baseline = os.path.join(self.dir, "baseline.json")
+        with open(baseline, "w", encoding="utf-8") as handle:
+            json.dump(make_results(), handle)
+        with (
+            patch("sys.stdout", new_callable=StringIO) as out,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            _run_summary(
+                self.parse("--baseline", baseline, "--fail-on", "step:checkout.mean > +5ms")
+            )
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("could not be evaluated", out.getvalue())
 
     def test_a_regression_exits_three(self):
         baseline = os.path.join(self.dir, "baseline.json")

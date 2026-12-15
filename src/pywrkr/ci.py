@@ -199,7 +199,7 @@ def render_markdown(
         if comparison.verdicts:
             lines.append("")
             for verdict in comparison.verdicts:
-                mark = "❌" if verdict.regressed else "✅"
+                mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
     for err in results.get("export_errors") or ():
@@ -222,13 +222,27 @@ def _verdict_line(
 ) -> str:
     """The one line a reviewer actually reads."""
     breached = [o for o in outcomes if not o.passed]
-    regressed = bool(comparison is not None and comparison.regressed)
-    if breached and regressed:
-        return f"**Failed:** {len(breached)} threshold(s) breached and a regression was detected."
+    unknown = comparison.unevaluated if comparison is not None else 0
+    fired = (
+        sum(1 for v in comparison.verdicts if v.regressed) - unknown
+        if comparison is not None
+        else 0
+    )
+    parts = []
     if breached:
-        return f"**Failed:** {len(breached)} threshold(s) breached."
-    if regressed:
+        parts.append(f"{len(breached)} threshold(s) breached")
+    if fired:
+        parts.append(f"{fired} baseline rule(s) fired")
+    if unknown:
+        parts.append(
+            f"{unknown} baseline rule(s) could not be evaluated (metric missing from a run)"
+        )
+    if fired and not breached and not unknown:
         return "**Failed:** performance regressed against the baseline."
+    if breached and fired and not unknown:
+        return f"**Failed:** {len(breached)} threshold(s) breached and a regression was detected."
+    if parts:
+        return "**Failed:** " + ", ".join(parts) + "."
     if outcomes or comparison is not None:
         return "**Passed:** all checks green."
     return "_No thresholds or baseline configured — reporting only._"
