@@ -457,6 +457,34 @@ def load_baseline(spec: str) -> tuple[dict, list[str]]:
     return merged, paths
 
 
+def _recorded(cfg: Any, name: str) -> bool:
+    """Whether *cfg* holds a comparable value for the config field *name*."""
+    if not isinstance(cfg, dict) or name not in cfg:
+        return False
+    # threads=None means "does not apply to this mode", not a value to compare.
+    return not (name == "threads" and cfg[name] is None)
+
+
+def _differ_prefix(name: str) -> str:
+    """Start of the line saying the baseline files disagree on *name*."""
+    return f"baseline files differ in {name}:"
+
+
+def _merge_config(runs: Sequence[dict]) -> "dict | None":
+    """The first run's config, with fields it did not record taken from later runs."""
+    first = runs[0].get("config")
+    merged = dict(first) if isinstance(first, dict) else {}  # copy: never mutate the input
+    for name in _CONFIG_FIELDS:
+        if _recorded(merged, name):
+            continue
+        for run in runs[1:]:
+            cfg = run.get("config")
+            if isinstance(cfg, dict) and _recorded(cfg, name):
+                merged[name] = cfg[name]
+                break
+    return merged or None
+
+
 def _baseline_config_differences(runs: Sequence[dict], paths: Sequence[str]) -> list[str]:
     """One line per config field on which the baseline files disagree.
 
@@ -468,11 +496,9 @@ def _baseline_config_differences(runs: Sequence[dict], paths: Sequence[str]) -> 
         groups: list[tuple[Any, list[str]]] = []
         for path, run in zip(paths, runs):
             cfg = run.get("config")
-            if not isinstance(cfg, dict) or name not in cfg:
+            if not isinstance(cfg, dict) or not _recorded(cfg, name):
                 continue  # unrecorded cannot differ
             value = cfg[name]
-            if name == "threads" and value is None:
-                continue
             for seen, files in groups:
                 if seen == value:
                     files.append(path)
@@ -481,7 +507,7 @@ def _baseline_config_differences(runs: Sequence[dict], paths: Sequence[str]) -> 
                 groups.append((value, [path]))
         if len(groups) > 1:
             parts = ", ".join(f"{value!r} ({', '.join(files)})" for value, files in groups)
-            lines.append(f"baseline files differ in {name}: {parts}")
+            lines.append(f"{_differ_prefix(name)} {parts}")
     return lines
 
 
@@ -590,9 +616,11 @@ def average_results(runs: Sequence[dict]) -> dict:
 
     Only the numeric metrics comparison can address are averaged, over the union
     of the keys the runs recorded: a step or percentile that only some runs have
-    is averaged over those runs. Everything else (timeline, status codes, config
-    snapshot) is taken from the first run, which is enough to describe what the
-    baseline was.
+    is averaged over those runs. Everything else (timeline, status codes) is taken
+    from the first run, which is enough to describe what the baseline was. The
+    config snapshot is the first run's, with fields it did not record filled in
+    from later runs. Fields on which the runs disagree are listed in
+    ``baseline_config_warnings``.
     """
     if not runs:
         raise ResultsError("Cannot average an empty set of baseline runs")
@@ -610,6 +638,12 @@ def average_results(runs: Sequence[dict]) -> dict:
                 merged[key] = step_stats
             continue
         merged[key] = _average_node(present)
+    config = _merge_config(runs)
+    if config is not None:
+        merged["config"] = config
+    differing = _baseline_config_differences(runs, [f"run {i}" for i in range(1, len(runs) + 1)])
+    if differing:
+        merged["baseline_config_warnings"] = differing
     merged["baseline_runs"] = len(runs)
     return merged
 
@@ -651,12 +685,9 @@ def _config_field_differences(baseline: dict, current: dict) -> "list[tuple[str,
         # A field absent from either side was not recorded, and an unrecorded
         # value cannot differ from anything. Without this, every field added to
         # the snapshot would make older baselines warn about themselves.
-        if name not in base_cfg or name not in cur_cfg:
+        if not _recorded(base_cfg, name) or not _recorded(cur_cfg, name):
             continue
-        before, after = base_cfg.get(name), cur_cfg.get(name)
-        # None means "does not apply to this mode", not a value to compare.
-        if name == "threads" and (before is None or after is None):
-            continue
+        before, after = base_cfg[name], cur_cfg[name]
         if before != after:
             differences.append((name, before, after))
     return differences
@@ -669,10 +700,23 @@ def config_differences(baseline: dict, current: dict) -> list[str]:
     that is perfectly correct and completely meaningless, so the difference is
     surfaced rather than left for the reader to notice.
     """
-    return [
+    saved = baseline.get("baseline_config_warnings")
+    notes = [w for w in saved if isinstance(w, str)] if isinstance(saved, list) else []
+    # A field the baseline files disagree on is described by their own line, so the
+    # comparison with whichever value the merged config happens to hold is dropped.
+    disputed = [n for n in _CONFIG_FIELDS if any(w.startswith(_differ_prefix(n)) for w in notes)]
+    lines = [
         f"{name}: baseline {before!r} vs current {after!r}"
         for name, before, after in _config_field_differences(baseline, current)
+        if name not in disputed
     ]
+    cur_cfg = current.get("config")
+    for note in notes:
+        name = next((n for n in disputed if note.startswith(_differ_prefix(n))), None)
+        if name is not None and isinstance(cur_cfg, dict) and _recorded(cur_cfg, name):
+            note += f"; current run has {cur_cfg[name]!r}"
+        lines.append(note)
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -831,12 +875,10 @@ def compare_results(
 ) -> ComparisonReport:
     """Diff two result docs and evaluate the regression rules against it."""
     names = list(dict.fromkeys(known_metrics(baseline) + known_metrics(current)))
-    extra = baseline.get("baseline_config_warnings")
     partial = _partial_steps(baseline)
     report = ComparisonReport(
         metrics=[_build_delta(baseline, current, name) for name in names],
-        config_warnings=config_differences(baseline, current)
-        + ([w for w in extra if isinstance(w, str)] if isinstance(extra, list) else []),
+        config_warnings=config_differences(baseline, current),
         baseline_notes=(
             [
                 "steps averaged over fewer baseline runs than the "

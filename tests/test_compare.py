@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for baseline comparison and regression detection."""
 
+import copy
 import json
 import os
 import tempfile
@@ -1235,7 +1236,104 @@ class TestAveragedBaselineUnion(unittest.TestCase):
             f"baseline files differ in connections: 20 ({paths[0]}), 10 ({paths[1]}, {paths[2]})",
         )
         report = compare_results(baseline, variant())
-        self.assertIn(line, report.config_warnings)
+        self.assertEqual(report.config_warnings, [line + "; current run has 10"])
+
+    def _warnings(self, docs, current):
+        baseline, _ = load_baseline(self._baseline_dir(docs))
+        return compare_results(baseline, current).config_warnings
+
+    def test_config_warnings_do_not_depend_on_file_order(self):
+        for docs in (
+            [variant(**{"config.connections": 10}), variant(**{"config.connections": 50})],
+            [variant(**{"config.connections": 50}), variant(**{"config.connections": 10})],
+        ):
+            for value in (10, 50, 100):
+                with self.subTest(value=value):
+                    current = variant(**{"config.connections": value})
+                    (line,) = self._warnings(docs, current)
+                    self.assertTrue(line.startswith("baseline files differ in connections:"))
+                    self.assertTrue(line.endswith(f"; current run has {value}"))
+                    pattern = self._baseline_dir(docs)
+                    path = write_json(current, self.tmp.name)
+                    code, _, _ = self._run_compare([pattern, path, "--strict-config"])
+                    self.assertEqual(code, EXIT_FAILED)
+
+    def test_field_recorded_only_in_a_later_file_is_compared(self):
+        withf = variant(**{"config.keep_alive": True})
+        without = variant()
+        no_config = variant()
+        del no_config["config"]
+        current = variant(**{"config.keep_alive": False})
+        for first in (without, no_config):
+            for docs in ([first, withf], [withf, first]):
+                with self.subTest(first_has_config="config" in first, order=docs[0] is withf):
+                    self.assertEqual(
+                        self._warnings(docs, current),
+                        ["keep_alive: baseline True vs current False"],
+                    )
+                    pattern = self._baseline_dir(docs)
+                    path = write_json(current, self.tmp.name)
+                    code, _, _ = self._run_compare([pattern, path, "--strict-config"])
+                    self.assertEqual(code, EXIT_FAILED)
+
+    def test_null_threads_is_not_a_baseline_value(self):
+        none_doc = variant(**{"config.threads": None})
+        four_doc = variant(**{"config.threads": 4})
+        for docs in ([none_doc, four_doc], [four_doc, none_doc]):
+            with self.subTest(first_is_none=docs[0] is none_doc):
+                self.assertEqual(
+                    self._warnings(docs, variant(**{"config.threads": 8})),
+                    ["threads: baseline 4 vs current 8"],
+                )
+                self.assertEqual(self._warnings(docs, variant(**{"config.threads": 4})), [])
+                self.assertEqual(self._warnings(docs, variant(**{"config.threads": None})), [])
+
+    def test_average_results_called_directly_keeps_the_warning(self):
+        merged = average_results(
+            [variant(**{"config.connections": 10}), variant(**{"config.connections": 50})]
+        )
+        self.assertEqual(
+            config_differences(merged, variant(**{"config.connections": 50})),
+            ["baseline files differ in connections: 10 (run 1), 50 (run 2); current run has 50"],
+        )
+
+    def test_average_does_not_mutate_its_inputs(self):
+        runs = [
+            variant(**{"config.connections": 50}),
+            variant(**{"config.keep_alive": True}),
+        ]
+        before = copy.deepcopy(runs)
+        average_results(runs)
+        self.assertEqual(runs, before)
+
+    def test_saved_average_keeps_its_warning(self):
+        docs = [variant(**{"config.connections": 10}), variant(**{"config.connections": 50})]
+        merged = average_results(docs)
+        path = write_json(json.loads(json.dumps(merged)), self.tmp.name)
+        saved, _ = load_baseline(path)
+        current = variant(**{"config.connections": 50})
+        self.assertEqual(
+            compare_results(saved, current).config_warnings,
+            config_differences(merged, current),
+        )
+        self.assertEqual(len(compare_results(saved, current).config_warnings), 1)
+
+    def test_current_without_config_still_reports_differing_files(self):
+        current = variant()
+        del current["config"]
+        (line,) = self._warnings(
+            [variant(**{"config.connections": 10}), variant(**{"config.connections": 50})],
+            current,
+        )
+        self.assertTrue(line.startswith("baseline files differ in connections:"))
+        self.assertNotIn("current run has", line)
+
+    def test_single_file_baseline_is_unchanged(self):
+        baseline, _ = load_baseline(self._baseline_dir([variant()]))
+        self.assertEqual(
+            compare_results(baseline, variant(**{"config.connections": 50})).config_warnings,
+            ["connections: baseline 10 vs current 50"],
+        )
 
     def test_non_numeric_errors_do_not_crash(self):
         steps = [{"a": {"count": 10, "errors": "x"}}, {"a": {"count": 10, "errors": 5}}]

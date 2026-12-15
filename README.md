@@ -1003,8 +1003,10 @@ the files have (for example `p99.9`, recorded only by runs with enough samples) 
 the files that have it, and so is a step that only some of
 the runs have is averaged over the runs that have it, `step_stats.<step>.baseline_runs` records
 how many, and the output notes it (a `--fail-on` rule on such a step says "baseline from 2 of 3
-runs"). The files' configs are also compared with each other: a difference is reported and fails
-with `--strict-config`. A `--url-file` result in the glob is an error.
+runs"). The files' configs are also compared with each other. A field on which they disagree is
+reported once, with each file's value and the current run's, and fails with `--strict-config`. A
+field they agree on, or that only some of them recorded, is compared with the current run as for a
+single file. A `--url-file` result in the glob is an error.
 
 #### GitHub Action
 
