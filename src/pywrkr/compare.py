@@ -450,16 +450,39 @@ def load_baseline(spec: str) -> tuple[dict, list[str]]:
         return runs[0], paths
     merged = average_results(runs)
     # Averaging runs that were not the same test produces a number that describes
-    # neither, so the files' configs are checked against each other, the first
-    # file being the reference.
-    differing = [
-        f"baseline files {paths[0]} and {path} differ -- {name}: {before!r} vs {after!r}"
-        for path, run in zip(paths[1:], runs[1:])
-        for name, before, after in _config_field_differences(runs[0], run)
-    ]
+    # neither, so the files' configs are checked against each other.
+    differing = _baseline_config_differences(runs, paths)
     if differing:
         merged["baseline_config_warnings"] = differing
     return merged, paths
+
+
+def _baseline_config_differences(runs: Sequence[dict], paths: Sequence[str]) -> list[str]:
+    """One line per config field on which the baseline files disagree.
+
+    Each line lists every distinct value with the files that have it, so the
+    odd file out is named whichever position it has in the glob.
+    """
+    lines = []
+    for name in _CONFIG_FIELDS:
+        groups: list[tuple[Any, list[str]]] = []
+        for path, run in zip(paths, runs):
+            cfg = run.get("config")
+            if not isinstance(cfg, dict) or name not in cfg:
+                continue  # unrecorded cannot differ
+            value = cfg[name]
+            if name == "threads" and value is None:
+                continue
+            for seen, files in groups:
+                if seen == value:
+                    files.append(path)
+                    break
+            else:
+                groups.append((value, [path]))
+        if len(groups) > 1:
+            parts = ", ".join(f"{value!r} ({', '.join(files)})" for value, files in groups)
+            lines.append(f"baseline files differ in {name}: {parts}")
+    return lines
 
 
 #: Top-level keys whose numeric leaves are averaged across baseline runs.
@@ -500,17 +523,37 @@ def _average_node(nodes: Sequence[Any]) -> Any:
     return first
 
 
-def _step_attempts(block: dict) -> int:
+def _num(value: Any) -> "float | None":
+    """*value* as a float when it is a real number, else None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _step_attempts(block: dict) -> float:
     """Attempts behind one step block: ``count``, which older files hold as samples.
 
     A failed HTTP request has a latency sample, so for those files the larger of
     count and errors is the attempts, as in :func:`step_metric_value`.
     """
-    count = block.get("count")
-    errors = block.get("errors")
-    count = count if isinstance(count, (int, float)) and not isinstance(count, bool) else 0
-    errors = errors if isinstance(errors, (int, float)) and not isinstance(errors, bool) else 0
-    return int(max(count, errors))
+    count = _num(block.get("count")) or 0.0
+    errors = _num(block.get("errors")) or 0.0
+    return max(count, errors)
+
+
+def _step_errors(block: dict) -> float:
+    """Errors behind one step block.
+
+    Taken from ``errors``; when that is missing or not a number, the stored
+    ``error_rate`` weighted by ``count``; otherwise 0.
+    """
+    errors = _num(block.get("errors"))
+    if errors is not None:
+        return errors
+    rate, count = _num(block.get("error_rate")), _num(block.get("count"))
+    if rate is not None and count is not None:
+        return rate / 100 * count
+    return 0.0
 
 
 def _average_step_stats(runs: Sequence[dict]) -> dict:
@@ -534,7 +577,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
         blocks = [b[name] for b in per_run if name in b]
         attempts = sum(_step_attempts(b) for b in blocks)
         if attempts > 0:
-            errors = sum(int(b.get("errors") or 0) for b in blocks)
+            errors = sum(_step_errors(b) for b in blocks)
             block["error_rate"] = round(errors / attempts * 100, 8)
         else:
             block.pop("error_rate", None)
@@ -554,6 +597,9 @@ def average_results(runs: Sequence[dict]) -> dict:
     if not runs:
         raise ResultsError("Cannot average an empty set of baseline runs")
     merged = dict(runs[0])
+    # Left over from a saved averaged file; this average has its own.
+    merged.pop("baseline_config_warnings", None)
+    merged.pop("baseline_notes", None)
     for key in _AVERAGED_KEYS:
         present = [run[key] for run in runs if key in run]
         if not present:

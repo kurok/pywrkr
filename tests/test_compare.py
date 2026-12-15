@@ -1220,10 +1220,45 @@ class TestAveragedBaselineUnion(unittest.TestCase):
         current = write_json(variant(), self.tmp.name)
         code, out, _ = self._run_compare([pattern, current])
         self.assertEqual(code, 0)
-        self.assertIn("baseline files", out)
+        self.assertIn("baseline files differ in connections", out)
         code, _, err = self._run_compare([pattern, current, "--strict-config"])
         self.assertEqual(code, EXIT_FAILED)
         self.assertIn("--strict-config", err)
+
+    def test_odd_file_first_is_named_once_per_field(self):
+        docs = [variant(**{"config.connections": 20}), variant(), variant()]
+        pattern = self._baseline_dir(docs)
+        baseline, paths = load_baseline(pattern)
+        (line,) = baseline["baseline_config_warnings"]
+        self.assertEqual(
+            line,
+            f"baseline files differ in connections: 20 ({paths[0]}), 10 ({paths[1]}, {paths[2]})",
+        )
+        report = compare_results(baseline, variant())
+        self.assertIn(line, report.config_warnings)
+
+    def test_non_numeric_errors_do_not_crash(self):
+        steps = [{"a": {"count": 10, "errors": "x"}}, {"a": {"count": 10, "errors": 5}}]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertAlmostEqual(merged["step_stats"]["a"]["error_rate"], 25.0)
+
+    def test_stored_rate_is_weighted_by_count_without_errors(self):
+        steps = [{"a": {"count": 100, "error_rate": 10.0}}, {"a": {"count": 100, "errors": 0}}]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertAlmostEqual(merged["step_stats"]["a"]["error_rate"], 5.0)
+
+    def test_fractional_errors_are_not_truncated(self):
+        steps = [{"a": {"count": 10, "errors": 0.5}}, {"a": {"count": 10, "errors": 0.5}}]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertAlmostEqual(merged["step_stats"]["a"]["error_rate"], 5.0)
+
+    def test_stale_warnings_from_a_saved_average_are_dropped(self):
+        stale = variant()
+        stale["baseline_config_warnings"] = ["baseline files differ in users: 1 (x), 2 (y)"]
+        stale["baseline_notes"] = ["old note"]
+        merged = average_results([stale, variant()])
+        self.assertNotIn("baseline_config_warnings", merged)
+        self.assertNotIn("baseline_notes", merged)
 
     def test_matching_baseline_configs_do_not_warn(self):
         baseline, _ = load_baseline(self._baseline_dir([variant(), variant()]))
