@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--threshold` and `summary --threshold` accept every `--fail-on` metric (median_latency, stdev_latency, total_requests, total_errors, total_bytes, transfer_rate, duration) and its aliases, plus `==` for counts and error_rate; a rejected expression lists the valid metrics and operators. (#392)
 - `--threshold` (and `step:<name>` thresholds) accept `p99.9` and `p99.99`. They fail like other unmeasured metrics (`not measured`, exit 2) when the run had fewer than 1,000 / 10,000 latency samples. (#390)
 - `Verdict.evaluated` (default `True`) and `Verdict.status`, and a `status` field (`"pass"`, `"fail"` or `"unknown"`) on each entry of `rules` in `compare --format json`. An unevaluated rule has `evaluated=False`, `regressed=True` and `status` `"unknown"`. `schema_version` stays 1. The Markdown output and the `summary` report mark such a rule with ⚠️. (#379)
 

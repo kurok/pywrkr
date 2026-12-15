@@ -17,12 +17,20 @@ from typing import TYPE_CHECKING, Callable, Collection, Mapping, NamedTuple, Seq
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
+    _ALIASES,
+    _BYTES,
+    _COUNT,
+    _METRICS,
+    _PERCENT,
     _PERCENTILE_KEYS,
+    _RATE,
+    _SECONDS,
     SCHEMA_VERSION,
     TAIL_PERCENTILE_MIN_SAMPLES,
     ResultsError,
     compare_results,
     load_baseline,
+    metric_unit,
     percentile_sample_note,
     render_report,
 )
@@ -286,41 +294,9 @@ def compute_percentiles(latencies: list[float]) -> list[tuple[float, float]]:
 # Threshold support (SLO pass/fail)
 # ---------------------------------------------------------------------------
 
-#: The metrics a threshold can name, aggregate or per step.
-_THRESHOLD_METRICS = "|".join(
-    re.escape(m)
-    for m in (
-        "p99.99",
-        "p99.9",
-        "p50",
-        "p75",
-        "p90",
-        "p95",
-        "p99",
-        "avg_latency",
-        "max_latency",
-        "min_latency",
-        "error_rate",
-        "rps",
-    )
-)
-
-_THRESHOLD_PATTERN = re.compile(
-    rf"^\s*({_THRESHOLD_METRICS})"
-    r"\s*(<=?|>=?)\s*"
-    r"([0-9]*\.?[0-9]+)\s*(ms|s|us|%)?\s*$"
-)
-
-#: ``step:<name> <metric> <op> <value>``. The step name is non-greedy and the
-#: metric alternation anchors where it ends, so a name containing spaces --
-#: which the default `METHOD /path` naming produces -- still parses.
-_STEP_THRESHOLD_PATTERN = re.compile(
-    rf"^\s*step:\s*(?P<step>.+?)\s+(?P<metric>{_THRESHOLD_METRICS})"
-    r"\s*(?P<op><=?|>=?)\s*"
-    r"(?P<value>[0-9]*\.?[0-9]+)\s*(?P<unit>ms|s|us|%)?\s*$"
-)
-
-_LATENCY_METRICS = {
+#: Metric names the ``step:`` form accepts: the fields a step block records,
+#: plus error_rate. The aggregate form accepts every ``--fail-on`` metric.
+_STEP_THRESHOLD_NAMES = (
     "p50",
     "p75",
     "p90",
@@ -331,7 +307,30 @@ _LATENCY_METRICS = {
     "avg_latency",
     "max_latency",
     "min_latency",
-}
+    "error_rate",
+    "rps",
+)
+
+_STEP_THRESHOLD_ALTERNATION = "|".join(
+    re.escape(m) for m in sorted(_STEP_THRESHOLD_NAMES, key=len, reverse=True)
+)
+
+#: The aggregate form takes any name; it is validated against the shared
+#: `compare` vocabulary so --threshold and --fail-on cannot drift apart.
+_THRESHOLD_PATTERN = re.compile(
+    r"^\s*(?P<metric>[A-Za-z_][A-Za-z0-9_.]*)"
+    r"\s*(?P<op><=|>=|==|<|>)\s*"
+    r"(?P<value>[0-9]*\.?[0-9]+)\s*(?P<unit>ms|s|us|%)?\s*$"
+)
+
+#: ``step:<name> <metric> <op> <value>``. The step name is non-greedy and the
+#: metric alternation anchors where it ends, so a name containing spaces --
+#: which the default `METHOD /path` naming produces -- still parses.
+_STEP_THRESHOLD_PATTERN = re.compile(
+    rf"^\s*step:\s*(?P<step>.+?)\s+(?P<metric>{_STEP_THRESHOLD_ALTERNATION})"
+    r"\s*(?P<op><=?|>=?)\s*"
+    r"(?P<value>[0-9]*\.?[0-9]+)\s*(?P<unit>ms|s|us|%)?\s*$"
+)
 
 _PERCENTILE_MAP = {
     "p50": 50,
@@ -343,6 +342,12 @@ _PERCENTILE_MAP = {
     "p99.99": 99.99,
 }
 
+#: ``==`` is exact, which only means something for integers and a rate that is
+#: derived from them; on a measured latency it would never hold.
+_EQUALITY_METRICS = frozenset({"total_requests", "total_errors", "total_bytes", "error_rate"})
+
+_ALIAS_LIST = ", ".join(_ALIASES)
+
 
 def parse_threshold(expr: str) -> "Threshold":
     """Parse a threshold expression into a Threshold.
@@ -351,6 +356,14 @@ def parse_threshold(expr: str) -> "Threshold":
     ``step:checkout p95 < 800ms``. For a scenario the aggregate is a blend of
     every step, so adding fast steps improves it while the step that matters
     stays out of budget; the per-step form is the one that expresses the SLO.
+
+    The aggregate form accepts every ``--fail-on`` metric and its aliases; the
+    canonical name is stored in ``Threshold.metric`` and the user's text in
+    ``raw_expr``.
+
+    Raises:
+        ValueError: The expression is malformed, names an unknown metric, or
+            uses a unit or operator the metric does not take.
     """
     step: "str | None" = None
     m = _STEP_THRESHOLD_PATTERN.match(expr)
@@ -364,14 +377,39 @@ def parse_threshold(expr: str) -> "Threshold":
         unit = m.group("unit")
         return _finish_threshold(expr, metric, operator, raw_value, unit, step)
 
+    if expr.lstrip().startswith("step:"):
+        # Only reached when the step pattern did not match.
+        names = ", ".join(_STEP_THRESHOLD_NAMES)
+        raise ValueError(
+            f"Invalid per-step threshold: {expr!r}. "
+            f"Expected 'step:<name> <metric> <op> <value>[unit]' with a metric from: {names}; "
+            "the step form supports <, <=, > and >= only"
+        )
+
     m = _THRESHOLD_PATTERN.match(expr)
     if not m:
-        raise ValueError(f"Invalid threshold expression: {expr!r}")
-    metric, operator, raw_value, unit = m.groups()
+        raise ValueError(
+            f"Invalid threshold expression: {expr!r}. "
+            "Expected '<metric> <op> <value>[unit]', e.g. 'p95 < 300ms' or 'error_rate < 1%'"
+        )
+    name, operator, raw_value, unit = m.group("metric", "op", "value", "unit")
+    metric = _ALIASES.get(name, name)
+    if metric not in _METRICS:
+        raise ValueError(
+            f"Unknown metric {name!r} in --threshold {expr.strip()!r}. "
+            f"Known metrics: {', '.join(sorted(_METRICS))}; aliases: {_ALIAS_LIST}. "
+            "Operators: <, <=, >, >=, ==. "
+            "Per step: step:<name> <metric> <op> <value>"
+        )
+    if operator == "==" and metric not in _EQUALITY_METRICS:
+        raise ValueError(
+            f"Invalid operator '==' for {metric!r} in: {expr!r}. "
+            "'==' applies to counts and error_rate; use <= or >="
+        )
     value = float(raw_value)
+    kind = metric_unit(metric)
 
-    # Convert time units to seconds for latency metrics
-    if metric in _LATENCY_METRICS:
+    if kind == _SECONDS:
         if unit == "ms":
             value /= 1000.0
         elif unit == "us":
@@ -391,13 +429,16 @@ def parse_threshold(expr: str) -> "Threshold":
                 raw_value,
             )
         # else: unit == "s" -> already in seconds, nothing to convert
-    elif metric == "error_rate":
+    elif kind == _PERCENT:
         # '%' is optional; value is always a percentage number
         if unit in ("ms", "s", "us"):
-            raise ValueError(f"Invalid unit {unit!r} for error_rate in: {expr!r}")
-    elif metric == "rps":
-        if unit in ("ms", "s", "us", "%"):
-            raise ValueError(f"Invalid unit {unit!r} for rps in: {expr!r}")
+            raise ValueError(f"Invalid unit {unit!r} for {metric!r} in: {expr!r}")
+    elif unit is not None:
+        # Rates, counts and byte totals take a bare number.
+        raise ValueError(
+            f"Invalid unit {unit!r} for {metric!r} in: {expr!r}. "
+            "Use a bare number (bytes for total_bytes and transfer_rate)"
+        )
 
     return Threshold(metric=metric, operator=operator, value=value, raw_expr=expr.strip())
 
@@ -531,6 +572,28 @@ def _get_metric_value(
         return stats.errors / stats.total_requests * 100
     if metric == "rps":
         return stats.total_requests / duration if duration > 0 else None
+    if metric == "total_requests":
+        return float(stats.total_requests)
+    if metric == "total_errors":
+        # Zero on an empty run, as the results file records it.
+        return float(stats.errors)
+    if metric == "total_bytes":
+        return float(stats.total_bytes)
+    if metric == "transfer_rate":
+        # None at zero duration, like rps; the results file writes 0 there.
+        # Rounded to 2 places as the results file stores it.
+        return round(stats.total_bytes / duration, 2) if duration > 0 else None
+    if metric == "duration":
+        # The results file stores round(duration, 3); gate on the same number.
+        return round(duration, 3)
+    if metric == "median_latency":
+        median = pct_map.get(50)
+        return None if median is None else round(median, 6)
+    if metric == "stdev_latency":
+        finite = [x for x in stats.latencies if math.isfinite(x)]
+        if not finite:
+            return None
+        return round(statistics.stdev(finite), 6) if len(finite) > 1 else 0.0
     return None
 
 
@@ -544,6 +607,10 @@ def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
         return actual <= threshold
     if operator == ">=":
         return actual >= threshold
+    if operator == "==":
+        # Absolute tolerance: error_rate is a float ratio (7/25*100 is
+        # 28.000000000000004), while counts are whole numbers and stay exact.
+        return math.isclose(actual, threshold, rel_tol=0.0, abs_tol=1e-9)
     return False
 
 
@@ -555,11 +622,16 @@ def format_threshold_actual(metric: str, actual: "float | None") -> str:
     """
     if actual is None:
         return "not measured"
-    if metric in _LATENCY_METRICS:
+    kind = metric_unit(metric)
+    if kind == _SECONDS:
         return format_duration(actual)
-    if metric == "error_rate":
+    if kind == _PERCENT:
         return f"{actual:.2f}%"
-    if metric == "rps":
+    if kind == _BYTES:
+        return format_bytes(actual) + ("/s" if metric == "transfer_rate" else "")
+    if kind == _COUNT:
+        return f"{actual:.0f}"
+    if kind == _RATE:
         return f"{actual:.2f}"
     return f"{actual:.4f}"
 
