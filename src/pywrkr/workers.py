@@ -1667,7 +1667,7 @@ async def _finalize_run(
     if config.thresholds:
         th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
         if not quiet:
-            print_threshold_results(th_results, file=sys.stdout)
+            print_threshold_results(th_results, file=sys.stdout, known_steps=merged.step_latencies)
         if any(not passed for _, _, passed in th_results):
             codes.append(EXIT_THRESHOLD)
 

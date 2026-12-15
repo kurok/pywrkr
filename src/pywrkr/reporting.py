@@ -13,14 +13,17 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from string import Template
-from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Sequence, TextIO
+from typing import TYPE_CHECKING, Callable, Collection, Mapping, NamedTuple, Sequence, TextIO
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
+    _PERCENTILE_KEYS,
     SCHEMA_VERSION,
+    TAIL_PERCENTILE_MIN_SAMPLES,
     ResultsError,
     compare_results,
     load_baseline,
+    percentile_sample_note,
     render_report,
 )
 from pywrkr.config import (
@@ -270,10 +273,9 @@ def compute_percentiles(latencies: list[float]) -> list[tuple[float, float]]:
     sorted_lat = sorted(finite)
     n = len(sorted_lat)
     percentiles = [50, 75, 90, 95, 99]
-    if n >= 1000:
-        percentiles.append(99.9)
-    if n >= 10000:
-        percentiles.append(99.99)
+    for name, minimum in TAIL_PERCENTILE_MIN_SAMPLES.items():
+        if n >= minimum:
+            percentiles.append(float(name[1:]))
     result = []
     for p in percentiles:
         result.append((p, sorted_lat[_nearest_rank_idx(p, n)]))
@@ -285,7 +287,23 @@ def compute_percentiles(latencies: list[float]) -> list[tuple[float, float]]:
 # ---------------------------------------------------------------------------
 
 #: The metrics a threshold can name, aggregate or per step.
-_THRESHOLD_METRICS = "p50|p75|p90|p95|p99|avg_latency|max_latency|min_latency|error_rate|rps"
+_THRESHOLD_METRICS = "|".join(
+    re.escape(m)
+    for m in (
+        "p99.99",
+        "p99.9",
+        "p50",
+        "p75",
+        "p90",
+        "p95",
+        "p99",
+        "avg_latency",
+        "max_latency",
+        "min_latency",
+        "error_rate",
+        "rps",
+    )
+)
 
 _THRESHOLD_PATTERN = re.compile(
     rf"^\s*({_THRESHOLD_METRICS})"
@@ -302,9 +320,28 @@ _STEP_THRESHOLD_PATTERN = re.compile(
     r"(?P<value>[0-9]*\.?[0-9]+)\s*(?P<unit>ms|s|us|%)?\s*$"
 )
 
-_LATENCY_METRICS = {"p50", "p75", "p90", "p95", "p99", "avg_latency", "max_latency", "min_latency"}
+_LATENCY_METRICS = {
+    "p50",
+    "p75",
+    "p90",
+    "p95",
+    "p99",
+    "p99.9",
+    "p99.99",
+    "avg_latency",
+    "max_latency",
+    "min_latency",
+}
 
-_PERCENTILE_MAP = {"p50": 50, "p75": 75, "p90": 90, "p95": 95, "p99": 99}
+_PERCENTILE_MAP = {
+    "p50": 50,
+    "p75": 75,
+    "p90": 90,
+    "p95": 95,
+    "p99": 99,
+    "p99.9": 99.9,
+    "p99.99": 99.99,
+}
 
 
 def parse_threshold(expr: str) -> "Threshold":
@@ -530,8 +567,16 @@ def format_threshold_actual(metric: str, actual: "float | None") -> str:
 def print_threshold_results(
     results: "list[tuple[Threshold, float | None, bool]]",
     file: TextIO = sys.stdout,
+    known_steps: "Collection[str] | None" = None,
 ) -> None:
-    """Print a summary table of threshold evaluation results."""
+    """Print a summary table of threshold evaluation results.
+
+    Args:
+        results: ``(threshold, actual, passed)`` triples.
+        file: Output stream.
+        known_steps: Names of the steps that ran. A sample-size note for a
+            ``step:`` threshold is printed only when its step is listed.
+    """
     if not results:
         return
     print(file=file)
@@ -543,6 +588,17 @@ def print_threshold_results(
         status = "PASS" if passed else "FAIL"
         actual_str = format_threshold_actual(th.metric, actual)
         print(f"  {th.raw_expr:<{width}} {actual_str:>12}   {status:>6}", file=file)
+
+    notes: list[str] = []
+    for th, actual, passed in results:
+        applies = th.step is None or (known_steps is not None and th.step in known_steps)
+        note = (
+            percentile_sample_note(th.metric) if actual is None and not passed and applies else None
+        )
+        if note is not None and note not in notes:
+            notes.append(note)
+    for note in notes:
+        print(f"  Note: {note}.", file=file)
 
     all_passed = all(passed for _, _, passed in results)
     summary = "ALL PASSED" if all_passed else "SOME FAILED"
@@ -682,9 +738,9 @@ def build_step_stats(stats: WorkerStats, duration: float) -> dict:
             "mean": round(statistics.mean(finite), 6),
             "median": round(pct_map.get(50, statistics.median(finite)), 6),
         }
-        for pct in (50, 95, 99):
+        for pct in (50, 95, 99, 99.9, 99.99):
             if pct in pct_map:
-                block[f"p{pct}"] = round(pct_map[pct], 6)
+                block[f"p{pct:g}"] = round(pct_map[pct], 6)
         if len(finite) > 1:
             block["stdev"] = round(statistics.stdev(finite), 6)
         step_stats[step_name] = block
@@ -1098,8 +1154,8 @@ def generate_gatling_html_report(
             hist_colors.append(COLOR_GREEN)
 
     # -- Percentile curve --
-    pct_labels = ["p50", "p75", "p90", "p95", "p99"]
-    pct_values = [round(percentiles.get(p, 0) * 1000, 2) for p in pct_labels]
+    pct_labels = [k for k in _PERCENTILE_KEYS if k in percentiles]
+    pct_values = [round(percentiles[p] * 1000, 2) for p in pct_labels]
 
     # -- RPS timeline --
     rps_labels: list[str] = []

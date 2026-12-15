@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![codecov](https://codecov.io/gh/kurok/pywrkr/graph/badge.svg)](https://codecov.io/gh/kurok/pywrkr)
 
-**Load-test any HTTP endpoint in one command — and get wrk/ab-grade numbers without the wrk/ab setup.** `pywrkr` is a pure-Python benchmarking CLI: point it at a URL and get latency percentiles (p50–p99.99), a throughput timeline, status/error breakdowns, and CI-ready SLO checks.
+**Load-test any HTTP endpoint in one command — and get wrk/ab-grade numbers without the wrk/ab setup.** `pywrkr` is a pure-Python benchmarking CLI: point it at a URL and get latency percentiles (p50–p99.99; p99.9 from 1,000 samples, p99.99 from 10,000), a throughput timeline, status/error breakdowns, and CI-ready SLO checks.
 
 Five load modes (duration, fixed-count, virtual users, constant rate, traffic profiles), HAR-file import to turn a browser recording into a test, and OpenTelemetry / Prometheus export — no JVM, no YAML, no cluster.
 
@@ -49,7 +49,7 @@ That's it. Add `--json results.json`, `-w report.html`, `--threshold "p95<300ms"
   - **Rate limiting mode** (`--rate`): send requests at a controlled, constant rate (with optional ramp)
   - **Traffic profiles** (`--traffic-profile`): realistic traffic shaping — sine waves, spikes, step functions, business-hour curves, and CSV replay
   - **Autofind mode** (`--autofind`): automatically ramp load to find maximum sustainable capacity
-- **Detailed latency statistics:** min/max/mean/median/stdev, percentiles (p50-p99.99), histogram, and ab-style "percentage served within" table
+- **Detailed latency statistics:** min/max/mean/median/stdev, percentiles (p50-p99.99; p99.9 needs 1,000 latency samples, p99.99 needs 10,000), histogram, and ab-style "percentage served within" table
 - **Throughput timeline:** requests/sec over time in ASCII bar chart
 - **Multiple output formats:** terminal, CSV (`-e`), JSON (`--json`), HTML (`-w`)
 - **HTTP features:** keep-alive toggle, Basic auth (`-A`), cookies (`-C`), custom headers (`-H`), POST body (`-b`/`-p`), content-length verification (`-l`)
@@ -715,7 +715,8 @@ Scenario runs report each step separately, because an aggregate p95 blends them:
 ```
 
 The same blocks appear under `step_stats` in `--json` (with `count`, `errors`, `requests_per_sec`,
-`min`/`max`/`mean`/`median`/`stdev` and `p50`/`p95`/`p99`) and as a table in `--html-report`. In
+`min`/`max`/`mean`/`median`/`stdev` and `p50`/`p95`/`p99`, plus `p99.9`/`p99.99` when the step had
+1,000/10,000 samples) and as a table in `--html-report`. In
 distributed mode they are merged across workers like the global stats.
 
 #### Variable extraction & correlation
@@ -895,7 +896,8 @@ the **delta**, never the raw value:
 
 Metrics: `rps`, `error_rate`, `total_requests`, `total_errors`, `total_bytes`, `transfer_rate`,
 `duration`, `min_latency`, `max_latency`, `avg_latency`, `median_latency`, `stdev_latency`, any
-percentile (`p50`…`p99.99`), and `step:<name>.<field>`. A `%` suffix makes a rule relative;
+percentile (`p50`…`p99.99`; p99.9 and p99.99 exist only for runs with at least 1,000 and 10,000 latency
+samples), and `step:<name>.<field>`. A `%` suffix makes a rule relative;
 anything else is an absolute delta in the metric's own unit (`ms`/`us`/`s` accepted for latency).
 
 Note the asymmetry for `error_rate`: `+0.5` is half a percentage point, while `+10%` is 10%
@@ -1767,6 +1769,8 @@ pywrkr \
 
 **Supported metrics:**
 - `p50`, `p75`, `p90`, `p95`, `p99` — latency percentiles
+- `p99.9`, `p99.99` — tail latency percentiles, recorded only for runs with at least 1,000 and 10,000
+  latency samples; with fewer, the threshold fails as `not measured` (also as `step:<name> p99.9 < 1s`)
 - `avg_latency`, `max_latency`, `min_latency` — latency aggregates
 - `error_rate` — error percentage (e.g., `error_rate < 1%` or `error_rate < 1`)
 - `rps` — requests per second

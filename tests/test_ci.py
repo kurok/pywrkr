@@ -172,6 +172,19 @@ class TestRenderMarkdown(unittest.TestCase):
         )
         self.assertEqual(ci.render_markdown(results, outcomes), expected)
 
+    def test_unmeasured_tail_percentile_notes_the_sample_requirement(self):
+        outcomes = ci.evaluate_from_results(make_results(), [parse_threshold("p99.99 < 1s")])
+        body = ci.render_markdown(make_results(), outcomes)
+        self.assertIn("- ❌ `p99.99 < 1s` — actual not measured", body)
+        self.assertIn("  Note: p99.99 is recorded only for runs with at least 10,000", body)
+
+    def test_sample_note_is_deduplicated_and_skips_missing_steps(self):
+        exprs = ["p99.99 < 1s", "p99.99 < 2s", "step:nosuch p99.9 < 1s"]
+        outcomes = ci.evaluate_from_results(make_results(), [parse_threshold(e) for e in exprs])
+        body = ci.render_markdown(make_results(), outcomes)
+        self.assertEqual(body.count("Note:"), 1)
+        self.assertIn("Note: p99.99 is recorded", body)
+
     def test_the_marker_is_opt_in_and_leads_the_body(self):
         plain = ci.render_markdown(make_results())
         self.assertNotIn(ci.COMMENT_MARKER, plain)
