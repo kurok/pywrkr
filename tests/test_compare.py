@@ -302,6 +302,32 @@ class TestCompareMath(unittest.TestCase):
         self.assertIn("p99.99 missing from the baseline run", reason)
         self.assertIn("at least 10,000 latency samples", reason)
 
+    def test_step_tail_percentile_is_read_and_evaluated(self):
+        def doc(p999):
+            d = variant()
+            d["step_stats"] = {"x": {"count": 5, "mean": 0.01, "p99": 0.02, "p99.9": p999}}
+            return d
+
+        self.assertEqual(metric_value(doc(0.05), "step:x.p99.9"), 0.05)
+        report = compare_results(doc(0.05), doc(0.06), [parse_fail_on("step:x.p99.9 > +10%")])
+        verdict = report.verdicts[0]
+        self.assertTrue(verdict.evaluated)
+        self.assertTrue(verdict.regressed)
+
+    def test_step_names_with_dots_still_split(self):
+        d = variant()
+        d["step_stats"] = {"GET /a.json": {"count": 5, "p95": 0.3, "p99.9": 0.4}}
+        self.assertEqual(metric_value(d, "step:GET /a.json.p95"), 0.3)
+        self.assertEqual(metric_value(d, "step:GET /a.json.p99.9"), 0.4)
+
+    def test_known_steps_list_never_invents_a_step(self):
+        d = variant()
+        d["step_stats"] = {"x": {"count": 5, "p99": 0.02, "p99.9": 0.03}}
+        report = compare_results(d, d, [parse_fail_on("step:nosuch.p95 > +10%")])
+        reason = report.verdicts[0].reason
+        self.assertIn("steps in that run: x)", reason)
+        self.assertNotIn("x.p99", reason)
+
     def test_metric_missing_from_the_current_run(self):
         current = json.loads(json.dumps(BASE))
         del current["percentiles"]["p95"]

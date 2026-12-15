@@ -286,6 +286,23 @@ class TestPrintThresholdResults(unittest.TestCase):
         )
 
 
+class TestStepThresholdNote(unittest.TestCase):
+    def _print(self, known_steps):
+        buf = io.StringIO()
+        th = Threshold(
+            metric="p99.9", operator="<", value=1.0, raw_expr="step:login p99.9 < 1s", step="login"
+        )
+        print_threshold_results([(th, None, False)], file=buf, known_steps=known_steps)
+        return buf.getvalue()
+
+    def test_no_note_for_a_step_that_never_ran(self):
+        self.assertNotIn("Note:", self._print(known_steps=[]))
+        self.assertNotIn("Note:", self._print(known_steps=None))
+
+    def test_note_when_the_step_ran(self):
+        self.assertIn("Note: p99.9 is recorded only", self._print(known_steps=["login"]))
+
+
 class TestWriteCsvOutput(unittest.TestCase):
     """Tests for write_csv_output."""
 

@@ -13,7 +13,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from string import Template
-from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Sequence, TextIO
+from typing import TYPE_CHECKING, Callable, Collection, Mapping, NamedTuple, Sequence, TextIO
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
@@ -567,8 +567,16 @@ def format_threshold_actual(metric: str, actual: "float | None") -> str:
 def print_threshold_results(
     results: "list[tuple[Threshold, float | None, bool]]",
     file: TextIO = sys.stdout,
+    known_steps: "Collection[str] | None" = None,
 ) -> None:
-    """Print a summary table of threshold evaluation results."""
+    """Print a summary table of threshold evaluation results.
+
+    Args:
+        results: ``(threshold, actual, passed)`` triples.
+        file: Output stream.
+        known_steps: Names of the steps that ran. A sample-size note for a
+            ``step:`` threshold is printed only when its step is listed.
+    """
     if not results:
         return
     print(file=file)
@@ -583,7 +591,10 @@ def print_threshold_results(
 
     notes: list[str] = []
     for th, actual, passed in results:
-        note = percentile_sample_note(th.metric) if actual is None and not passed else None
+        applies = th.step is None or (known_steps is not None and th.step in known_steps)
+        note = (
+            percentile_sample_note(th.metric) if actual is None and not passed and applies else None
+        )
         if note is not None and note not in notes:
             notes.append(note)
     for note in notes:
