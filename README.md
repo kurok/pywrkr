@@ -1032,7 +1032,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
-| `save-baseline` | `""` | Also write this run's results here, to commit or cache. |
+| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not with `--url-file` in `args` (exit 64). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |
@@ -2000,7 +2000,7 @@ measured counts as `FAIL`) and a line such as `Thresholds: 1 of 2 endpoints brea
 `Thresholds: all 2 endpoints passed` (`the endpoint passed` for a single one). The same endpoints are listed in the JSON as
 `thresholds_failed_endpoints`.
 
-`--save-baseline` with `--url-file` saves only the last endpoint's results.
+`--baseline` and `--save-baseline` cannot be combined with `--url-file`. To gate one endpoint, extract it with `jq '.endpoints[i]'` or run it on its own.
 
 ### Distributed Mode
 

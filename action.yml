@@ -35,7 +35,7 @@ inputs:
     required: false
     default: ""
   save-baseline:
-    description: Write this run's results here as well, to be committed or cached as the new baseline.
+    description: Write this run's results here as well, to be committed or cached as the new baseline. Not with `--url-file` in `args` (pywrkr exits 64).
     required: false
     default: ""
   version:

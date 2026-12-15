@@ -80,7 +80,7 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
-from pywrkr.multi_url import load_url_file, run_multi_url
+from pywrkr.multi_url import MULTI_URL_BASELINE_MESSAGE, load_url_file, run_multi_url
 from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
@@ -1350,6 +1350,13 @@ def _validate_mode_conflicts(
         parser.error("--master cannot be combined with --url-file")
     if args.url_file is not None and args.autofind:
         parser.error("--url-file cannot be combined with --autofind")
+    # One baseline file holds one run. --url-file runs one benchmark per endpoint, so
+    # --save-baseline would keep only the last endpoint and --baseline would gate every
+    # endpoint against that one run (#412). This runs before _parse_baseline_options so
+    # this message wins over "--fail-on requires --baseline"; --fail-on and
+    # --strict-config already require --baseline, so they are covered too.
+    if args.url_file is not None and (args.save_baseline or args.baseline):
+        parser.error(MULTI_URL_BASELINE_MESSAGE)
     # --allow-partial relaxes a master-side gate, so it means nothing anywhere
     # else. Say so rather than accepting a flag that cannot do anything.
     if args.allow_partial and not args.master:

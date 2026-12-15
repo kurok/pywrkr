@@ -632,3 +632,57 @@ def test_har_import_output_that_is_a_directory_exits_1_in_process(tmp_path, caps
         _run_har_import(args)
     assert exc.value.code == 1
     assert "Error:" in capsys.readouterr().err
+
+
+# --- --url-file with --save-baseline / --baseline (#412) ---------------------------
+
+
+class _CountingHandler(BaseHTTPRequestHandler):
+    hits = 0
+
+    def do_GET(self):  # noqa: N802
+        type(self).hits += 1
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def counting_server():
+    handler = type("_Counting", (_CountingHandler,), {"hits": 0})
+    httpd = HTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/", handler
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join(5)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--save-baseline", "base.json"],
+        ["--baseline", "base.json"],
+        ["--baseline", "base.json", "--fail-on", "p95 > +10%"],
+        ["--fail-on", "p95 > +10%"],
+        ["--strict-config"],
+    ],
+    ids=["save-baseline", "baseline", "baseline+fail-on", "fail-on-only", "strict-config-only"],
+)
+def test_url_file_with_baseline_flags_exits_64_and_sends_nothing(counting_server, tmp_path, extra):
+    url, handler = counting_server
+    urls = tmp_path / "urls.txt"
+    urls.write_text(f"{url}a\n{url}b\n", encoding="utf-8")
+    argv = [a if a != "base.json" else str(tmp_path / "base.json") for a in extra]
+    proc = cli("--url-file", str(urls), "-n", "2", *argv)
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    if "--save-baseline" in extra or "--baseline" in extra:
+        assert "cannot be combined with --url-file" in proc.stderr
+        assert "jq '.endpoints[i]'" in proc.stderr
+    assert handler.hits == 0
+    assert not (tmp_path / "base.json").exists()
