@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from pywrkr.backends import HTTP2_INSTALL_HINT, http2_available, validate_ca_bundle
+from pywrkr.backends import HTTP2_INSTALL_HINT, check_ca_bundle, http2_available
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
     DEFAULT_CONNECTIONS,
@@ -268,23 +268,18 @@ def check_worker_target(config: BenchmarkConfig) -> None:
 
     Raises:
         ValueError: A URL in *config* is one the worker will not contact, or
-            (``CABundleError``) the CA bundle for a verified TLS target cannot
-            be loaded on this node.
+            (``CABundleError``) the CA bundle for a verified TLS target or
+            scenario step cannot be loaded on this node.
     """
     validate_target_url(config.url, context=" from master")
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
     _warn_if_link_local(config.url, "target")
-    # The bundle is the master's setting. It is read here only when this run
-    # would open it: a TLS target with verification on.
-    if (
-        config.ssl_config.verify
-        and config.ssl_config.ca_bundle
-        and urlparse(config.url).scheme.lower() in ("https", "wss")
-    ):
-        validate_ca_bundle(config.ssl_config.ca_bundle, "ca_bundle from master")
     check_scenario_steps(config, " from master")
+    # The bundle is the master's setting. It is read here only when this run
+    # would open it: a TLS target or scenario step with verification on.
+    check_ca_bundle(config.ssl_config, [config.url], config.scenario, "ca_bundle from master")
     if config.scenario is not None:
         base = urlparse(config.url)
         for i, step in enumerate(config.scenario.steps, 1):

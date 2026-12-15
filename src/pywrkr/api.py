@@ -26,6 +26,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from pywrkr.backends import check_ca_bundle
 from pywrkr.config import (
     BenchmarkConfig,
     Threshold,
@@ -349,6 +350,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
+    check_ca_bundle(config.ssl_config, [config.url], config.scenario)
 
     # Library mode: no banner and no result printing. Quiet mode also skips
     # print_results, so the json/csv/html-report paths on a Config are not
@@ -384,6 +386,8 @@ async def arun(
         TypeError: The target or an option is not usable.
         ValueError: The target URL is not usable (blank, a scheme other than
             http or https, no host, or a port outside 1-65535).
+        CABundleError: ``ssl_config.ca_bundle`` cannot be used and the run would
+            open it (verification on and an https or wss target or step).
     """
     config = _build_config(target, dict(kwargs))
     reported: dict[str, Any] = {}
@@ -421,6 +425,7 @@ def run(
     """Blocking wrapper around :func:`arun`, for scripts and test suites.
 
     Raises:
+        CABundleError: As for :func:`arun`.
         RuntimeError: Called from a running event loop, where it would deadlock
             or nest ``asyncio.run``. Await :func:`arun` there instead.
     """

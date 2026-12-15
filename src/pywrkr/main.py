@@ -24,8 +24,9 @@ from pywrkr import ci, reporting
 from pywrkr.backends import (
     HTTP2_INSTALL_HINT,
     CABundleError,
+    check_ca_bundle,
     http2_available,
-    validate_ca_bundle,
+    run_uses_tls,
 )
 from pywrkr.compare import (
     COMPARE_FORMATS,
@@ -1922,28 +1923,27 @@ def _parse_and_validate_args(
     # each --url-file entry.
     targets = [args.url] if args.url else []
     targets += [entry.url for entry in getattr(args, "url_entries", None) or []]
-    schemes = {urlparse(t).scheme.lower() for t in targets}
-    if scenario is not None:
-        # A wss:// step under an http:// base builds a TLS context mid-run.
-        for step in scenario.steps:
-            for step_url in (step.ws, step.path):
-                if isinstance(step_url, str):
-                    schemes.add(urlparse(step_url).scheme.lower())
 
     # Only a run that will open the bundle looks at it: a TLS target with
     # verification on. Otherwise the setting is ignored, as it always was.
-    if ssl_config.verify and ssl_config.ca_bundle and schemes & {"https", "wss"}:
-        try:
-            validate_ca_bundle(
-                ssl_config.ca_bundle,
-                "--ca-bundle" if args.ca_bundle else "PYWRKR_CA_BUNDLE",
-            )
-        except CABundleError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(EXIT_USAGE)
-    elif not args.ca_bundle and env_ssl.ca_bundle and not os.path.isfile(env_ssl.ca_bundle):
+    try:
+        checked = check_ca_bundle(
+            ssl_config,
+            targets,
+            scenario,
+            "--ca-bundle" if args.ca_bundle else "PYWRKR_CA_BUNDLE",
+        )
+    except CABundleError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if (
+        not checked
+        and not args.ca_bundle
+        and env_ssl.ca_bundle
+        and not os.path.isfile(env_ssl.ca_bundle)
+    ):
         logger.warning("PYWRKR_CA_BUNDLE path does not exist: %s", env_ssl.ca_bundle)
-    tls_unverified = bool(schemes & {"https", "wss"}) and not ssl_config.verify
+    tls_unverified = run_uses_tls(targets, scenario) and not ssl_config.verify
 
     header_names = [name for name, _ in args.headers]
     if scenario is not None:
