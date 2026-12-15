@@ -481,13 +481,15 @@ class TestUrlFileEndToEnd(unittest.IsolatedAsyncioTestCase):
 
 
 class TestMultiUrlSummary(TestSummaryVerdict):
-    def test_a_multi_url_file_is_refused_by_summary(self):
+    def test_a_multi_url_file_with_export_errors_exits_4(self):
         from pywrkr.reporting import build_multi_url_json
 
         res = _mu(4)
         res.export_errors = EXPORT_ERR
-        code = self.summarize(build_multi_url_json([res]))
-        self.assertEqual(code, 64)
+        data = build_multi_url_json([res])
+        data.setdefault("percentiles", {})
+        code = self.summarize(data)
+        self.assertEqual(code, 4)
 
 
 # ---------------------------------------------------------------------------

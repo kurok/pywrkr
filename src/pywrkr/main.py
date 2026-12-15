@@ -872,6 +872,18 @@ def _run_summary(args: argparse.Namespace) -> None:
         print("Error: --fail-on requires --baseline", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
+    if results.get("mode") == "multi_url" and (args.baseline or args.fail_on):
+        endpoints = results.get("endpoints")
+        count = len(endpoints) if isinstance(endpoints, list) else results.get("endpoint_count")
+        noun = "endpoint" if count == 1 else "endpoints"
+        print(
+            f"Error: {args.results}: is a --url-file result ({count} {noun}); --baseline and "
+            "--fail-on take a single-run file. Extract one endpoint, e.g. "
+            f"jq '.endpoints[0]' {args.results}",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_USAGE)
+
     comparison = None
     if args.baseline:
         try:

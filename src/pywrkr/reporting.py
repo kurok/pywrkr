@@ -2724,8 +2724,8 @@ def build_multi_url_json(
         "endpoint_count": len(results),
         "total_requests": sum(r.stats.total_requests for r in results),
         "total_errors": sum(r.stats.errors for r in results),
-        # Every endpoint's failed exports in one place for readers of the file;
-        # each endpoint also carries its own.
+        # Every endpoint's failed exports, so `pywrkr summary` finds them at the
+        # top level as in a single-run file; each endpoint also carries its own.
         "export_errors": [
             dict(e, index=i) for i, r in enumerate(results, 1) for e in r.export_errors
         ],

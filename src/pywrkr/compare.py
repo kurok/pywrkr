@@ -386,8 +386,9 @@ def _read_one(path: str) -> dict:
     if data.get("mode") == "multi_url":
         endpoints = data.get("endpoints")
         count = len(endpoints) if isinstance(endpoints, list) else data.get("endpoint_count", "?")
+        noun = "endpoint" if count == 1 else "endpoints"
         raise ResultsError(
-            f"{path}: is a --url-file result ({count} endpoints); compare and --baseline "
+            f"{path}: is a --url-file result ({count} {noun}); compare and --baseline "
             f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}"
         )
     if "total_requests" not in data:
