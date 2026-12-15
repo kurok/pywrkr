@@ -85,7 +85,6 @@ def test_redact_urls_in_free_text_keeps_the_whole_query_redacted():
 
 
 def test_url_file_endpoints_that_differ_by_query_are_distinguishable():
-
     from pywrkr.config import WorkerStats
     from pywrkr.multi_url import MultiUrlResult
     from pywrkr.reporting import build_multi_url_json, print_multi_url_summary
