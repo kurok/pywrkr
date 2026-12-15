@@ -725,7 +725,7 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
     if report.verdicts:
         print(file=file)
         for verdict in report.verdicts:
-            mark = {"pass": "PASS", "fail": "FAIL", "unknown": "UNKNOWN"}[verdict.status]
+            mark = "UNKNOWN" if not verdict.evaluated else ("FAIL" if verdict.regressed else "PASS")
             print(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}", file=file)
         print(file=file)
         if report.regressed:
@@ -761,7 +761,7 @@ def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
     if report.verdicts:
         print(file=file)
         for verdict in report.verdicts:
-            mark = {"pass": "✅", "fail": "❌", "unknown": "⚠️"}[verdict.status]
+            mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
             print(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}", file=file)
         print(file=file)
         if report.unevaluated:

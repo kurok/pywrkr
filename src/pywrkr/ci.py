@@ -199,7 +199,7 @@ def render_markdown(
         if comparison.verdicts:
             lines.append("")
             for verdict in comparison.verdicts:
-                mark = {"pass": "✅", "fail": "❌", "unknown": "⚠️"}[verdict.status]
+                mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
     for err in results.get("export_errors") or ():
