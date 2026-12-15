@@ -35,7 +35,7 @@ inputs:
     required: false
     default: ""
   save-baseline:
-    description: Write this run's results here as well, to be committed or cached as the new baseline. Not with `--url-file` in `args` (pywrkr exits 64).
+    description: Write this run's results here as well, to be committed or cached as the new baseline. With `--url-file` in `args` it holds every endpoint (see the README on per-endpoint baselines). The `baseline` input still goes through `summary`, which refuses a `--url-file` result.
     required: false
     default: ""
   version:

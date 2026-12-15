@@ -80,7 +80,8 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
-from pywrkr.multi_url import MULTI_URL_BASELINE_MESSAGE, load_url_file, run_multi_url
+from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
+from pywrkr.multi_url import load_url_file, run_multi_url
 from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
@@ -354,13 +355,16 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="FILE_OR_GLOB",
         help="Compare this run against previous --json results and apply --fail-on "
-        "rules. A glob (e.g. 'baselines/*.json') averages the runs it matches",
+        "rules. A glob (e.g. 'baselines/*.json') averages the runs it matches. With "
+        "--url-file: one file saved by a --url-file run (no glob), compared per endpoint",
     )
     parser.add_argument(
         "--save-baseline",
         default=None,
         metavar="FILE",
-        help="Write this run's results to FILE for a later --baseline comparison",
+        help="Write this run's results to FILE for a later --baseline comparison. With "
+        "--url-file the file holds every endpoint; it is not written when the run was "
+        "interrupted or an endpoint failed",
     )
     parser.add_argument(
         "--fail-on",
@@ -1350,13 +1354,6 @@ def _validate_mode_conflicts(
         parser.error("--master cannot be combined with --url-file")
     if args.url_file is not None and args.autofind:
         parser.error("--url-file cannot be combined with --autofind")
-    # One baseline file holds one run. --url-file runs one benchmark per endpoint, so
-    # --save-baseline would keep only the last endpoint and --baseline would gate every
-    # endpoint against that one run (#412). This runs before _parse_baseline_options so
-    # this message wins over "--fail-on requires --baseline"; --fail-on and
-    # --strict-config already require --baseline, so they are covered too.
-    if args.url_file is not None and (args.save_baseline or args.baseline):
-        parser.error(MULTI_URL_BASELINE_MESSAGE)
     # --allow-partial relaxes a master-side gate, so it means nothing anywhere
     # else. Say so rather than accepting a flag that cannot do anything.
     if args.allow_partial and not args.master:
@@ -1438,6 +1435,16 @@ def _validate_url_and_mode(
             for entry in entries:
                 _require_http_scheme(parser, entry.url, " in url-file")
             args.url_entries = entries
+            # Before any request: a baseline that cannot match one endpoint to one
+            # entry would compare the wrong ones (or overwrite the wrong file).
+            try:
+                check_multi_url_baseline(
+                    entries,
+                    getattr(args, "baseline", None),
+                    getattr(args, "save_baseline", None),
+                )
+            except ValueError as e:
+                parser.error(str(e))
 
     # Master mode needs both a URL and a worker count
     if args.master:
@@ -1859,7 +1866,10 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
         if not os.path.isfile(path) or os.path.realpath(path) == save_real:
             continue
         try:
-            load_results(path)
+            if getattr(args, "url_file", None) is not None:
+                load_multi_baseline(path)
+            else:
+                load_results(path)
         except ResultsError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(EXIT_USAGE)

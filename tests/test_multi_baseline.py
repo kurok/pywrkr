@@ -1,0 +1,674 @@
+"""Per-endpoint baselines for --url-file runs (#425)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from aiohttp import web
+
+from pywrkr.compare import (
+    SCHEMA_VERSION,
+    ComparisonReport,
+    ResultsError,
+    load_results,
+    parse_fail_on,
+)
+from pywrkr.config import BenchmarkConfig, WorkerStats, loggable_url
+from pywrkr.multi_baseline import (
+    check_multi_url_baseline,
+    compare_multi_results,
+    endpoint_key,
+    load_multi_baseline,
+    render_multi_report,
+    run_multi_baseline_gate,
+)
+from pywrkr.multi_url import MultiUrlResult, UrlEntry, run_multi_url
+from pywrkr.reporting import build_multi_url_json
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+
+SLOW = 0.05
+FAST = 0.002
+RULE = "p95 > +100%"
+
+
+def _free_port() -> int:
+    with closing(socket.socket()) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Target:
+    """An aiohttp server on a free port with a delay per path; counts hits per path."""
+
+    def __init__(self) -> None:
+        self.hits: Counter[str] = Counter()
+        self.delays: dict[str, float] = {}
+        self.port = _free_port()
+        self._loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def total_hits(self) -> int:
+        return sum(self.hits.values())
+
+    async def _handle(self, request: web.Request) -> web.Response:
+        self.hits[request.path] += 1
+        await asyncio.sleep(self.delays.get(request.path, FAST))
+        if request.path.startswith("/fail"):
+            return web.Response(status=500, text="no")
+        return web.Response(text="ok")
+
+    def _serve(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        app = web.Application()
+        app.router.add_get("/{tail:.*}", self._handle)
+        runner = web.AppRunner(app)
+        self._loop.run_until_complete(runner.setup())
+        self._loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", self.port).start())
+        self._ready.set()
+        self._loop.run_forever()
+        self._loop.run_until_complete(runner.cleanup())
+
+    def __enter__(self) -> "Target":
+        self._thread.start()
+        assert self._ready.wait(10), "test server did not start"
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(10)
+
+
+@pytest.fixture
+def target() -> Iterator[Target]:
+    with Target() as t:
+        yield t
+
+
+def cli(*argv: str, timeout: float = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pywrkr", *argv],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def urls_file(tmp_path: Path, lines: list[str], name: str = "urls.txt") -> str:
+    path = tmp_path / name
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def run_multi(urls: str, *extra: str) -> subprocess.CompletedProcess:
+    return cli("--url-file", urls, "-n", "20", "-c", "2", *extra)
+
+
+@pytest.fixture
+def saved(target: Target, tmp_path: Path) -> tuple[Path, list[str]]:
+    """A baseline saved from three endpoints, and the URL-file lines that made it."""
+    lines = [f"{target.base}/a", f"{target.base}/b", f"{target.base}/c"]
+    base = tmp_path / "base.json"
+    proc = run_multi(urls_file(tmp_path, lines), "--save-baseline", str(base))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return base, lines
+
+
+# --- saving ---------------------------------------------------------------------------
+
+
+def test_save_writes_every_endpoint_in_json_shape(target: Target, tmp_path: Path) -> None:
+    lines = [f"{target.base}/a", f"POST {target.base}/b"]
+    base, out = tmp_path / "base.json", tmp_path / "out.json"
+    proc = run_multi(urls_file(tmp_path, lines), "--save-baseline", str(base), "--json", str(out))
+    # POST to a GET-only route is a 405: the endpoint failed, so nothing is saved.
+    assert proc.returncode == 1
+    assert not base.exists()
+
+    lines = [f"{target.base}/a", f"{target.base}/b"]
+    proc = run_multi(urls_file(tmp_path, lines), "--save-baseline", str(base), "--json", str(out))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    saved_doc = json.loads(base.read_text())
+    assert saved_doc["schema_version"] == SCHEMA_VERSION
+    assert saved_doc["mode"] == "multi_url"
+    assert [e["url"] for e in saved_doc["endpoints"]] == [f"{target.base}/a", f"{target.base}/b"]
+    assert saved_doc == json.loads(out.read_text())
+    assert f"Baseline written to: {base}" in proc.stdout
+    assert load_multi_baseline(str(base))["endpoint_count"] == 2
+
+
+# --- gating ---------------------------------------------------------------------------
+
+
+def test_clean_rerun_passes_every_endpoint(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    proc = run_multi(urls_file(tmp_path, lines), "--baseline", str(base), "--fail-on", RULE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.count("BASELINE COMPARISON: #") == 3
+    assert "all 3 compared endpoints passed the gate" in proc.stdout
+
+
+def test_regression_in_one_of_two_exits_3_and_names_it(target: Target, tmp_path: Path) -> None:
+    lines = [f"{target.base}/a", f"{target.base}/b"]
+    urls = urls_file(tmp_path, lines)
+    base, out = tmp_path / "base.json", tmp_path / "out.json"
+    assert run_multi(urls, "--save-baseline", str(base)).returncode == 0
+
+    target.delays["/b"] = SLOW
+    proc = run_multi(urls, "--baseline", str(base), "--fail-on", RULE, "--json", str(out))
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    closing_line = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("BASELINE:")]
+    assert len(closing_line) == 1
+    assert f"1 of 2 compared endpoints failed the gate (#2 GET {target.base}/b)" in closing_line[0]
+    assert "/a)" not in closing_line[0]
+    data = json.loads(out.read_text())
+    assert [e["exit_code"] for e in data["endpoints"]] == [0, 3]
+    assert data["exit_code"] == 3
+
+
+def test_reordering_url_file_keeps_verdicts(target: Target, tmp_path: Path) -> None:
+    lines = [f"{target.base}/a", f"{target.base}/b"]
+    base = tmp_path / "base.json"
+    assert run_multi(urls_file(tmp_path, lines), "--save-baseline", str(base)).returncode == 0
+
+    target.delays["/b"] = SLOW
+    reordered = urls_file(tmp_path, list(reversed(lines)), "reordered.txt")
+    proc = run_multi(reordered, "--baseline", str(base), "--fail-on", RULE)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    # /b now runs first, and it is /b that is reported.
+    assert f"1 of 2 compared endpoints failed the gate (#1 GET {target.base}/b)" in proc.stdout
+
+
+def _endpoint_set(target: Target) -> tuple[list[str], list[str]]:
+    old = [f"{target.base}/a", f"{target.base}/b"]
+    new = [f"{target.base}/a", f"{target.base}/c"]  # /b removed, /c added
+    return old, new
+
+
+@pytest.mark.parametrize("fmt", ["table", "markdown", "json"])
+def test_added_and_removed_are_reported_exit_0(target: Target, tmp_path: Path, fmt: str) -> None:
+    old, new = _endpoint_set(target)
+    base = tmp_path / "base.json"
+    assert run_multi(urls_file(tmp_path, old), "--save-baseline", str(base)).returncode == 0
+    proc = run_multi(
+        urls_file(tmp_path, new, "new.txt"),
+        "--baseline",
+        str(base),
+        "--fail-on",
+        RULE,
+        "--compare-format",
+        fmt,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Easy to see in every format, and also on stderr whatever the stdout format.
+    assert f"{target.base}/c" in proc.stdout and f"{target.base}/b" in proc.stdout
+    if fmt != "json":
+        assert "NEW" in proc.stdout and "REMOVED" in proc.stdout
+    else:
+        start = proc.stdout.index('{\n  "schema_version"', proc.stdout.index("MULTI-URL"))
+        doc = json.JSONDecoder().raw_decode(proc.stdout[start:])[0]
+        assert [e["url"] for e in doc["new_endpoints"]] == [f"{target.base}/c"]
+        assert [e["url"] for e in doc["removed_endpoints"]] == [f"{target.base}/b"]
+    assert "WARNING: 2 endpoint(s) not gated" in proc.stderr
+    assert "--strict-config" in proc.stderr
+    if fmt == "markdown":
+        assert f"- **NEW** (no baseline, not gated): `GET {target.base}/c`" in proc.stdout
+        assert f"- **REMOVED** (in the baseline only): `GET {target.base}/b`" in proc.stdout
+    elif fmt == "table":
+        assert f"  NEW (no baseline, not gated): GET {target.base}/c" in proc.stdout
+        assert f"  REMOVED (in the baseline only): GET {target.base}/b" in proc.stdout
+
+
+@pytest.mark.parametrize("which", ["added", "removed"])
+def test_added_or_removed_with_strict_config_exits_1(
+    target: Target, tmp_path: Path, which: str
+) -> None:
+    old = [f"{target.base}/a", f"{target.base}/b"]
+    new = old + [f"{target.base}/c"] if which == "added" else old[:1]
+    base = tmp_path / "base.json"
+    assert run_multi(urls_file(tmp_path, old), "--save-baseline", str(base)).returncode == 0
+    proc = run_multi(
+        urls_file(tmp_path, new, "new.txt"),
+        "--baseline",
+        str(base),
+        "--fail-on",
+        RULE,
+        "--strict-config",
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "ERROR: --strict-config is set and the endpoints differ" in proc.stderr
+
+
+def test_no_matching_endpoint_with_fail_on_exits_3(target: Target, tmp_path: Path, saved) -> None:
+    base, _ = saved
+    other = urls_file(tmp_path, [f"{target.base}/x", f"{target.base}/y"], "other.txt")
+    proc = run_multi(other, "--baseline", str(base), "--fail-on", RULE)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "no endpoint matched the baseline; the --fail-on rules were not evaluated" in proc.stdout
+    # Without rules nothing is evaluated and nothing fails.
+    assert run_multi(other, "--baseline", str(base)).returncode == 0
+    # --strict-config fails on the unmatched endpoints themselves.
+    strict = run_multi(other, "--baseline", str(base), "--fail-on", RULE, "--strict-config")
+    assert strict.returncode == 1
+
+
+def test_config_mismatch_warns_and_strict_exits_1(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    urls = urls_file(tmp_path, lines)
+    # -c 3 instead of the baseline's -c 2.
+    warn = cli("--url-file", urls, "-n", "20", "-c", "3", "--baseline", str(base))
+    assert warn.returncode == 0, warn.stdout + warn.stderr
+    assert "WARNING: config differs -- connections" in warn.stdout
+    strict = cli(
+        "--url-file", urls, "-n", "20", "-c", "3", "--baseline", str(base), "--strict-config"
+    )
+    assert strict.returncode == 1, strict.stdout + strict.stderr
+    assert "ERROR: --strict-config is set and the run configurations differ" in strict.stderr
+
+
+def test_rotated_token_matches_and_never_leaks(target: Target, tmp_path: Path) -> None:
+    secret1, secret2 = "SECRETONE12345", "SECRETTWO67890"
+    first = urls_file(tmp_path, [f"{target.base}/a?token={secret1}&page=1"], "u1.txt")
+    second = urls_file(tmp_path, [f"{target.base}/a?token={secret2}&page=9"], "u2.txt")
+    base = tmp_path / "base.json"
+    out = tmp_path / "out.json"
+    p1 = run_multi(first, "--save-baseline", str(base))
+    p2 = run_multi(second, "--baseline", str(base), "--fail-on", RULE, "--json", str(out))
+    assert p1.returncode == 0 and p2.returncode == 0, p2.stdout + p2.stderr
+    assert "BASELINE COMPARISON: #1 GET" in p2.stdout
+    assert "NEW" not in p2.stdout and "REMOVED" not in p2.stdout
+    for text in (p1.stdout, p1.stderr, p2.stdout, p2.stderr, base.read_text(), out.read_text()):
+        assert secret1 not in text and secret2 not in text
+    assert "token=<redacted>" in base.read_text()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:pw@host:81/a?id=1&k=2#frag",
+        "http://host/a;sid=SECRET/b;x=1",
+        "http://host/a?" + "&".join(f"p{i}=v{i}" for i in range(40)),
+        "http://[::1",
+        "/relative?token=SECRET",
+        "http://host/a?SECRET",
+    ],
+)
+def test_endpoint_key_is_idempotent(url: str) -> None:
+    key = endpoint_key("get", url)
+    method, shown = key.split(" ", 1)
+    assert method == "GET"
+    assert endpoint_key(method, shown) == key
+    assert "SECRET" not in key and "pw@" not in key and "frag" not in key
+
+
+def test_endpoint_key_collapses_what_redaction_hides() -> None:
+    assert endpoint_key("GET", "http://h/a?id=1") == endpoint_key("get", "http://h/a?id=2")
+    assert endpoint_key("GET", "http://h/a") != endpoint_key("POST", "http://h/a")
+    assert endpoint_key("GET", "http://h/a?id=1") == "GET http://h/a?id=<redacted>"
+    assert endpoint_key("GET", "http://h/a") == f"GET {loggable_url('http://h/a')}"
+
+
+# --- usage errors ---------------------------------------------------------------------
+
+
+def _bad_json(path: Path, text: str) -> str:
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_usage_errors_exit_64_and_send_nothing(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    target.hits.clear()
+    good = urls_file(tmp_path, lines)
+    exact = urls_file(tmp_path, [lines[0], lines[0]], "exact.txt")
+    redacted = urls_file(tmp_path, [lines[0] + "?id=1", lines[0] + "?id=2"], "redacted.txt")
+    single = tmp_path / "single.json"
+    # A single-run result (what a plain run saves) is no baseline for a --url-file run.
+    assert cli(lines[0], "-n", "3", "--save-baseline", str(single)).returncode == 0
+    target.hits.clear()
+    dup = json.loads(base.read_text())
+    dup["endpoints"].append(dict(dup["endpoints"][0], index=4))
+    dup_file = _bad_json(tmp_path / "dup.json", json.dumps(dup))
+    newer = json.loads(base.read_text())
+    newer["endpoints"][0]["schema_version"] = SCHEMA_VERSION + 1
+    newer_file = _bad_json(tmp_path / "newer.json", json.dumps(newer))
+
+    cases = {
+        "exact duplicate (save)": (exact, ["--save-baseline", str(tmp_path / "x.json")]),
+        "exact duplicate (baseline)": (exact, ["--baseline", str(base)]),
+        "redaction duplicate": (redacted, ["--baseline", str(base)]),
+        "glob": (good, ["--baseline", str(tmp_path / "*.json")]),
+        "same file": (good, ["--baseline", str(base), "--save-baseline", str(base)]),
+        "single-run baseline": (good, ["--baseline", str(single)]),
+        "duplicate keys in the file": (good, ["--baseline", dup_file]),
+        "newer schema": (good, ["--baseline", newer_file]),
+        "not json": (good, ["--baseline", _bad_json(tmp_path / "bad.json", "garbage")]),
+    }
+    for name, (urls, extra) in cases.items():
+        before = base.read_bytes()
+        proc = run_multi(urls, *extra)
+        assert proc.returncode == 64, f"{name}: {proc.stdout}{proc.stderr}"
+        assert target.total_hits == 0, f"{name} sent a request"
+        assert base.read_bytes() == before
+        assert not (tmp_path / "x.json").exists()
+    exact_err = run_multi(exact, "--baseline", str(base)).stderr
+    assert "entries 1 and 2 are both 'GET " in exact_err
+    redacted_err = run_multi(redacted, "--baseline", str(base)).stderr
+    assert "?id=<redacted>" in redacted_err and "query values are redacted" in redacted_err
+    assert "single-run result" in run_multi(good, "--baseline", str(single)).stderr
+    assert "is a glob" in run_multi(good, "--baseline", str(tmp_path / "*.json")).stderr
+
+
+def test_duplicate_urls_still_run_without_baseline_flags(target: Target, tmp_path: Path) -> None:
+    exact = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/a"])
+    assert run_multi(exact).returncode == 0
+    assert target.hits["/a"] == 40
+
+
+def test_single_run_refuses_a_url_file_baseline_and_says_how_to_use_it(
+    target: Target, tmp_path: Path, saved
+) -> None:
+    base, _ = saved
+    proc = cli(f"{target.base}/a", "-n", "3", "--baseline", str(base))
+    assert proc.returncode == 64
+    assert "or use it as --baseline of a --url-file run" in proc.stderr
+    with pytest.raises(ResultsError, match="--baseline of a --url-file run"):
+        load_results(str(base))
+
+
+def test_missing_baseline_exits_1_and_still_saves(target: Target, tmp_path: Path) -> None:
+    urls = urls_file(tmp_path, [f"{target.base}/a"])
+    missing, new = tmp_path / "missing.json", tmp_path / "new.json"
+    proc = run_multi(urls, "--baseline", str(missing), "--save-baseline", str(new))
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Results file not found" in proc.stderr
+    assert load_multi_baseline(str(new))["endpoint_count"] == 1
+
+
+def test_per_endpoint_config_carries_no_baseline_options(tmp_path: Path) -> None:
+    """The single-run gate must not run per endpoint (#412)."""
+    seen: list[BenchmarkConfig] = []
+
+    async def fake_benchmark(config, interrupt=None, on_complete=None):
+        seen.append(config)
+        stats = WorkerStats()
+        stats.total_requests = 1
+        return stats, 0
+
+    config = BenchmarkConfig(
+        url="http://127.0.0.1:9/",
+        baseline=str(tmp_path / "nope.json"),
+        save_baseline=str(tmp_path / "save.json"),
+        fail_on=[parse_fail_on(RULE)],
+        strict_config=True,
+        duration=1.0,
+        _quiet=True,
+    )
+    entries = [UrlEntry("http://127.0.0.1:9/a"), UrlEntry("http://127.0.0.1:9/b")]
+    quiet = patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO())
+    with patch("pywrkr.multi_url.run_benchmark", fake_benchmark), quiet[0], quiet[1]:
+        asyncio.run(run_multi_url(entries, config))
+    assert len(seen) == 2
+    for per_endpoint in seen:
+        assert per_endpoint.baseline is None
+        assert per_endpoint.save_baseline is None
+        assert per_endpoint.fail_on == []
+        assert per_endpoint.strict_config is False
+    # The base config is untouched.
+    assert config.baseline and config.save_baseline and config.fail_on and config.strict_config
+
+
+# --- a run that did not complete never replaces a baseline ----------------------------
+
+
+@posix_only
+def test_interrupted_run_keeps_old_baseline(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    before = base.read_bytes()
+    target.hits.clear()
+    urls = urls_file(tmp_path, lines)
+    copy = base.with_name("base-copy.json")
+    copy.write_bytes(before)  # a second existing file the run would save to
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "pywrkr",
+            "--url-file",
+            urls,
+            "-c",
+            "2",
+            "-d",
+            "2",
+            "--baseline",
+            str(base),
+            "--save-baseline",
+            str(copy),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 20
+    while not target.hits["/b"]:
+        assert time.monotonic() < deadline, "no request reached /b"
+        time.sleep(0.02)
+    time.sleep(0.3)
+    proc.send_signal(signal.SIGTERM)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 130, err
+    assert base.read_bytes() == before
+    assert copy.read_bytes() == before
+    assert f"Baseline not saved to {copy}: the run was interrupted" in err
+    assert f"NOT RUN (interrupted): GET {target.base}/c" in out
+    assert "(interrupted, partial)" in out
+    assert target.hits["/c"] == 0
+
+
+def test_failed_endpoint_keeps_old_baseline(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    before = base.read_bytes()
+    urls = urls_file(tmp_path, [lines[0], f"{target.base}/fail"], "failing.txt")
+    proc = run_multi(urls, "--baseline", str(base), "--save-baseline", str(base) + ".new")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Baseline not saved to" in proc.stderr and "endpoint #2 failed" in proc.stderr
+    assert not Path(str(base) + ".new").exists()
+    # The same flags with a file in place: it stays byte-identical.
+    existing = tmp_path / "existing.json"
+    existing.write_bytes(before)
+    proc = run_multi(urls, "--save-baseline", str(existing))
+    assert proc.returncode == 1
+    assert existing.read_bytes() == before
+    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
+
+
+def test_a_regressed_run_is_still_saved(target: Target, tmp_path: Path, saved) -> None:
+    base, lines = saved
+    target.delays["/b"] = SLOW
+    new = tmp_path / "regressed.json"
+    proc = run_multi(
+        urls_file(tmp_path, lines),
+        "--baseline",
+        str(base),
+        "--fail-on",
+        RULE,
+        "--save-baseline",
+        str(new),
+    )
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert load_multi_baseline(str(new))["endpoint_count"] == 3
+
+
+def _result(url: str, requests: int = 10, errors: int = 0, exit_code: int = 0) -> MultiUrlResult:
+    stats = WorkerStats()
+    stats.total_requests = requests
+    stats.errors = errors
+    stats.latencies = [0.01] * requests
+    stats.total_bytes = requests
+    return MultiUrlResult(
+        url=url, method="GET", stats=stats, duration=1.0, exit_code=exit_code, measured_duration=1.0
+    )
+
+
+def test_unwritable_baseline_exits_1(tmp_path: Path) -> None:
+    results = [_result("http://h/a")]
+    config = BenchmarkConfig(url="http://h/", save_baseline=str(tmp_path), duration=1.0)
+    err = io.StringIO()
+    with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
+        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+    assert results[0].exit_code == 1
+    assert "could not write baseline" in err.getvalue()
+    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
+
+
+@pytest.mark.parametrize("failure", ["rename", "non-finite number"])
+def test_failed_write_leaves_existing_baseline_identical(tmp_path: Path, failure: str) -> None:
+    path = tmp_path / "base.json"
+    path.write_text('{"keep": "me"}')
+    before = path.read_bytes()
+    results = [_result("http://h/a")]
+    config = BenchmarkConfig(url="http://h/", save_baseline=str(path), duration=1.0)
+    err = io.StringIO()
+    if failure == "rename":
+        broken = patch("pywrkr.multi_baseline.os.replace", side_effect=OSError("disk full"))
+    else:
+        broken = patch(
+            "pywrkr.multi_baseline.build_multi_url_json", return_value={"x": float("nan")}
+        )
+    with broken, patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
+        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+    assert path.read_bytes() == before
+    assert results[0].exit_code == 1
+    assert "could not write baseline" in err.getvalue()
+    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
+
+
+def test_saved_file_mode_follows_umask_like_other_outputs(tmp_path: Path) -> None:
+    path = tmp_path / "base.json"
+    results = [_result("http://h/a")]
+    config = BenchmarkConfig(url="http://h/", save_baseline=str(path), duration=1.0)
+    with patch("sys.stdout", io.StringIO()):
+        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+    umask = os.umask(0)
+    os.umask(umask)
+    assert path.stat().st_mode & 0o777 == 0o666 & ~umask
+
+
+# --- rendering and comparison -----------------------------------------------------------
+
+
+def _docs(tmp_path: Path) -> tuple[dict, dict, list[str]]:
+    base_results = [_result("http://h/a"), _result("http://h/b"), _result("http://h/d")]
+    cur_results = [_result("http://h/a"), _result("http://h/b"), _result("http://h/c")]
+    config = BenchmarkConfig(url="http://h/", duration=1.0)
+    base = build_multi_url_json(base_results, config=config)
+    cur = build_multi_url_json(cur_results, config=config)
+    keys = [endpoint_key("GET", f"http://h/{p}") for p in "abc"]
+    return base, cur, keys
+
+
+def test_compare_multi_results_classifies_endpoints(tmp_path: Path) -> None:
+    base, cur, keys = _docs(tmp_path)
+    keys.append(endpoint_key("GET", "http://h/e"))  # a fourth entry that did not run
+    comparison = compare_multi_results(base, cur, keys, [parse_fail_on(RULE)], ["b.json"])
+    assert [c.index for c in comparison.endpoints] == [1, 2]
+    assert comparison.new == [(3, "GET http://h/c")]
+    assert comparison.removed == ["GET http://h/d"]
+    assert comparison.not_run == [(4, "GET http://h/e")]
+    assert comparison.exit_code == 0
+    assert all(isinstance(c.report, ComparisonReport) for c in comparison.endpoints)
+
+
+def test_render_formats(tmp_path: Path) -> None:
+    base, cur, keys = _docs(tmp_path)
+    comparison = compare_multi_results(base, cur, keys, [parse_fail_on(RULE)], ["b.json"])
+
+    out = io.StringIO()
+    render_multi_report(comparison, "json", out)
+    doc = json.loads(out.getvalue())
+    assert doc["mode"] == "multi_url"
+    assert doc["schema_version"] == SCHEMA_VERSION
+    assert doc["regressed"] is False and doc["exit_code"] == 0
+    assert doc["baseline_sources"] == ["b.json"]
+    assert [(e["index"], e["method"], e["url"]) for e in doc["endpoints"]] == [
+        (1, "GET", "http://h/a"),
+        (2, "GET", "http://h/b"),
+    ]
+    assert doc["endpoints"][0]["rules"][0]["status"] == "pass"
+    assert doc["new_endpoints"] == [{"index": 3, "method": "GET", "url": "http://h/c"}]
+    assert doc["removed_endpoints"] == [{"method": "GET", "url": "http://h/d"}]
+    assert doc["not_run_endpoints"] == []
+
+    out = io.StringIO()
+    render_multi_report(comparison, "markdown", out)
+    text = out.getvalue()
+    assert "### pywrkr baseline comparison: `#1 GET http://h/a`" in text
+    assert "- **NEW** (no baseline, not gated): `GET http://h/c`" in text
+    assert "- **REMOVED** (in the baseline only): `GET http://h/d`" in text
+    assert "- **BASELINE:** all 2 compared endpoints passed the gate" in text
+
+    out = io.StringIO()
+    render_multi_report(comparison, "table", out)
+    text = out.getvalue()
+    assert "BASELINE COMPARISON: #2 GET http://h/b" in text
+    assert "  NEW (no baseline, not gated): GET http://h/c" in text
+    assert "  BASELINE: all 2 compared endpoints passed the gate" in text
+
+
+def test_label_is_optional_and_output_unchanged() -> None:
+    from pywrkr.compare import render_report
+
+    report = ComparisonReport()
+    for fmt in ("table", "markdown", "json"):
+        plain = io.StringIO()
+        render_report(report, fmt, plain)
+        assert "http" not in plain.getvalue()
+    table = io.StringIO()
+    render_report(report, "table", table)
+    assert "  BASELINE COMPARISON\n" in table.getvalue()
+    md = io.StringIO()
+    render_report(report, "markdown", md)
+    assert md.getvalue().startswith("### pywrkr baseline comparison\n")
+    labelled = ComparisonReport(label="#1 GET http://h/a")
+    out = io.StringIO()
+    render_report(labelled, "json", out)
+    assert "label" not in json.loads(out.getvalue())
+
+
+def test_check_multi_url_baseline_is_a_noop_without_flags() -> None:
+    entries = [UrlEntry("http://h/a"), UrlEntry("http://h/a")]
+    check_multi_url_baseline(entries, None, None)
+    with pytest.raises(ValueError, match="entries 1 and 2"):
+        check_multi_url_baseline(entries, None, "out.json")
+
+
+def test_load_multi_baseline_rejects_malformed_endpoints(tmp_path: Path) -> None:
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps({"mode": "multi_url", "endpoints": [{"url": "http://h/"}]}))
+    with pytest.raises(ResultsError, match="endpoint #1"):
+        load_multi_baseline(str(path))
+    path.write_text(json.dumps({"mode": "multi_url", "endpoints": []}))
+    with pytest.raises(ResultsError, match="at least one endpoint"):
+        load_multi_baseline(str(path))

@@ -78,24 +78,35 @@ class TestUrlEntry(unittest.TestCase):
         self.assertEqual(entry.method, "POST")
 
 
-class TestRunMultiUrlRejectsBaselines(unittest.IsolatedAsyncioTestCase):
-    """A baseline file holds one run, so run_multi_url refuses one (#412)."""
+class TestRunMultiUrlChecksBaselines(unittest.IsolatedAsyncioTestCase):
+    """A baseline that cannot pair endpoints one to one is refused before any request."""
 
-    async def test_save_baseline_and_baseline_raise_value_error(self):
-        import tempfile
-
+    async def _refused(self, entries, pattern, **config_fields):
         from pywrkr.config import BenchmarkConfig
         from pywrkr.multi_url import run_multi_url
 
+        config = BenchmarkConfig(url="http://127.0.0.1:9/", **config_fields)
+        with self.assertRaisesRegex(ValueError, pattern):
+            await run_multi_url(entries, config)
+
+    async def test_glob_baseline_raises_value_error(self):
         entries = [UrlEntry(url="http://127.0.0.1:9/a"), UrlEntry(url="http://127.0.0.1:9/b")]
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = os.path.join(tmp.name, "base.json")
+        await self._refused(entries, "is a glob", baseline="runs/*.json")
+
+    async def test_duplicate_keys_raise_value_error_for_both_flags(self):
+        entries = [
+            UrlEntry(url="http://127.0.0.1:9/a?id=1"),
+            UrlEntry(url="http://127.0.0.1:9/a?id=2"),
+        ]
         for field in ("save_baseline", "baseline"):
             with self.subTest(field=field):
-                config = BenchmarkConfig(url="http://127.0.0.1:9/", **{field: path})
-                with self.assertRaisesRegex(ValueError, "cannot be combined with --url-file"):
-                    await run_multi_url(entries, config)
+                await self._refused(entries, "entries 1 and 2 are both", **{field: "base.json"})
+
+    async def test_same_file_for_both_flags_raises_value_error(self):
+        entries = [UrlEntry(url="http://127.0.0.1:9/a")]
+        await self._refused(
+            entries, "name the same file", baseline="base.json", save_baseline="base.json"
+        )
 
 
 if __name__ == "__main__":

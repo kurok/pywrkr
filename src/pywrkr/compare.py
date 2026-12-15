@@ -381,7 +381,8 @@ class ResultsError(Exception):
     """Raised when a results file cannot be read or is the wrong shape."""
 
 
-def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
+def _read_document(path: str) -> dict:
+    """Read one results file: it exists, is a JSON object, and has a known schema."""
     if not os.path.isfile(path):
         raise ResultsError(f"Results file not found: {path}")
     try:
@@ -399,6 +400,11 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
             f"{path}: schema_version {version!r} is newer than this pywrkr understands "
             f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
         )
+    return data
+
+
+def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
+    data = _read_document(path)
     if data.get("mode") == "multi_url" and glob_spec is not None:
         raise ResultsError(
             f"baseline glob {glob_spec!r} matched a --url-file result {path}; "
@@ -410,7 +416,8 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
         noun = "endpoint" if count == 1 else "endpoints"
         raise ResultsError(
             f"{path}: is a --url-file result ({count} {noun}); compare and --baseline "
-            f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}"
+            f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}, "
+            "or use it as --baseline of a --url-file run"
         )
     if "total_requests" not in data:
         raise ResultsError(
@@ -737,6 +744,9 @@ class ComparisonReport:
     baseline_notes: list[str] = field(default_factory=list)
     baseline_sources: list[str] = field(default_factory=list)
     baseline_runs: int = 1
+    #: Names what was compared in the heading (one endpoint of a ``--url-file``
+    #: run). Empty for a single run, whose output is unchanged.
+    label: str = ""
 
     @property
     def regressed(self) -> bool:
@@ -919,7 +929,10 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
     ]
 
     print(f"\n{'=' * 70}", file=file)
-    print("  BASELINE COMPARISON", file=file)
+    print(
+        f"  BASELINE COMPARISON: {report.label}" if report.label else "  BASELINE COMPARISON",
+        file=file,
+    )
     print(f"{'=' * 70}", file=file)
     if report.baseline_sources:
         label = ", ".join(report.baseline_sources)
@@ -960,7 +973,8 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
 
 
 def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
-    print("### pywrkr baseline comparison\n", file=file)
+    heading = "### pywrkr baseline comparison"
+    print(f"{heading}: `{report.label}`\n" if report.label else f"{heading}\n", file=file)
     if report.baseline_sources:
         label = ", ".join(f"`{s}`" for s in report.baseline_sources)
         if report.baseline_runs > 1:
@@ -998,8 +1012,9 @@ def _round(value: "float | None") -> "float | None":
     return None if value is None else round(value, 9)
 
 
-def _render_json(report: ComparisonReport, file: TextIO) -> None:
-    payload = {
+def _json_payload(report: ComparisonReport) -> dict:
+    """The ``--compare-format json`` document for *report*."""
+    return {
         "schema_version": SCHEMA_VERSION,
         "regressed": report.regressed,
         "exit_code": report.exit_code,
@@ -1032,7 +1047,10 @@ def _render_json(report: ComparisonReport, file: TextIO) -> None:
             for v in report.verdicts
         ],
     }
-    json.dump(payload, file, indent=2, allow_nan=False)
+
+
+def _render_json(report: ComparisonReport, file: TextIO) -> None:
+    json.dump(_json_payload(report), file, indent=2, allow_nan=False)
     print(file=file)
 
 

@@ -409,8 +409,8 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--http2` | Use the HTTP/2 backend (needs `pywrkr[http2]`). `-c` then bounds concurrent streams, not connections |
 | | `--data` | Attach a CSV/JSON data set as `NAME=FILE` (repeatable), referenced as `${NAME.column}`. Requires `--scenario` |
 | | `--data-strategy` | Row hand-out strategy as `NAME=STRATEGY` (repeatable): `loop`, `sequential`, `random`, `unique` |
-| | `--baseline` | Compare against previous `--json` results (file or glob to average) and apply `--fail-on` |
-| | `--save-baseline` | Write this run's results to a file for later `--baseline` comparison |
+| | `--baseline` | Compare against previous `--json` results (file or glob to average) and apply `--fail-on`. With `--url-file`: one file saved by a `--url-file` run, compared per endpoint (see [Multi-URL Mode](#multi-url-mode)) |
+| | `--save-baseline` | Write this run's results to a file for later `--baseline` comparison. With `--url-file` the file holds every endpoint, and it is not written when the run was interrupted or an endpoint failed |
 | | `--fail-on` | Regression rule on the baseline delta (repeatable), e.g. `"p95 > +10%"`. Exit code 3 when one fires |
 | | `--strict-config` | Fail instead of warning when the baseline used a different load shape |
 | | `--compare-format` | Baseline comparison format: `table` (default), `markdown`, `json` |
@@ -550,10 +550,11 @@ example shows the new keys with the existing ones abridged.
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
 block it ran with. The top level carries the shared `config` (without `url` and `url_host`, which
-differ per endpoint) and summed `total_requests` and `total_errors`. `compare` and `--baseline`
-(including `summary --baseline` and `summary --fail-on`) take a single-run file and refuse this one
-(exit `64`); plain `summary`, and so the GitHub Action, still accepts it. See
-[Multi-URL Mode](#multi-url-mode) to extract an endpoint.
+differ per endpoint) and summed `total_requests` and `total_errors`. `compare`, `summary --baseline`
+and `summary --fail-on` take a single-run file and refuse this one (exit `64`); plain `summary`, and
+so the GitHub Action, still accepts it. A `--url-file` run can use the file as its own `--baseline`,
+and `--save-baseline` writes this same document with a top-level `schema_version`. See
+[Multi-URL Mode](#multi-url-mode).
 
 `interrupted` is always present: `true` when SIGINT/SIGTERM cut the run short (the numbers are
 partial, the exit code is `130`), `false` otherwise, including a run that simply reached its
@@ -569,7 +570,7 @@ end-of-run export; `streaming` is one aggregated entry per endpoint for `--expor
 snapshots were dropped or never delivered. The file is written after the exports run, so it records
 their outcome. See [Exit codes](#exit-codes).
 
-**Threshold verdicts.** `thresholds` is written to the `--json` file (not to `--save-baseline` files or metrics exports) only when `--threshold` is configured: one entry per
+**Threshold verdicts.** `thresholds` is written to the `--json` file (not to single-run `--save-baseline` files or metrics exports; a `--url-file` baseline is the `--json` document, so it carries them, and `exit_code`, which comparison ignores) only when `--threshold` is configured: one entry per
 threshold with `expression`, `metric`, `operator`, `value` (and `step` for a `step:` threshold), the
 measured `actual` and `passed`. Values are in base units (seconds, percent). `actual` is `null` and
 `passed` is `false` when the run could not measure the metric, as in the console table. The verdicts
@@ -1044,7 +1045,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
-| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not with `--url-file` in `args` (exit 64). |
+| `save-baseline` | `""` | Also write this run's results here, to commit or cache. With `--url-file` in `args` it holds every endpoint. |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |
@@ -2012,7 +2013,64 @@ measured counts as `FAIL`) and a line such as `Thresholds: 1 of 2 endpoints brea
 `Thresholds: all 2 endpoints passed` (`the endpoint passed` for a single one). The same endpoints are listed in the JSON as
 `thresholds_failed_endpoints`.
 
-`--baseline` and `--save-baseline` cannot be combined with `--url-file`. To gate one endpoint, extract it with `jq '.endpoints[0]'` or run it on its own.
+#### Baselines per endpoint
+
+`--save-baseline` and `--baseline` work with `--url-file`. Each endpoint gets its own verdict, so a
+slow `/checkout` is named even when `/health` is fine.
+
+```bash
+# Save: one file with every endpoint (the same document as --json)
+pywrkr --url-file urls.txt -c 50 -d 30 --save-baseline baseline.json
+
+# Gate: each endpoint is compared with the baseline endpoint that has the same key
+pywrkr --url-file urls.txt -c 50 -d 30 --baseline baseline.json --fail-on 'p95 > +10%'
+```
+
+The output has the usual comparison block per endpoint (titled `BASELINE COMPARISON: #2 GET <url>`)
+and a closing `BASELINE:` line that names the endpoints that failed. With `--compare-format json`
+the comparison is one object with an entry per endpoint in `endpoints`, plus `new_endpoints`,
+`removed_endpoints` and `not_run_endpoints`. The baseline is also this run's `--json` file: any
+`--url-file --json` file can be used as one.
+
+**Matching.** An endpoint is its method plus its redacted URL, `GET http://host/path?id=<redacted>`.
+Reordering the URL file changes nothing. A rotated token or other query value still matches, and no
+credential, token or query value reaches the key, the saved file or any output. The limits that
+follow from this:
+
+- Two entries with the same key (the same URL twice, or URLs that differ only in query values,
+  userinfo, `;params` or fragment) are rejected with exit `64` before any request, for both flags.
+  Use separate URL files. Without `--baseline` and `--save-baseline` such a file still runs.
+- `--baseline` must name one file. A glob is rejected (exit `64`); averaging per endpoint is not
+  supported. The same file for `--baseline` and `--save-baseline` is rejected too.
+- A single-run baseline is rejected for a `--url-file` run (exit `64`), and a `--url-file` baseline
+  for a single run. `compare`, `summary` and the GitHub Action's `baseline` input still take
+  single-run files and refuse a `--url-file` result.
+
+**Endpoints that are new or removed are reported, not gated.** A typo, or a changed host, drops an
+endpoint from the gate: it shows up as `NEW` (in the run, not in the baseline) and the old one as
+`REMOVED`, and the exit code does not change. Read these lines, or use `--strict-config`, which makes
+them fail with exit `1`. They are printed in every `--compare-format` (as bullets in `markdown`, as
+`new_endpoints` and `removed_endpoints` in `json`) and as a `WARNING` on stderr.
+
+| Case | Default | `--strict-config` |
+|------|---------|-------------------|
+| Endpoint not in the baseline (`NEW`) | Reported, not gated, exit `0` | Exit `1` |
+| Baseline endpoint not in the URL file (`REMOVED`) | Reported, exit `0` | Exit `1` |
+| No endpoint matches and `--fail-on` is set | Exit `3` (nothing was evaluated) | Exit `1` |
+| Config differs (for example `-c`) | Warning | Exit `1` |
+| Run interrupted before an endpoint ran | Listed as `NOT RUN`, never as `REMOVED` | Exit `130` |
+
+**Exit codes.** A regressed endpoint gives `3`, a missing or unreadable baseline gives `1` (after
+the run, as for a single run; the save still happens), an interrupted run `130`. Each endpoint
+carries its own `exit_code` in `--json`, which includes the gate's verdict.
+
+**When the save is skipped.** An existing baseline file is never replaced by a run that did not
+complete. `--save-baseline` writes nothing, and prints `Baseline not saved to FILE: ...` on stderr,
+when the run was interrupted or when any endpoint failed (every request failed, or its own exit code
+was `1`). A run that ends `2`, `3` or `4` (threshold breach, regression, failed export) is saved,
+because its numbers are complete. The file is written to a temporary file and renamed, so a write
+error leaves the old one as it was. A crashed worker that is hidden behind a threshold breach (`2`)
+is not detected. This differs from a single run, which still saves unconditionally.
 
 ### Distributed Mode
 
