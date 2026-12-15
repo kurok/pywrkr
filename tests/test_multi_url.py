@@ -152,3 +152,59 @@ class TestRunMultiUrlChecksCaBundle(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRunMultiUrlReportsCrashes(unittest.IsolatedAsyncioTestCase):
+    """The crashed endpoint's JSON entry carries the count; the others carry 0 (#433)."""
+
+    async def test_only_the_crashed_endpoint_has_a_count(self):
+        import json
+        from unittest.mock import patch
+
+        from aiohttp import web
+
+        from pywrkr import workers
+        from pywrkr.config import BenchmarkConfig
+        from pywrkr.multi_url import run_multi_url
+
+        real = workers._execute_request
+        calls = {"n": 0}
+
+        async def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return await real(*args, **kwargs)
+
+        app = web.Application()
+        app.router.add_get("/a", lambda r: web.Response(text="ok"))
+        app.router.add_get("/b", lambda r: web.Response(text="ok"))
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "m.json")
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{port}/a",
+                connections=2,
+                num_requests=20,
+                json_output=out,
+                _quiet=True,
+            )
+            entries = [
+                UrlEntry(url=f"http://127.0.0.1:{port}/a"),
+                UrlEntry(url=f"http://127.0.0.1:{port}/b"),
+            ]
+            with patch("pywrkr.workers._execute_request", flaky):
+                with self.assertLogs("pywrkr", level="ERROR"):
+                    results = await run_multi_url(entries, config)
+            with open(out) as f:
+                data = json.load(f)
+        self.assertEqual(results[0].exit_code, 1)
+        self.assertEqual(results[1].exit_code, 0)
+        counts = [e["crashed_workers"] for e in data["endpoints"]]
+        self.assertEqual(counts, [1, 0])

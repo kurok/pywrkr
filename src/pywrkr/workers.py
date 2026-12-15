@@ -1636,7 +1636,7 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
-    merged.crashed_workers += crashed_workers
+    merged.crashed_workers = crashed_workers
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
     )

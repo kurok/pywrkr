@@ -226,8 +226,7 @@ expression strings (`"p95 < 300ms"`) as well as parsed objects.
 `Result` exposes `total_requests`, `total_errors`, `error_rate`, `requests_per_sec`, `duration`,
 `total_bytes`, `latency`, `percentiles`, `status_codes`, `error_types`, `http_versions`,
 `rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `all_failed`, `crashed_workers`, `exit_code`, and the raw `stats`.
-`passed` covers thresholds only; for the runner's overall verdict (which also fails a run where every request failed or a worker crashed) use `exit_code`.
-`crashed_workers` counts unexpected worker task exits separately from HTTP request errors; it is runtime metadata, not a JSON report field.
+`passed` covers thresholds only; for the CLI's verdict (which also fails a run where every request failed or a worker crashed) use `exit_code`.
 
 **`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version`, same keys (`started_at`, `pywrkr_version`, `successful_requests`, …) — so a
 result can be fed straight to `pywrkr compare`, a dashboard, or a golden file. `to_json()`
@@ -565,6 +564,8 @@ partial, the exit code is `130`), `false` otherwise, including a run that simply
 flight), and in an `--autofind` file it is set on the truncated step, with `max_sustainable_users`
 `null`. `schema_version` stays 1.
 
+`crashed_workers` is always present, except in an `--autofind` file: the number of connections or virtual users that ended with an unexpected exception. In a `--url-file` file it is on each endpoint, not at the top level. Their remaining load was not sent and `total_errors` does not include them. Any value above 0 makes the run exit `1` or stronger. A distributed master adds up its workers' counts; a worker too old to report one counts as 0.
+
 `export_errors` is always present: `[]` when every configured export succeeded (or none was
 configured), otherwise one `{"exporter": "otel"|"prometheus", "endpoint": "...", "error": "...",
 "phase": "final"|"streaming"}` entry per failed export, with the endpoint redacted. `final` is the
@@ -601,7 +602,7 @@ before a key existed simply lack it (`pywrkr compare` leaves such fields out of 
 | Code | Meaning |
 |------|---------|
 | `0` | Clean run |
-| `1` | The run failed after it started: every request failed, a worker crashed, a worker lost its master mid-run, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
+| `1` | The run failed after it started: every request failed, a worker crashed (on any node of a distributed run), a worker lost its master mid-run, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |

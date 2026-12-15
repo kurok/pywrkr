@@ -107,4 +107,4 @@ class TestWorkerCrashApi(AioHTTPTestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertEqual(result.crashed_workers, 2)
         self.assertEqual(result.total_errors, 0)
-        self.assertNotIn("crashed_workers", result.to_dict())
+        self.assertEqual(result.to_dict()["crashed_workers"], 2)
