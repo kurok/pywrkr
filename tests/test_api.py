@@ -188,9 +188,12 @@ class TestVerdictMatrix(unittest.TestCase):
 
 class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_a_non_url_target(self):
-        for bad in (None, 42, "", "   "):
+        for bad in (None, 42):
             with self.assertRaises(TypeError, msg=repr(bad)):
                 await pywrkr.arun(bad)
+        for blank in ("", "   "):
+            with self.assertRaises(ValueError, msg=repr(blank)):
+                await pywrkr.arun(blank)
 
     async def test_rejects_unknown_options(self):
         with self.assertRaises(TypeError) as ctx:

@@ -31,8 +31,9 @@ from pywrkr.config import (
     Threshold,
     WorkerStats,
     check_basic_auth,
-    check_url_chars,
+    check_scenario_steps,
     check_verbosity,
+    validate_target_url,
 )
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
@@ -322,7 +323,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
         if thresholds:
             config.thresholds = thresholds
     else:
-        if not isinstance(target, str) or not target.strip():
+        if not isinstance(target, str):
             raise TypeError("The first argument must be a target URL or a pywrkr.Config")
         # dataclasses.fields, not hasattr: a field declared with
         # field(default_factory=...) is not a class attribute, so hasattr said
@@ -339,7 +340,12 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             raise TypeError(message)
         config = BenchmarkConfig(url=target, thresholds=thresholds, **kwargs)
 
-    check_url_chars(config.url)
+    # arun never runs the WebSocket runner, so ws:// and wss:// are refused.
+    validate_target_url(config.url)
+    if config.scenario is not None:
+        if config.scenario.base_url:
+            validate_target_url(config.scenario.base_url, context=" in scenario base_url")
+        check_scenario_steps(config)
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)

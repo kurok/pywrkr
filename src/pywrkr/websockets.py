@@ -41,6 +41,7 @@ from urllib.parse import urlparse
 import aiohttp
 
 from pywrkr.config import (
+    WS_SCHEMES,
     BenchmarkConfig,
     Interrupt,
     WorkerStats,
@@ -77,9 +78,6 @@ __all__ = [
     "run_websocket_benchmark",
     "ws_results_section",
 ]
-
-#: URL schemes that select WebSocket mode.
-WS_SCHEMES = ("ws", "wss")
 
 #: Handshake status recorded on a successful upgrade, so ``status_codes`` in the
 #: results says something true rather than being empty.

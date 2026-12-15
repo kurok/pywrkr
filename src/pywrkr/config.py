@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 
 HTTP_SCHEMES = ("http", "https")
+#: URL schemes that select WebSocket mode.
+WS_SCHEMES = ("ws", "wss")
 
 
 # A run of these is one word in camelCase or snake/kebab case, the way people
@@ -221,6 +223,69 @@ def check_url_chars(url: object, context: str = "") -> None:
                 f"URL{context} contains whitespace or a control character at position "
                 f"{position}; percent-encode it (a space is %20)"
             )
+
+
+def validate_target_url(url: object, *, allow_ws: bool = False, context: str = "") -> None:
+    """Refuse a target URL that pywrkr cannot send a request to.
+
+    One definition for the CLI, the library API and a distributed worker, so
+    they accept and reject the same URLs (#391). The checks run in this order:
+    a string that is not blank, no whitespace or control characters, an
+    http(s) scheme (ws(s) too with *allow_ws*), a host, and a port from 1 to
+    65535. A message never quotes the authority, because it can hold
+    credentials.
+
+    Args:
+        url: The target URL.
+        allow_ws: Accept ws and wss as well as http and https.
+        context: Woven into the message to say which input was rejected.
+
+    Raises:
+        ValueError: *url* is not a usable target URL.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(f"Missing target URL{context}")
+    check_url_chars(url, context)
+    check_url_scheme(url, context, WS_SCHEMES if allow_ws else ())
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        raise ValueError(f"URL{context} is not valid: malformed host") from None
+    if not host:
+        raise ValueError(f"URL has no host{context}: {loggable_url(url)}")
+    try:
+        port = parts.port
+    except ValueError:
+        port = 0
+    if port == 0 or (port is not None and not 0 < port <= 65535):
+        raise ValueError(f"URL{context} has an invalid port: port must be 1-65535")
+
+
+def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
+    """Refuse a scenario step whose path or ``ws`` URL pywrkr will not use.
+
+    Shared by a distributed worker (a config from its master) and the library
+    API. A path that starts with, or holds, ``${`` is only known once rendered
+    and is skipped. Does nothing when *config* has no scenario.
+
+    Raises:
+        ValueError: A step path is not a string, a ``ws`` step names a different
+            path, or a path has a bad scheme or a whitespace or control character.
+    """
+    if config.scenario is None:
+        return
+    for i, step in enumerate(config.scenario.steps, 1):
+        if not isinstance(step.path, str):
+            raise ValueError(f"Scenario step {i} path{context} is not a string")
+        if step.ws is not None:
+            if step.ws != step.path:
+                raise ValueError(f"Scenario step {i}{context} sets 'ws' and a different 'path'")
+            if not step.path.startswith("${"):
+                # ws_connect also takes http(s), and the scenario loader allows it.
+                check_url_scheme(step.path, f" in scenario step {i}{context}", WS_SCHEMES)
+        elif "${" not in step.path:
+            check_url_chars(step.path, f" in scenario step {i} path{context}")
 
 
 T = TypeVar("T")

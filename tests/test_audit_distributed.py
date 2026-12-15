@@ -992,7 +992,8 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIsNotNone(reply)
                 self.assertEqual(reply["type"], "error")
-                self.assertIn("Invalid URL scheme", reply["error"])
+                expected = "Missing target URL" if bad_url == 123 else "Invalid URL scheme"
+                self.assertIn(expected, reply["error"])
 
     async def test_worker_rejects_bad_ws_step(self):
         from pywrkr.config import Scenario, ScenarioStep
