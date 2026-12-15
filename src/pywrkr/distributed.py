@@ -15,7 +15,7 @@ import socket
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -1221,6 +1221,39 @@ async def _gather_or_interrupt(tasks: list[asyncio.Task], interrupt: "Interrupt 
     return interrupted
 
 
+async def _report_interrupted_without_results(
+    config: BenchmarkConfig, expect_workers: int
+) -> tuple[WorkerStats, int]:
+    """Report an interrupted master that has no worker results.
+
+    Writes the zero-request report and the ``--json``/``--html-report`` files
+    with ``interrupted: true``, then returns exit code 130, so the outputs exist
+    as they do when some workers had finished. ``--csv`` needs latency samples,
+    so none is written.
+    """
+    stats = WorkerStats()
+    report_config = replace(
+        config,
+        tags={
+            **config.tags,
+            "workers_reported": "0",
+            "workers_expected": str(expect_workers),
+        },
+    )
+    outputs_ok = print_results(
+        stats,
+        0.0,
+        0,
+        0.0,
+        report_config,
+        started_at=started_at_now(),
+        interrupted=True,
+    )
+    if not outputs_ok:
+        logger.error("Master: could not write every output file for the interrupted run.")
+    return stats, EXIT_INTERRUPTED
+
+
 async def run_master(
     config: BenchmarkConfig,
     host: str | Sequence[str] | None,
@@ -1238,7 +1271,8 @@ async def run_master(
     already finished, marks the result ``interrupted`` and returns exit code 130.
     The workers are not told to stop, so they run on to the end of their own
     duration; the master has no message for that yet. With no worker finished
-    there is nothing to report and the result is empty stats with code 130.
+    the report has zero requests (and is still written, marked ``interrupted``)
+    and the code is 130.
 
     The master waits up to *worker_wait_timeout* seconds for all
     *expect_workers* workers to connect and authenticate; if they have not by
@@ -1408,7 +1442,7 @@ async def run_master(
                     w.close()
                     with contextlib.suppress(OSError, ConnectionError):
                         await w.wait_closed()
-                return WorkerStats(), EXIT_INTERRUPTED
+                return await _report_interrupted_without_results(config, expect_workers)
         except asyncio.TimeoutError:
             wait_over.set()
             logger.error(
@@ -1546,8 +1580,10 @@ async def run_master(
 
     if not all_stats:
         if interrupted:
-            logger.warning("Master: interrupted before any worker finished; nothing to report.")
-            return WorkerStats(), EXIT_INTERRUPTED
+            logger.warning(
+                "Master: interrupted before any worker finished; reporting an empty run."
+            )
+            return await _report_interrupted_without_results(config, expect_workers)
         logger.error("Master: no results received from workers.")
         return None
 

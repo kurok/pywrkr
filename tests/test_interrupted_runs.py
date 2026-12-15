@@ -456,3 +456,119 @@ def test_master_reports_finished_workers_when_interrupted(tmp_path) -> None:
     assert code == 130
     assert stats.total_requests == 42
     assert json.loads(out_json.read_text())["interrupted"] is True
+
+
+# --- follow-ups to #397 ------------------------------------------------------------------
+
+
+@posix_only
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
+def test_run_restores_the_previous_signal_handler_inside_the_loop(sig: int) -> None:
+    """remove_signal_handler resets to SIG_DFL / default_int_handler; the caller's stays."""
+
+    def mine(signum, frame):  # pragma: no cover - never fired
+        pass
+
+    original = signal.signal(sig, mine)
+
+    async def go():
+        await pywrkr.workers.run_benchmark(_config(target, duration=1))
+        # Still inside the loop: asyncio.run has not yet torn its own state down.
+        return signal.getsignal(sig)
+
+    try:
+        with Target() as target:
+            after = asyncio.run(go())
+    finally:
+        signal.signal(sig, original)
+    assert after is mine
+
+
+@posix_only
+def test_master_interrupted_with_no_workers_writes_the_report(tmp_path) -> None:
+    out_json = tmp_path / "m.json"
+    port = free_port()
+    proc = spawn(
+        "--master",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--expect-workers",
+        "2",
+        "http://127.0.0.1:9/",
+        "-d",
+        "5",
+        "--json",
+        str(out_json),
+    )
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            assert time.monotonic() < deadline and proc.poll() is None, "master did not listen"
+            time.sleep(0.05)
+    time.sleep(0.3)
+    rc, _, err, took = finish(proc, signal.SIGINT, timeout=20)
+    assert rc == 130, err
+    assert took < EXIT_BUDGET
+    assert "Traceback" not in err
+    data = json.loads(out_json.read_text())
+    assert data["interrupted"] is True
+    assert data["total_requests"] == 0
+
+
+@pytest.mark.parametrize("users", [None, 2], ids=["benchmark", "user-simulation"])
+def test_setup_failure_leaves_no_relay_task(users: int | None) -> None:
+    async def go():
+        with patch("pywrkr.workers.create_backend", side_effect=RuntimeError("boom")):
+            config = _config(target, duration=1, **({"users": users} if users else {}))
+            run = pywrkr.workers.run_user_simulation if users else pywrkr.workers.run_benchmark
+            with pytest.raises(RuntimeError, match="boom"):
+                await run(config, install_signal_handlers=False)
+        await asyncio.sleep(0)
+        return [
+            t
+            for t in asyncio.all_tasks()
+            if t is not asyncio.current_task() and "_relay_interrupt" in repr(t.get_coro())
+        ]
+
+    with Target() as target:
+        assert asyncio.run(go()) == []
+
+
+def test_run_in_a_worker_thread_installs_no_handlers() -> None:
+    """add_signal_handler raises RuntimeError off the main thread; the run must still work."""
+    result: list[tuple] = []
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            with Target() as target:
+                result.append(
+                    asyncio.run(pywrkr.workers.run_benchmark(_config(target, duration=1)))
+                )
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(30)
+    assert not errors, errors
+    assert result and result[0][1] == 0
+
+
+def test_csv_without_latencies_is_not_a_write_failure(tmp_path):
+    """An empty run writes no CSV, but that must not count as a failed output."""
+    from io import StringIO
+
+    from pywrkr.config import BenchmarkConfig, WorkerStats
+    from pywrkr.reporting import _write_output_files
+
+    config = BenchmarkConfig(url="http://127.0.0.1:1/", csv_output=str(tmp_path / "out.csv"))
+    out = StringIO()
+    ok = _write_output_files(WorkerStats(), 1.0, 1, 0.0, config, file=out)
+    assert ok is True
+    assert "CSV percentile data written" not in out.getvalue()
