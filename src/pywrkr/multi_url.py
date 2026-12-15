@@ -142,7 +142,11 @@ async def _run_multi_url(
         sep = "\u2500" * 70
         logger.info("\n%s", sep)
         logger.info(
-            "  Endpoint %s/%s: %s %s", i, len(url_entries), entry.method, loggable_url(entry.url)
+            "  Endpoint %s/%s: %s %s",
+            i,
+            len(url_entries),
+            entry.method,
+            loggable_url(entry.url, keep_query_names=False),
         )
         logger.info("%s\n", sep)
 

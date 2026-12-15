@@ -241,7 +241,9 @@ def _is_metadata_or_link_local(host: str | None) -> bool:
 def _warn_if_link_local(url: str, what: str) -> None:
     if _is_metadata_or_link_local(urlparse(url).hostname):
         logger.warning(
-            "Worker: the master sent a link-local or metadata %s: %s", what, loggable_url(url)
+            "Worker: the master sent a link-local or metadata %s: %s",
+            what,
+            loggable_url(url, keep_query_names=False),
         )
 
 
@@ -1939,7 +1941,9 @@ async def run_worker_node(
             with contextlib.suppress(OSError, ConnectionError):
                 await _send_msg(writer, {"type": "error", "error": refusal})
             return 1
-        logger.info("Worker: received config. Target: %s", loggable_url(config.url))
+        logger.info(
+            "Worker: received config. Target: %s", loggable_url(config.url, keep_query_names=False)
+        )
         # The master exports the merged cluster result. A worker pushing its own
         # partial, untagged stats to the same collector would duplicate or
         # collide with it, and its exit code is never seen. The interval stays:

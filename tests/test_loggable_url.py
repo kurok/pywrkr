@@ -14,27 +14,96 @@ from pywrkr.config import BenchmarkConfig, loggable_url
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("https://h.example/a/b?token=SECRET&y=1", "https://h.example/a/b?<redacted>"),
+        (
+            "https://h.example/a/b?token=SECRET&y=1",
+            "https://h.example/a/b?token=<redacted>&y=<redacted>",
+        ),
         ("https://user:pass@h.example:8443/a", "https://h.example:8443/a"),
         ("https://u:p@ss@h.example/", "https://h.example/"),
         ("http://h.example/", "http://h.example/"),
-        ("http://[::1]:9000/x?k=v", "http://[::1]:9000/x?<redacted>"),
+        ("http://[::1]:9000/x?k=v", "http://[::1]:9000/x?k=<redacted>"),
         ("https://h/p;jsessionid=SECRET#frag", "https://h/p;<redacted>#<redacted>"),
-        ("user:SECRET@host/p?x=1", "host/p?<redacted>"),
+        ("user:SECRET@host/p?x=1", "host/p?x=<redacted>"),
         ("http://[::1/x", "<unparseable url>"),
         ("http://h/a;x=1/c", "http://h/a;<redacted>/c"),
-        ("http://h/a;x=1/b;y=2/c?q=1", "http://h/a;<redacted>/b;<redacted>/c?<redacted>"),
-        ("h.example/a;sid=SECRET?t=x", "h.example/a;<redacted>?<redacted>"),
+        ("http://h/a;x=1/b;y=2/c?q=1", "http://h/a;<redacted>/b;<redacted>/c?q=<redacted>"),
+        ("h.example/a;sid=SECRET?t=x", "h.example/a;<redacted>?t=<redacted>"),
         ("file:///x;S", "file:///x;<redacted>"),
         ("/p;sid=S", "/p;<redacted>"),
         ("/users/@me/x", "/users/@me/x"),
         ("/files/a@b.txt", "/files/a@b.txt"),
         ("user:pw@host/p", "host/p"),
         ("${base}/x@y", "${base}/x@y"),
+        ("/echo?ms=200&plain=1", "/echo?ms=<redacted>&plain=<redacted>"),
+        ("/p?flag&a=1", "/p?<redacted>&a=<redacted>"),
+        ("/p?a=&b", "/p?a=<redacted>&<redacted>"),
+        ("/p?a=1&&b=2&", "/p?a=<redacted>&b=<redacted>"),
+        ("/p?id=1&id=2&id=3", "/p?id=<redacted>&id=<redacted>&id=<redacted>"),
+        ("/p?id2=1&v1=2", "/p?id2=<redacted>&v1=<redacted>"),
+        ("/p?user%5Bid%5D=1", "/p?user[id]=<redacted>"),
+        ("/p?my+name=1", "/p?<redacted>=<redacted>"),
+        ("/p?page%5Fsize=1", "/p?page_size=<redacted>"),
+        ("/p?a%00b=1", "/p?<redacted>=<redacted>"),
+        ("/p?a%0Ab=1", "/p?<redacted>=<redacted>"),
+        ("/p?%zz=1", "/p?<redacted>=<redacted>"),
+        ("/p?AKIAIOSFODNN7EXAMPLE=1", "/p?<redacted>=<redacted>"),
+        ("/p?" + "a" * 33 + "=1", "/p?<redacted>=<redacted>"),
+        ("/p?" + "a" * 32 + "=1", "/p?" + "a" * 32 + "=<redacted>"),
+        ("/p?1abc=1", "/p?<redacted>=<redacted>"),
+        ("/p?q=1#SECRET", "/p?q=<redacted>#<redacted>"),
+        ("/p?&&", "/p?<redacted>"),
     ],
 )
 def test_loggable_url(url, expected):
     assert loggable_url(url) == expected
+
+
+def test_a_query_with_more_than_16_parts_is_cut_off():
+    query = "&".join(f"k{i}=SECRETVAL{i}" for i in range(20))
+    shown = loggable_url("/p?" + query)
+    assert shown.count("=<redacted>") == 16
+    assert shown.endswith("&<redacted>")
+    assert "SECRETVAL" not in shown
+
+
+def test_keep_query_names_false_redacts_the_whole_query():
+    assert loggable_url("/p?a=1&b=2", keep_query_names=False) == "/p?<redacted>"
+    assert loggable_url("/p", keep_query_names=False) == "/p"
+    assert loggable_url("/p?a=1#f", keep_query_names=False) == "/p?<redacted>#<redacted>"
+
+
+def test_redact_urls_in_free_text_keeps_the_whole_query_redacted():
+    from pywrkr.reporting import _redact_urls
+
+    text = "GET /echo?ms=SECRET1 and https://h/x?token=SECRET2&a=1 failed"
+    out = _redact_urls(text)
+    assert out == "GET /echo?<redacted> and https://h/x?<redacted> failed"
+
+
+def test_url_file_endpoints_that_differ_by_query_are_distinguishable():
+
+    from pywrkr.config import WorkerStats
+    from pywrkr.multi_url import MultiUrlResult
+    from pywrkr.reporting import build_multi_url_json, print_multi_url_summary
+
+    results = [
+        MultiUrlResult(
+            url=f"http://h.example{path}",
+            method="GET",
+            stats=WorkerStats(),
+            duration=1.0,
+            exit_code=0,
+        )
+        for path in ("/slow?ms=200", "/slow?id=1")
+    ]
+    table = io.StringIO()
+    print_multi_url_summary(results, file=table)
+    rows = [line for line in table.getvalue().splitlines() if "/slow" in line]
+    assert len(rows) == 2
+    assert "/slow?ms=<redacted>" in rows[0] and "/slow?id=<redacted>" in rows[1]
+    urls = [e["url"] for e in build_multi_url_json(results)["endpoints"]]
+    assert urls == ["http://h.example/slow?ms=<redacted>", "http://h.example/slow?id=<redacted>"]
+    assert "200" not in "".join(urls)
 
 
 def test_a_multi_url_run_never_logs_or_prints_the_query_string(caplog):
@@ -52,7 +121,7 @@ def test_a_multi_url_run_never_logs_or_prints_the_query_string(caplog):
     print_multi_url_summary(results, file=table)
 
     logged = "\n".join(r.getMessage() for r in caplog.records)
-    assert "http://127.0.0.1:9/v1?<redacted>" in logged
+    assert "http://127.0.0.1:9/v1?<redacted>" in logged  # logs keep the whole query redacted
     assert "Every request to" in logged
     assert "SECRET" not in logged
     assert "SECRET" not in table.getvalue()
@@ -227,7 +296,7 @@ def test_a_step_threshold_on_an_unnamed_step_with_a_query_validates_and_is_evalu
 
     scenario = _scenario_with_unnamed_query_step(tmp_path)
     name = default_step_name("GET", "/x?api_key=TOPSECRETVAL&a=1", 1)
-    assert name == "Step 1: GET /x?<redacted>"
+    assert name == "Step 1: GET /x?api_key=<redacted>&a=<redacted>"
     config, _ = _parse(
         "http://x/", "-d", "1", "--scenario", scenario, "--threshold", f"step:{name} p95 < 1s"
     )
@@ -244,7 +313,7 @@ def test_the_known_steps_error_is_redacted(tmp_path, capsys):
         _parse("http://x/", "-d", "1", "--scenario", scenario, "--threshold", "step:nope p95 < 1s")
     err = capsys.readouterr().err
     assert "Known steps" in err
-    assert "GET /x?<redacted>" in err
+    assert "GET /x?api_key=<redacted>&a=<redacted>" in err
     assert "TOPSECRETVAL" not in err
 
 

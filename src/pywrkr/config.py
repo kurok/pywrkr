@@ -9,11 +9,12 @@ import logging
 import math
 import os
 import random
+import re
 import signal
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, TypeVar
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions
 from pywrkr.templating import (
@@ -37,8 +38,57 @@ logger = logging.getLogger(__name__)
 HTTP_SCHEMES = ("http", "https")
 
 
-def loggable_url(url: str) -> str:
-    """A URL fit for a log line: no userinfo, and the query string redacted.
+# A run of these is one word in camelCase or snake/kebab case, the way people
+# write it; random base64 rarely is.
+_WORD_SHAPE_RE = re.compile(r"[A-Z]?[a-z]+(?:[_-]?[A-Z]?[a-z]+)*|[A-Z]+(?:[_-]?[A-Z]+)*")
+_QUERY_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.\[\]-]*")
+_QUERY_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]+")
+_QUERY_ALNUM_WORD_RE = re.compile(r"(?:%s)[0-9]{0,3}" % _WORD_SHAPE_RE.pattern)
+_QUERY_NAME_MAX_LEN = 32
+_QUERY_MAX_PARTS = 16
+_REDACTED = "<redacted>"
+
+
+def _query_name_is_safe(name: str) -> bool:
+    """Whether a query parameter name looks like an identifier, not a secret."""
+    if len(name) > _QUERY_NAME_MAX_LEN or not _QUERY_NAME_RE.fullmatch(name):
+        return False
+    return all(_QUERY_ALNUM_WORD_RE.fullmatch(run) for run in _QUERY_ALNUM_RUN_RE.findall(name))
+
+
+def _redact_query(query: str) -> str:
+    """Redact a query string, keeping the names of parameters that look like identifiers.
+
+    Values are never shown. A name is shown only when, after URL-decoding, it is
+    short, identifier-shaped and made of word-like runs; anything else (a token
+    used as a name, control characters, ``%``-junk) and bare parts without ``=``
+    show as ``<redacted>``. At most 16 parts are kept; the rest collapse to one
+    ``&<redacted>``.
+
+    Args:
+        query: The raw query string, without the leading ``?``.
+
+    Returns:
+        For example ``ms=<redacted>&plain=<redacted>``.
+    """
+    parts = [part for part in query.split("&") if part]
+    shown = []
+    for part in parts[:_QUERY_MAX_PARTS]:
+        name, sep, _ = part.partition("=")
+        decoded = unquote_plus(name)
+        if not sep:
+            shown.append(_REDACTED)
+        elif _query_name_is_safe(decoded):
+            shown.append(f"{decoded}={_REDACTED}")
+        else:
+            shown.append(f"{_REDACTED}={_REDACTED}")
+    if len(parts) > _QUERY_MAX_PARTS:
+        shown.append(_REDACTED)
+    return "&".join(shown)
+
+
+def loggable_url(url: str, *, keep_query_names: bool = True) -> str:
+    """A URL fit for a log line or report: no userinfo, and the query redacted.
 
     A target URL can carry a token in its query string, its path parameters
     or its fragment (or ``user:pass@`` in its authority), and logs -- CI logs
@@ -46,9 +96,12 @@ def loggable_url(url: str) -> str:
 
     Args:
         url: The URL to log.
+        keep_query_names: Keep the names of identifier-like query parameters
+            and redact only their values (``?ms=<redacted>``). When False the
+            whole query is ``?<redacted>``; use that for free text.
 
     Returns:
-        ``scheme://host[:port]/path``, with ``;<redacted>``, ``?<redacted>``
+        ``scheme://host[:port]/path``, with ``;<redacted>``, ``?...<redacted>``
         or ``#<redacted>`` marking what was removed. A string that does not
         parse as a URL comes back as ``<unparseable url>``.
     """
@@ -67,9 +120,11 @@ def loggable_url(url: str) -> str:
                 shown = _strip_path_params(authority.rpartition("@")[2] + slash + rest)
     except ValueError:
         return "<unparseable url>"
-    return (
-        shown + ("?<redacted>" if parsed.query else "") + ("#<redacted>" if parsed.fragment else "")
-    )
+    query = ""
+    if parsed.query:
+        redacted = _redact_query(parsed.query) if keep_query_names else ""
+        query = "?" + (redacted or _REDACTED)
+    return shown + query + ("#<redacted>" if parsed.fragment else "")
 
 
 def default_step_name(method: str, path: str, index: int | None = None) -> str:

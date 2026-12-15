@@ -1689,7 +1689,7 @@ def _redact_urls(text: str) -> str:
     replacement of the configured endpoint misses them. Bare ``/path?query``
     fragments, which the HTTP client logs, lose their query too.
     """
-    text = _URL_IN_TEXT.sub(lambda m: loggable_url(m.group(0)), text)
+    text = _URL_IN_TEXT.sub(lambda m: loggable_url(m.group(0), keep_query_names=False), text)
     return _PATH_QUERY_IN_TEXT.sub(lambda m: m.group(1) + "?<redacted>", text)
 
 
@@ -1853,7 +1853,7 @@ def export_to_otel(
     except Exception as e:
         _logger.error(
             "OTel export failed (endpoint=%s): %s",
-            loggable_url(signal_endpoint),
+            loggable_url(signal_endpoint, keep_query_names=False),
             _redact_urls(str(e)),
         )
         if error_sink is not None:
@@ -1862,7 +1862,8 @@ def export_to_otel(
 
     if not outcomes:
         _logger.error(
-            "OTel export failed: no metric batch was exported to %s", loggable_url(signal_endpoint)
+            "OTel export failed: no metric batch was exported to %s",
+            loggable_url(signal_endpoint, keep_query_names=False),
         )
         if error_sink is not None:
             error_sink.append("no metric batch was exported")
@@ -1875,7 +1876,7 @@ def export_to_otel(
             "OTLP/HTTP collector that is reachable.",
             failed,
             len(outcomes),
-            loggable_url(signal_endpoint),
+            loggable_url(signal_endpoint, keep_query_names=False),
         )
         if error_sink is not None:
             error_sink.append(f"{failed} of {len(outcomes)} metric batches were not delivered")
@@ -1934,7 +1935,7 @@ def export_to_prometheus(
     except Exception as e:
         _logger.error(
             "Prometheus export failed (endpoint=%s): %s",
-            loggable_url(endpoint),
+            loggable_url(endpoint, keep_query_names=False),
             _redact_urls(str(e)),
         )
         if error_sink is not None:
@@ -2021,7 +2022,7 @@ def _redact_error(message: str, endpoint: str) -> str:
     including the rewritten form the OTel exporter quotes.
     """
     if endpoint:
-        message = message.replace(endpoint, loggable_url(endpoint))
+        message = message.replace(endpoint, loggable_url(endpoint, keep_query_names=False))
     return _redact_urls(message)
 
 

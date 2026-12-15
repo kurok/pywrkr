@@ -695,7 +695,7 @@ async def worker(
     scenario_worker (rps_per_second is counted the same way in all three).
     See issue #123 for the consolidation plan.
     """
-    logger.debug("Worker starting (target=%s)", loggable_url(config.url))
+    logger.debug("Worker starting (target=%s)", loggable_url(config.url, keep_query_names=False))
     start_time = time.monotonic()
     # Seconds are counted from the shared run start when the runner passes it,
     # so every worker indexes the same wall second; a worker started on its own
@@ -1690,7 +1690,7 @@ async def _finalize_run(
     if all_requests_failed(merged):
         logger.warning(
             "Every request to %s failed (%d/%d); exiting non-zero.",
-            loggable_url(config.url),
+            loggable_url(config.url, keep_query_names=False),
             merged.errors,
             merged.total_requests,
         )
@@ -1787,7 +1787,7 @@ async def run_benchmark(
     mode_str = (
         f"{config.num_requests} requests" if config.num_requests else f"{config.duration}s duration"
     )
-    logger.info("Running benchmark: %s", loggable_url(config.url))
+    logger.info("Running benchmark: %s", loggable_url(config.url, keep_query_names=False))
     logger.info(
         "  %d worker groups, %d connections, %s", config.threads, config.connections, mode_str
     )
@@ -1997,7 +1997,7 @@ async def run_user_simulation(
     quiet = getattr(config, "_quiet", False)
 
     if not quiet:
-        logger.info("Running user simulation: %s", loggable_url(config.url))
+        logger.info("Running user simulation: %s", loggable_url(config.url, keep_query_names=False))
         logger.info("  %d virtual users, %s duration", num_users, format_duration(duration))
         logger.info(
             "  Ramp-up: %s, Think time: %s (jitter: %s)",
@@ -2267,7 +2267,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     if config.start_users < 1:
         raise ValueError(f"start_users ({config.start_users}) must be >= 1")
 
-    logger.info("Autofind: ramping load on %s", loggable_url(config.url))
+    logger.info("Autofind: ramping load on %s", loggable_url(config.url, keep_query_names=False))
     logger.info(
         "  Thresholds: max error rate=%s%%, max p95=%ss", config.max_error_rate, config.max_p95
     )
