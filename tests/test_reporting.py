@@ -469,6 +469,24 @@ class TestPrintMultiUrlSummary(unittest.TestCase):
         self.assertIn("500", output)  # total requests
         # Verify percentile durations appear (formatted as ms)
         self.assertIn("ms", output)
+        self.assertNotIn("SLO", output)
+
+    def test_unmeasured_metric_counts_as_breach(self):
+        th = parse_threshold("p95 < 500ms")
+        stats = WorkerStats()
+        result = MultiUrlResult(
+            url="http://localhost:8080/api",
+            method="GET",
+            stats=stats,
+            duration=10.0,
+            exit_code=2,
+            thresholds=evaluate_thresholds([th], stats, 10.0),
+        )
+        buf = io.StringIO()
+        print_multi_url_summary([result], file=buf)
+        output = buf.getvalue()
+        self.assertIn("FAIL", output)
+        self.assertIn("Thresholds: 1 of 1 endpoint breached (#1)", output)
 
 
 class TestExportMetrics(unittest.TestCase):

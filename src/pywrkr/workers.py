@@ -1639,6 +1639,13 @@ async def _finalize_run(
     # Library callers (api.arun) read this; the CLI reads the return value.
     config._export_errors = export_errors  # type: ignore[attr-defined]
 
+    # Evaluated once: the verdicts the JSON records are the ones that gate the
+    # exit code, and the latency list is sorted only here.
+    th_results = (
+        evaluate_thresholds(config.thresholds, merged, actual_duration)
+        if config.thresholds
+        else None
+    )
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
@@ -1651,6 +1658,7 @@ async def _finalize_run(
             started_at=started_at,
             export_errors=export_errors,
             interrupted=interrupted,
+            threshold_results=th_results,
         )
         summary = streaming.summary() if streaming is not None else None
         if summary:
@@ -1665,10 +1673,14 @@ async def _finalize_run(
         )
 
     codes: list[int] = []
-    if config.thresholds:
-        th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
+    if th_results is not None:
         if not quiet:
-            print_threshold_results(th_results, file=sys.stdout, known_steps=merged.step_latencies)
+            print_threshold_results(
+                th_results,
+                file=sys.stdout,
+                known_steps=merged.step_latencies,
+                target=f"{config.method} {loggable_url(config.url, keep_query_names=True)}",
+            )
         if any(not passed for _, _, passed in th_results):
             codes.append(EXIT_THRESHOLD)
 

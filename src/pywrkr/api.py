@@ -442,8 +442,15 @@ def build_result(
     want the typed result object.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
+    evaluated = evaluate_thresholds(config.thresholds, stats, duration)
     data = build_results_dict(
-        stats, duration, concurrency, config, started_at=started_at, export_errors=export_errors
+        stats,
+        duration,
+        concurrency,
+        config,
+        started_at=started_at,
+        export_errors=export_errors,
+        threshold_results=evaluated,
     )
     verdicts = tuple(
         ThresholdVerdict(
@@ -452,6 +459,6 @@ def build_result(
             actual=actual,
             passed=passed,
         )
-        for threshold, actual, passed in evaluate_thresholds(config.thresholds, stats, duration)
+        for threshold, actual, passed in evaluated
     )
     return Result(_data=data, stats=stats, thresholds=verdicts)

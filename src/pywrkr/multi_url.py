@@ -11,6 +11,7 @@ from pywrkr.reporting import (
     OutputWriteError,
     _reported_write_failures,
     build_multi_url_json,
+    evaluate_thresholds,
     output_write_message,
     print_multi_url_summary,
     started_at_now,
@@ -100,6 +101,9 @@ class MultiUrlResult:
     interrupted: bool = False
     #: The config this endpoint ran with; ``None`` for hand-built results.
     config: BenchmarkConfig | None = None
+    #: The ``(Threshold, actual, passed)`` triples the endpoint's gate saw;
+    #: ``None`` when no thresholds were configured (or for hand-built results).
+    thresholds: list[tuple] | None = None
 
 
 async def run_multi_url(
@@ -169,12 +173,30 @@ async def _run_multi_url(
         )
 
         started_at = started_at_now()
+        # The gate's own stats and duration, so the recorded verdicts are the
+        # ones that set the exit code (not the wall time including reporting).
+        reported: dict = {}
+
+        def _capture(stats: WorkerStats, duration: float, concurrency: int) -> None:
+            reported.update(stats=stats, duration=duration)
+
         start = time.monotonic()
         if config.users is not None:
-            stats, exit_code = await run_user_simulation(config, interrupt=interrupt)
+            stats, exit_code = await run_user_simulation(
+                config, interrupt=interrupt, on_complete=_capture
+            )
         else:
-            stats, exit_code = await run_benchmark(config, interrupt=interrupt)
+            stats, exit_code = await run_benchmark(
+                config, interrupt=interrupt, on_complete=_capture
+            )
         duration = time.monotonic() - start
+        verdicts = None
+        if config.thresholds:
+            verdicts = evaluate_thresholds(
+                config.thresholds,
+                reported.get("stats", stats),
+                float(reported.get("duration", duration)),
+            )
 
         results.append(
             MultiUrlResult(
@@ -187,6 +209,7 @@ async def _run_multi_url(
                 export_errors=list(getattr(config, "_export_errors", None) or []),
                 interrupted=interrupt.interrupted.is_set(),
                 config=config,
+                thresholds=verdicts,
             )
         )
 
