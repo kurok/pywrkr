@@ -152,12 +152,14 @@ class Result:
 
     The canonical form is :meth:`to_dict`, which is byte-for-byte the structure
     the CLI writes with ``--json``. The typed accessors below read from it, so
-    the two can never disagree.
+    the two can never disagree. Execution verdict and worker crash metadata
+    are exposed separately from the JSON report.
     """
 
     _data: Mapping[str, Any]
     stats: WorkerStats
     thresholds: tuple[ThresholdVerdict, ...] = ()
+    _runner_exit_code: int | None = field(default=None, repr=False)
 
     # -- canonical forms ---------------------------------------------------
 
@@ -277,16 +279,23 @@ class Result:
         return [dict(e) for e in self._data.get("export_errors") or []]
 
     @property
+    def crashed_workers(self) -> int:
+        """Unexpected worker task exits; not counted as failed HTTP requests."""
+        return self.stats.crashed_workers
+
+    @property
     def exit_code(self) -> int:
         """The exit code the CLI would use for this result.
 
-        Precedence 2 (threshold breached) > 1 (every request failed) > 4 (only
-        the metrics export failed) > 0. The CLI's 3 (baseline regression) is
-        not computed by the library. See :func:`pywrkr.exit_codes.combine_exit_codes`.
+        Use the runner's authoritative verdict when a run supplied it. Results
+        assembled from raw statistics retain the existing fallback: threshold
+        breach (2) > failed run (1) > failed export (4) > success (0).
         """
+        if self._runner_exit_code is not None:
+            return self._runner_exit_code
         return combine_exit_codes(
             EXIT_OK if self.passed else EXIT_THRESHOLD,
-            EXIT_FAILED if self.all_failed else EXIT_OK,
+            EXIT_FAILED if self.all_failed or self.crashed_workers else EXIT_OK,
             EXIT_EXPORT_FAILED if self.export_errors else EXIT_OK,
         )
 
@@ -397,7 +406,7 @@ async def arun(
 
     started_at = started_at_now()
     runner = run_user_simulation if config.users is not None else run_benchmark
-    stats, _ = await runner(
+    stats, runner_exit_code = await runner(
         config,
         on_tick=on_tick,
         install_signal_handlers=False,
@@ -413,6 +422,7 @@ async def arun(
         connections=reported.get("concurrency"),
         started_at=started_at,
         export_errors=getattr(config, "_export_errors", None),
+        runner_exit_code=runner_exit_code,
     )
 
 
@@ -448,11 +458,13 @@ def build_result(
     connections: "int | None" = None,
     started_at: "str | None" = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    runner_exit_code: int | None = None,
 ) -> Result:
     """Assemble a :class:`Result` from raw stats.
 
     Exposed for callers that drive the worker coroutines themselves and still
-    want the typed result object.
+    want the typed result object. Pass the runner's exit code when available
+    to preserve its overall verdict.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
     evaluated = evaluate_thresholds(config.thresholds, stats, duration)
@@ -474,4 +486,4 @@ def build_result(
         )
         for threshold, actual, passed in evaluated
     )
-    return Result(_data=data, stats=stats, thresholds=verdicts)
+    return Result(_data=data, stats=stats, thresholds=verdicts, _runner_exit_code=runner_exit_code)
