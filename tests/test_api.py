@@ -477,7 +477,7 @@ class TestApiIntegration(AioHTTPTestCase):
 
 def _crash_first_request():
     """Patch the worker's request function so the first call raises, the rest work."""
-    from pywrkr import workers
+    import pywrkr.workers as workers
 
     real = workers._execute_request
     calls = {"n": 0}
