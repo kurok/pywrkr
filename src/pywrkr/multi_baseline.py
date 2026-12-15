@@ -121,7 +121,7 @@ def load_multi_baseline(path: str) -> dict:
         steps = entry.get("step_stats")
         runs = entry.get("baseline_runs")
         if (steps is not None and not isinstance(steps, dict)) or (
-            runs is not None and (isinstance(runs, bool) or not isinstance(runs, (int, float)))
+            runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1)
         ):
             raise ResultsError(
                 f"{path}: endpoint #{number} has a malformed 'step_stats' or 'baseline_runs'"
@@ -272,8 +272,11 @@ def _closing_line(comparison: MultiComparison) -> str:
     unmatched = len(comparison.new) + len(comparison.removed)
     if unmatched:
         # A reader must not take the line above for an all-clear.
-        fate = "fail under --strict-config" if comparison.strict else "not gated"
-        line += f"; {unmatched} NEW/REMOVED endpoint(s) not compared, {fate}"
+        line += f"; {unmatched} NEW/REMOVED endpoint(s) not compared"
+        if comparison.strict:
+            line += ", fail under --strict-config"
+        elif n or not comparison.rules:  # with rules and no match, the run itself fails
+            line += ", not gated"
     return line
 
 
@@ -457,6 +460,12 @@ def _announce(comparison: MultiComparison) -> None:
                 f"baseline ({'; '.join(names)})",
                 file=sys.stderr,
             )
+    elif names and comparison.rules and not comparison.endpoints:
+        # Nothing was compared, so the rules fail the run: do not call it unaffected.
+        print(
+            f"\n  WARNING: no endpoint matched the baseline ({'; '.join(names)})",
+            file=sys.stderr,
+        )
     elif names:
         print(
             f"\n  WARNING: {len(names)} endpoint(s) not gated, run exit code unaffected "

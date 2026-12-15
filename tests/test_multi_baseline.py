@@ -273,6 +273,8 @@ def test_no_matching_endpoint_with_fail_on_exits_3(target: Target, tmp_path: Pat
     proc = run_multi(other, "--baseline", str(base), "--fail-on", RULE)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert "no endpoint matched the baseline; the --fail-on rules were not evaluated" in proc.stdout
+    assert "WARNING: no endpoint matched the baseline" in proc.stderr
+    assert "unaffected" not in proc.stderr
     # Without rules nothing is evaluated and nothing fails.
     assert run_multi(other, "--baseline", str(base)).returncode == 0
     # --strict-config fails on the unmatched endpoints themselves.
@@ -719,8 +721,18 @@ def test_same_file_message_does_not_claim_the_run_is_compared_with_itself() -> N
         (lambda e: e.update(step_stats=[1]), "malformed"),
         (lambda e: e.update(baseline_runs="three"), "malformed"),
         (lambda e: e.update(baseline_runs=True), "malformed"),
+        (lambda e: e.update(baseline_runs=float("nan")), "malformed"),
+        (lambda e: e.update(baseline_runs=0), "malformed"),
     ],
-    ids=["escape-in-method", "empty-method", "step-stats-list", "runs-string", "runs-bool"],
+    ids=[
+        "escape-in-method",
+        "empty-method",
+        "step-stats-list",
+        "runs-string",
+        "runs-bool",
+        "runs-nan",
+        "runs-zero",
+    ],
 )
 def test_load_multi_baseline_rejects_hand_edited_values(tmp_path: Path, mutation, message) -> None:
     config = BenchmarkConfig(url="http://h/", duration=1.0)

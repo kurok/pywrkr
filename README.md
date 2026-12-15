@@ -2030,7 +2030,8 @@ The output has the usual comparison block per endpoint (titled `BASELINE COMPARI
 and a closing `BASELINE:` line that names the endpoints that failed. With `--compare-format json`
 the comparison is one object with an entry per endpoint in `endpoints`, plus `new_endpoints`,
 `removed_endpoints` and `not_run_endpoints`. The baseline is also this run's `--json` file: any
-`--url-file --json` file can be used as one.
+`--url-file --json` file can be used as one. Files from 3.0.0 or earlier do not match endpoints with
+a query string, because their redacted URLs lack the parameter names; save a new baseline instead.
 
 **Matching.** An endpoint is its method plus its redacted URL, `GET http://host/path?id=<redacted>`.
 Reordering the URL file changes nothing. A rotated token or other query value still matches, and no
