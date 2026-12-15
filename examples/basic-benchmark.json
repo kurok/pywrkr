@@ -13,6 +13,7 @@
   "content_length_errors": 0,
   "extract_failures": 0,
   "template_errors": 0,
+  "crashed_workers": 0,
   "status_codes": {
     "200": 2795
   },

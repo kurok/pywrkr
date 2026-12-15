@@ -1299,3 +1299,95 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(got.wait(), timeout=5)
         self.assertEqual(code, 130)
         self.assertIs(received[0]["interrupted"], True)
+
+
+class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
+    """A crash inside a worker node reaches the master's exit code and JSON (#433)."""
+
+    def test_the_count_survives_the_wire_and_adds_up(self):
+        one, two = WorkerStats(), WorkerStats()
+        one.crashed_workers = 1
+        two.crashed_workers = 2
+        back = _deserialize_stats(_serialize_stats(one))
+        self.assertEqual(back.crashed_workers, 1)
+        self.assertEqual(merge_worker_stats([one, two]).crashed_workers, 3)
+
+    def test_a_non_numeric_count_names_the_field(self):
+        payload = _serialize_stats(WorkerStats())
+        payload["crashed_workers"] = "x"
+        with self.assertRaisesRegex(ValueError, "crashed_workers"):
+            _deserialize_stats(payload)
+
+    def test_a_worker_that_does_not_report_a_count_reads_as_zero(self):
+        payload = _serialize_stats(WorkerStats())
+        payload.pop("crashed_workers", None)
+        self.assertEqual(_deserialize_stats(payload).crashed_workers, 0)
+
+    async def test_a_master_without_the_key_in_the_result_exits_zero(self):
+        # Guard, not a fix check: an older worker's result must still be accepted.
+        port = _free_port()
+        ready = asyncio.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "m.json")
+            config = BenchmarkConfig(url="http://127.0.0.1:9/", duration=30, json_output=out)
+            task = asyncio.create_task(run_master(config, "127.0.0.1", port, 1, ready=ready))
+            await asyncio.wait_for(ready.wait(), timeout=10)
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            await _recv_msg(reader)
+            msg = _result_msg(5)
+            msg["stats"].pop("crashed_workers", None)
+            await _send_msg(writer, msg)
+            with patch("sys.stdout", new_callable=StringIO):
+                _, code = await asyncio.wait_for(task, timeout=15)
+            writer.close()
+            with open(out) as f:
+                self.assertEqual(json.load(f)["crashed_workers"], 0)
+        self.assertEqual(code, 0)
+
+    async def test_a_crash_on_one_node_fails_the_master(self):
+        from aiohttp import web
+
+        from pywrkr import workers
+
+        real = workers._execute_request
+        calls = {"n": 0}
+
+        async def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return await real(*args, **kwargs)
+
+        app = web.Application()
+        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        target_port = site._server.sockets[0].getsockname()[1]
+        self.addAsyncCleanup(runner.cleanup)
+
+        port = _free_port()
+        ready = asyncio.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "m.json")
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{target_port}/",
+                connections=2,
+                num_requests=40,
+                json_output=out,
+            )
+            with (
+                patch("pywrkr.workers._execute_request", flaky),
+                patch("sys.stdout", new_callable=StringIO),
+            ):
+                master = asyncio.create_task(run_master(config, "127.0.0.1", port, 2, ready=ready))
+                await asyncio.wait_for(ready.wait(), timeout=10)
+                nodes = [asyncio.create_task(run_worker_node("127.0.0.1", port)) for _ in range(2)]
+                with self.assertLogs("pywrkr", level="ERROR"):
+                    _, code = await asyncio.wait_for(master, timeout=30)
+                await asyncio.wait_for(asyncio.gather(*nodes), timeout=30)
+            with open(out) as f:
+                data = json.load(f)
+        self.assertEqual(code, 1)
+        self.assertEqual(data["crashed_workers"], 1)

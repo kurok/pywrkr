@@ -596,10 +596,10 @@ async def run_websocket_benchmark(
         relay_task.cancel()
         await session.close()
 
-    worker_crashed = False
+    crashed_workers = 0
     for i, result in enumerate(results):
         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-            worker_crashed = True
+            crashed_workers += 1
             logger.error("Socket %d crashed: %s: %s", i, type(result).__name__, result)
 
     # Load ended when the stop event fired; anything after that is teardown.
@@ -607,6 +607,7 @@ async def run_websocket_benchmark(
     # finished on its own (a target that refuses every handshake, say).
     duration = (stop_stamp[0] if stop_stamp else end_time) - start_time
     merged = merge_stats(all_stats)
+    merged.crashed_workers = crashed_workers
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, duration)
     )
@@ -652,7 +653,7 @@ async def run_websocket_benchmark(
         )
     )
 
-    if worker_crashed:
+    if merged.crashed_workers:
         codes.append(EXIT_FAILED)
 
     # Reported by print_results; it fails the run only after the gates above.

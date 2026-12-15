@@ -16,7 +16,14 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
-from pywrkr.api import EXIT_THRESHOLD_BREACH, Latency, Percentiles, Result, ThresholdVerdict
+from pywrkr.api import (
+    EXIT_THRESHOLD_BREACH,
+    Latency,
+    Percentiles,
+    Result,
+    ThresholdVerdict,
+    build_result,
+)
 from pywrkr.backends import CABundleError
 from pywrkr.config import Scenario, ScenarioStep, SSLConfig
 
@@ -466,6 +473,84 @@ class TestApiIntegration(AioHTTPTestCase):
         )
         self.assertEqual(report.config_warnings, [])
         self.assertFalse(report.regressed)
+
+
+def _crash_first_request():
+    """Patch the worker's request function so the first call raises, the rest work."""
+    from pywrkr import workers
+
+    real = workers._execute_request
+    calls = {"n": 0}
+
+    async def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return await real(*args, **kwargs)
+
+    return patch("pywrkr.workers._execute_request", flaky)
+
+
+class TestCrashedWorkers(AioHTTPTestCase):
+    """A crashed connection or virtual user is reported, not silently dropped (#433)."""
+
+    async def get_application(self):
+        app = web.Application()
+        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        return app
+
+    def _url(self):
+        return f"http://127.0.0.1:{self.server.port}/"
+
+    async def test_a_crashed_connection_fails_the_run(self):
+        with _crash_first_request():
+            result = await pywrkr.arun(self._url(), connections=4, num_requests=200, threads=1)
+        self.assertEqual(result.crashed_workers, 1)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.total_errors, 0)
+        self.assertTrue(result.passed)
+        self.assertEqual(result.to_dict()["crashed_workers"], 1)
+
+    async def test_a_crashed_virtual_user_fails_the_run(self):
+        with _crash_first_request():
+            result = await pywrkr.arun(self._url(), users=4, duration=1, threads=1)
+        self.assertEqual(result.crashed_workers, 1)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.total_errors, 0)
+
+    async def test_a_breached_threshold_still_wins(self):
+        with _crash_first_request():
+            result = await pywrkr.arun(
+                self._url(),
+                connections=4,
+                num_requests=200,
+                threads=1,
+                thresholds=["p95 < 0.001ms"],
+            )
+        self.assertEqual(result.exit_code, EXIT_THRESHOLD_BREACH)
+        # The code alone passes without the fix; the count must still be there.
+        self.assertEqual(result.crashed_workers, 1)
+
+    async def test_a_clean_run_reports_zero(self):
+        result = await pywrkr.arun(self._url(), connections=2, num_requests=20, threads=1)
+        self.assertEqual(result.to_dict()["crashed_workers"], 0)
+        self.assertEqual(result.crashed_workers, 0)
+        self.assertEqual(result.exit_code, 0)
+
+
+class TestCrashedWorkersBuildResult(unittest.TestCase):
+    def test_a_crash_outranks_a_failed_export(self):
+        stats = pywrkr.WorkerStats()
+        stats.total_requests = 10
+        stats.crashed_workers = 1
+        config = pywrkr.BenchmarkConfig(url="http://127.0.0.1:9/")
+        export_errors = [{"exporter": "otel", "endpoint": "http://x", "error": "refused"}]
+        result = build_result(stats, config, 1.0, export_errors=export_errors)
+        self.assertEqual(result.exit_code, 1)
+        # Without the crash the same export failure is code 4.
+        stats.crashed_workers = 0
+        again = build_result(stats, config, 1.0, export_errors=export_errors)
+        self.assertEqual(again.exit_code, 4)
 
 
 class TestSyncRun(AioHTTPTestCase):

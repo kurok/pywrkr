@@ -268,6 +268,15 @@ class Result:
         return self.total_errors > 0 and self.total_errors >= self.total_requests
 
     @property
+    def crashed_workers(self) -> int:
+        """Connections or virtual users that died of an unexpected exception.
+
+        Their remaining load was never sent and they add nothing to
+        :attr:`total_errors`. Any crash makes :attr:`exit_code` 1 or stronger.
+        """
+        return int(self._data.get("crashed_workers", 0))
+
+    @property
     def export_errors(self) -> list[dict[str, str]]:
         """Observability exports that failed, as ``{"exporter", "endpoint", "error"}``.
 
@@ -280,13 +289,14 @@ class Result:
     def exit_code(self) -> int:
         """The exit code the CLI would use for this result.
 
-        Precedence 2 (threshold breached) > 1 (every request failed) > 4 (only
-        the metrics export failed) > 0. The CLI's 3 (baseline regression) is
-        not computed by the library. See :func:`pywrkr.exit_codes.combine_exit_codes`.
+        Precedence 2 (threshold breached) > 1 (every request failed or a worker
+        crashed) > 4 (only the metrics export failed) > 0. The CLI's 3 (baseline
+        regression) is not computed by the library. See
+        :func:`pywrkr.exit_codes.combine_exit_codes`.
         """
         return combine_exit_codes(
             EXIT_OK if self.passed else EXIT_THRESHOLD,
-            EXIT_FAILED if self.all_failed else EXIT_OK,
+            EXIT_FAILED if self.all_failed or self.crashed_workers else EXIT_OK,
             EXIT_EXPORT_FAILED if self.export_errors else EXIT_OK,
         )
 
