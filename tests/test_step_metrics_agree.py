@@ -324,7 +324,7 @@ def test_small_error_rate_is_not_rounded_to_zero() -> None:
     add_step(stats, "big", [0.01], 4, 10_000_000)
     block = build_step_stats(stats, 10.0)["big"]
     assert block["error_rate"] > 0
-    th = parse_threshold("step:big error_rate == 0")
+    th = parse_threshold("step:big error_rate <= 0")
     results = {"step_stats": {"big": block}}
     assert evaluate_thresholds([th], stats, 10.0)[0][2] is False
     assert evaluate_from_results(results, [th])[0].passed is False
