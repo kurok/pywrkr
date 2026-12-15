@@ -11,6 +11,7 @@ import os
 import random
 import re
 import signal
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, TypeVar
@@ -1435,7 +1436,13 @@ class Interrupt:
         """
         loop = asyncio.get_running_loop()
         signums = (signal.SIGINT, signal.SIGTERM)
+        # remove_signal_handler resets SIGINT to default_int_handler and SIGTERM
+        # to SIG_DFL, which would drop a caller's own handler (or asyncio.Runner's
+        # Ctrl-C handler), so what was there is put back afterwards.
+        previous: dict[int, object] = {}
         for sig in signums:
+            with contextlib.suppress(Exception):
+                previous[sig] = signal.getsignal(sig)
             # NotImplementedError: no signal support on this loop (Windows).
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, self.handle_signal)
@@ -1444,6 +1451,10 @@ class Interrupt:
             for sig in signums:
                 with contextlib.suppress(Exception):
                     loop.remove_signal_handler(sig)
+                prev = previous.get(sig)
+                if prev is not None and threading.current_thread() is threading.main_thread():
+                    with contextlib.suppress(Exception):
+                        signal.signal(sig, prev)  # type: ignore[arg-type]
 
         return _uninstall
 

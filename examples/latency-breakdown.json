@@ -139,8 +139,8 @@
     "duration": 5.0,
     "num_requests": null,
     "rate": null,
-    "url_host": "127.0.0.1:18391",
-    "url": "http://127.0.0.1:18391/",
+    "url_host": "127.0.0.1:8080",
+    "url": "http://127.0.0.1:8080/",
     "keep_alive": true,
     "threads": 4,
     "timeout_sec": 30.0,
@@ -205,7 +205,7 @@
       "count": 1359
     },
     "total": {
-      "avg": 0.018391,
+      "avg": 0.08080,
       "min": 0.005253,
       "max": 0.030952,
       "p50": 0.018306,

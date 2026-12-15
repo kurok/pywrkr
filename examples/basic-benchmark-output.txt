@@ -7,7 +7,7 @@
   BENCHMARK RESULTS
 ======================================================================
 
-  Target:            http://127.0.0.1:18391/
+  Target:            http://127.0.0.1:8080/
   Mode:              5.0s duration
   Duration:          5.03s
   Connections:       10

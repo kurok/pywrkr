@@ -1827,7 +1827,6 @@ async def run_benchmark(
     # an interrupt. The relay copies a signal onto them.
     stop_event = asyncio.Event()
     force_event = asyncio.Event()
-    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
 
     rate_limiter = _create_rate_limiter(config, config.duration)
 
@@ -1929,6 +1928,7 @@ async def run_benchmark(
         if deadline is not None
         else None
     )
+    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
     try:
         return await _finalize_run(
             tasks,
@@ -2043,7 +2043,6 @@ async def run_user_simulation(
     # an interrupt. The relay copies a signal onto them.
     stop_event = asyncio.Event()
     force_event = asyncio.Event()
-    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
 
     rate_limiter = _create_rate_limiter(config, duration)
 
@@ -2111,6 +2110,7 @@ async def run_user_simulation(
     # cancelled during ramp-up -- a window that can span seconds to minutes --
     # the pool and already-spawned worker tasks would otherwise be orphaned
     # (leaked sockets, never-cancelled tasks).
+    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
     try:
         deadline_task = asyncio.create_task(_stop_at_deadline(deadline, stop_event))
         for i in range(num_users):
