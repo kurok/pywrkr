@@ -125,6 +125,28 @@ _PERCENTILE_KEYS = ("p50", "p75", "p90", "p95", "p99", "p99.9", "p99.99")
 for _name in _PERCENTILE_KEYS:
     _METRICS[_name] = (_percentile_getter(_name), _SECONDS, False)
 
+#: Tail percentiles are recorded only when the run had enough latency samples
+#: to resolve them; below the minimum they would collapse onto the maximum.
+TAIL_PERCENTILE_MIN_SAMPLES = {"p99.9": 1000, "p99.99": 10000}
+
+
+def percentile_sample_note(metric: str) -> "str | None":
+    """Explain why a tail percentile can be absent from a run.
+
+    Args:
+        metric: A metric name such as ``p99.99``.
+
+    Returns:
+        A sentence fragment naming the sample-size requirement, or None when
+        *metric* is not a sample-gated tail percentile.
+    """
+    name = _ALIASES.get(metric, metric)
+    minimum = TAIL_PERCENTILE_MIN_SAMPLES.get(name)
+    if minimum is None:
+        return None
+    return f"{name} is recorded only for runs with at least {minimum:,} latency samples"
+
+
 # Aliases for the vocabulary --threshold already uses.
 _ALIASES = {
     "mean_latency": "avg_latency",
@@ -145,6 +167,8 @@ _STEP_FIELDS = {
     "p50": _SECONDS,
     "p95": _SECONDS,
     "p99": _SECONDS,
+    "p99.9": _SECONDS,
+    "p99.99": _SECONDS,
 }
 
 # Threshold metric name -> the field a step_stats block stores it under.
@@ -157,6 +181,8 @@ _STEP_METRIC_FIELDS = {
     "p50": "p50",
     "p95": "p95",
     "p99": "p99",
+    "p99.9": "p99.9",
+    "p99.99": "p99.99",
     "avg_latency": "mean",
     "max_latency": "max",
     "min_latency": "min",
@@ -605,6 +631,8 @@ def _evaluate(
                 steps = [m for m in known_metrics(side_doc[side]) if m.startswith(_STEP_PREFIX)]
                 names = sorted({m[len(_STEP_PREFIX) :].rsplit(".", 1)[0] for m in steps})
                 reason += f" (steps in that run: {', '.join(names) if names else 'none'})"
+        elif (note := percentile_sample_note(rule.metric)) is not None:
+            reason += f" ({note})"
         return Verdict(rule, delta, True, reason, evaluated=False)
 
     absolute = after - before

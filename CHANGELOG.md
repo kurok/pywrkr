@@ -13,10 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The HTML report's percentile chart shows p99.9 and p99.99 when the run recorded them, the README states that p99.9 needs 1,000 latency samples and p99.99 needs 10,000, and the `not measured` (`--threshold`) and `not evaluated` (`--fail-on`) output now says why a tail percentile is missing. (#390)
 - **Breaking:** a `--fail-on` rule that cannot be evaluated now fails with exit 3. `pywrkr compare a.json b.json --fail-on 'step:checkout.mean > +20ms'` against runs with no `checkout` step used to print `[PASS] ... skipped` and `OK: all 1 rule(s) passed`, and exit 0; the same happened when a metric such as p95 was missing from a run. It now prints `[UNKNOWN]`, says how many rules could not be evaluated, and exits 3 (for a `step:` rule it lists the steps that run does have). This applies to `compare`, `summary` and the run-time `--baseline`/`--fail-on` gate, and a CI job that was green only because nothing was checked will turn red. It completes what the #213 entry claimed for `--fail-on`; `--threshold` already failed on an unmeasured metric. A relative rule against a baseline of 0 is no longer skipped: 0 to 0 is `+0.00%` and passes, and 0 to a non-zero value is `+inf%` or `-inf%` and fires when it goes in the rule's direction. (#379)
 
 ### Added
 
+- `--threshold` (and `step:<name>` thresholds) accept `p99.9` and `p99.99`. They fail like other unmeasured metrics (`not measured`, exit 2) when the run had fewer than 1,000 / 10,000 latency samples. (#390)
 - `Verdict.evaluated` (default `True`) and `Verdict.status`, and a `status` field (`"pass"`, `"fail"` or `"unknown"`) on each entry of `rules` in `compare --format json`. An unevaluated rule has `evaluated=False`, `regressed=True` and `status` `"unknown"`. `schema_version` stays 1. The Markdown output and the `summary` report mark such a rule with ⚠️. (#379)
 
 ## [3.0.0] - 2026-12-14

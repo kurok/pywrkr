@@ -296,6 +296,12 @@ class TestCompareMath(unittest.TestCase):
         self.assertIn("not evaluated", verdict.reason)
         self.assertIn("missing from the baseline run", verdict.reason)
 
+    def test_missing_tail_percentile_says_why(self):
+        report = compare_results(BASE, BASE, [parse_fail_on("p99.99 > +10%")])
+        reason = report.verdicts[0].reason
+        self.assertIn("p99.99 missing from the baseline run", reason)
+        self.assertIn("at least 10,000 latency samples", reason)
+
     def test_metric_missing_from_the_current_run(self):
         current = json.loads(json.dumps(BASE))
         del current["percentiles"]["p95"]

@@ -21,6 +21,7 @@ from pywrkr.compare import (
     format_value,
     metric_unit,
     metric_value,
+    percentile_sample_note,
     step_metric_value,
 )
 from pywrkr.config import Threshold
@@ -172,6 +173,13 @@ def render_markdown(
                 "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
             )
             lines.append(f"- {mark} `{outcome.expression}` — actual {actual}")
+            note = (
+                percentile_sample_note(outcome.threshold.metric)
+                if outcome.actual is None and not outcome.passed
+                else None
+            )
+            if note is not None:
+                lines.append(f"  Note: {note}.")
 
     if comparison is not None:
         lines.append("")

@@ -143,6 +143,22 @@ class TestParseThreshold(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_threshold("p95 < 5%")
 
+    def test_tail_percentiles_parse(self):
+        th = parse_threshold("p99.9 < 5s")
+        self.assertEqual((th.metric, th.operator, th.value), ("p99.9", "<", 5.0))
+        th = parse_threshold("p99.99 <= 200ms")
+        self.assertEqual((th.metric, th.operator), ("p99.99", "<="))
+        self.assertAlmostEqual(th.value, 0.2)
+
+    def test_tail_percentile_step_form(self):
+        th = parse_threshold("step:GET /a p99.9 < 1s")
+        self.assertEqual((th.step, th.metric), ("GET /a", "p99.9"))
+
+    def test_near_miss_tail_percentiles_are_rejected(self):
+        for expr in ("p9909 < 5s", "p99.95 < 1s", "p99.999 < 1s"):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                parse_threshold(expr)
+
     def test_avg_latency(self):
         th = parse_threshold("avg_latency < 100ms")
         self.assertEqual(th.metric, "avg_latency")
@@ -257,6 +273,17 @@ class TestPrintThresholdResults(unittest.TestCase):
         output = buf.getvalue()
         self.assertIn("PASS", output)
         self.assertIn("FAIL", output)
+        self.assertNotIn("Note:", output)
+
+    def test_unmeasured_tail_percentile_explains_why(self):
+        buf = io.StringIO()
+        th = Threshold(metric="p99.99", operator="<", value=0.2, raw_expr="p99.99 < 200ms")
+        print_threshold_results([(th, None, False)], file=buf)
+        self.assertIn("not measured", buf.getvalue())
+        self.assertIn(
+            "Note: p99.99 is recorded only for runs with at least 10,000 latency samples.",
+            buf.getvalue(),
+        )
 
 
 class TestWriteCsvOutput(unittest.TestCase):
@@ -386,6 +413,18 @@ class TestGatlingHtmlReport(unittest.TestCase):
         stats.status_codes[500] = 50
         stats.rps_timeline = [(1000.0 + i, 10) for i in range(100)]
         return stats
+
+    def test_tail_percentile_in_chart_only_with_enough_samples(self):
+        config = BenchmarkConfig(url="http://localhost:8080/api", method="GET")
+        small = self._make_stats()
+        html = generate_gatling_html_report(small, 10.0, 4, config, start_time=1000.0)
+        self.assertNotIn("p99.9", html)
+        big = self._make_stats()
+        big.latencies.extend([0.05 + i * 0.0001 for i in range(800)])
+        self.assertEqual(len(big.latencies), 1000)
+        html = generate_gatling_html_report(big, 10.0, 4, config, start_time=1000.0)
+        self.assertIn("p99.9", html)
+        self.assertNotIn("p99.99", html)
 
     def test_returns_valid_html(self):
         stats = self._make_stats()

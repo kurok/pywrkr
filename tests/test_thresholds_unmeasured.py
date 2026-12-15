@@ -69,6 +69,18 @@ class TestUnmeasuredMetricsFail(unittest.TestCase):
         self.assertIsNone(actual)
         self.assertFalse(passed)
 
+    def test_tail_percentiles_need_enough_samples(self):
+        for metric, minimum in (("p99.9", 1000), ("p99.99", 10000)):
+            with self.subTest(metric=metric):
+                _, actual, passed = verdict(f"{metric} < 500ms", stats_with([0.1] * 100))
+                self.assertIsNone(actual)
+                self.assertFalse(passed)
+                _, actual, passed = verdict(f"{metric} < 500ms", stats_with([0.1] * (minimum - 1)))
+                self.assertIsNone(actual)
+                _, actual, passed = verdict(f"{metric} < 500ms", stats_with([0.1] * minimum))
+                self.assertAlmostEqual(actual, 0.1)
+                self.assertTrue(passed)
+
     def test_an_unknown_metric_cannot_pass(self):
         threshold = parse_threshold("p95 < 500ms")
         object.__setattr__(threshold, "metric", "nonexistent") if hasattr(
@@ -176,6 +188,16 @@ class TestBothPathsAgree(unittest.TestCase):
                 self.assertEqual(live[2], from_file.passed, expr)
                 self.assertTrue(live[2], expr)
 
+    def test_they_agree_on_tail_percentiles(self):
+        for n, measured in ((100, False), (1000, True), (10000, True)):
+            for expr in ("p99.9 < 500ms", "p99.99 < 500ms"):
+                with self.subTest(expr=expr, n=n):
+                    live, from_file = self.check(expr, stats_with([0.05] * n, total=n), 10.0)
+                    self.assertEqual(live[1], from_file.actual, expr)
+                    self.assertEqual(live[2], from_file.passed, expr)
+                    expected = measured and (expr.startswith("p99.9 ") or n >= 10000)
+                    self.assertEqual(live[2], expected, expr)
+
     def test_they_agree_on_a_real_breach(self):
         stats = stats_with(latencies=[0.9] * 20, errors=0, total=20)
         live, from_file = self.check("p95 < 50ms", stats, 10.0)
@@ -279,6 +301,24 @@ class TestBothPathsAgreeOnStepThresholds(unittest.TestCase):
                 live, from_file = self.check(expr)
                 self.assertEqual(live[1], from_file.actual, f"{expr}: actual differs")
                 self.assertEqual(live[2], from_file.passed, f"{expr}: verdict differs")
+
+    def test_the_two_paths_agree_on_step_tail_percentiles(self):
+        stats = self._stats()
+        stats.step_latencies["checkout"] = [0.5] * 1000
+        config = BenchmarkConfig(url="http://x/")
+        for expr, measured in (
+            ("step:checkout p99.9 < 900ms", True),
+            ("step:checkout p99.99 < 900ms", False),
+            ("step:login p99.9 < 900ms", False),
+        ):
+            with self.subTest(expr=expr):
+                live = evaluate_thresholds([parse_threshold(expr)], stats, 10.0)[0]
+                from_file = evaluate_from_results(
+                    build_results_dict(stats, 10.0, 1, config), [parse_threshold(expr)]
+                )[0]
+                self.assertEqual(live[1], from_file.actual)
+                self.assertEqual(live[2], from_file.passed)
+                self.assertEqual(live[2], measured)
 
     def test_a_step_that_never_ran_fails_in_both(self):
         live, from_file = self.check("step:nosuch p95 < 100ms")
