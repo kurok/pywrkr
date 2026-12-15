@@ -1136,9 +1136,15 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(start_reading.set)  # a failure must not leave the peer waiting
         _, writer = await asyncio.open_connection("127.0.0.1", port)
         self.addCleanup(writer.transport.abort)
-        while not writer.transport.get_write_buffer_size():
-            writer.write(b"x" * 4096)  # until the kernel takes no more
-            await asyncio.sleep(0)
+        settled = 0
+        while settled < 10:  # until the kernel takes no more; Linux may after a moment
+            if writer.transport.get_write_buffer_size():
+                settled += 1
+                await asyncio.sleep(0.02)
+            else:
+                settled = 0
+                writer.write(b"x" * 4096)
+                await asyncio.sleep(0)
         self.assertLess(writer.transport.get_write_buffer_size(), 64 * 1024)
         await asyncio.wait_for(writer.drain(), timeout=5)  # returns with a tail left
         send = asyncio.create_task(_send_flushed(writer, {"type": "result"}))
@@ -1166,9 +1172,11 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
             patch("sys.stdout", new_callable=StringIO),
             patch("pywrkr.distributed._INTERRUPTED_SEND_TIMEOUT_SECONDS", 0.5),
             patch("pywrkr.distributed._serialize_stats", return_value={"pad": "x" * 30_000_000}),
+            self.assertLogs("pywrkr.distributed", level="ERROR") as logs,
         ):
             code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
         self.assertEqual(code, 130)
+        self.assertIn("could not send results to the master: it stopped reading", logs.output[-1])
 
     async def _fake_master(self, handler):
         server = await asyncio.start_server(handler, "127.0.0.1", 0)

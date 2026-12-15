@@ -2335,7 +2335,7 @@ async def run_worker_node(
             )
         except (asyncio.TimeoutError, ConnectionError, OSError) as e:
             logger.error(
-                "Worker: could not send results to the master: %s", e or "it stopped reading"
+                "Worker: could not send results to the master: %s", str(e) or "it stopped reading"
             )
             return EXIT_INTERRUPTED if cut else 1
         logger.info("Worker: results sent to master. Done.")
