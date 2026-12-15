@@ -5,6 +5,7 @@ import io
 import time
 from unittest.mock import patch
 
+import pytest
 from aiohttp import web
 
 from pywrkr.config import BenchmarkConfig, Threshold
@@ -60,10 +61,10 @@ class TestMeasuredDuration:
             assert r.measured_duration is not None
             # The slow export is in the wall time but not in the measured one.
             assert r.duration >= r.measured_duration + SLOW_EXPORT * 0.9
-            assert ep["duration_sec"] == round(r.measured_duration, 2)
+            assert ep["duration_sec"] == pytest.approx(r.measured_duration, abs=0.001)
             assert abs(ep["duration_sec"] - DURATION) < SLOW_EXPORT * 0.5
             (verdict,) = ep["thresholds"]
-            assert ep["requests_per_sec"] == round(verdict["actual"], 2)
+            assert ep["requests_per_sec"] == pytest.approx(verdict["actual"], abs=0.01)
 
     def test_summary_table_rps_matches_json(self):
         results, config = asyncio.run(_run_with_slow_export())
@@ -72,9 +73,12 @@ class TestMeasuredDuration:
         print_multi_url_summary(results, file=out)
         rows = [ln for ln in out.getvalue().splitlines() if "127.0.0.1" in ln]
         assert len(rows) == 2
-        for row, ep in zip(rows, data["endpoints"]):
+        for row, r, ep in zip(rows, results, data["endpoints"]):
             shown = float(row.split()[-6].replace(",", ""))
             assert abs(shown - ep["requests_per_sec"]) <= 0.06
+            # Against the measured duration, so wall time (slow export) fails.
+            expected = r.stats.total_requests / r.measured_duration
+            assert shown == pytest.approx(expected, abs=0.06)
 
     def test_hand_built_result_falls_back_to_duration(self):
         stats = WorkerStats()
