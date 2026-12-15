@@ -381,8 +381,8 @@ def test_no_bare_numeric_exit_on_usage_paths():
     """A usage path must exit EXIT_USAGE (or call parser.error), never a literal."""
     text = (SRC / "main.py").read_text(encoding="utf-8")
     hits = re.findall(r"sys\.exit\((\d+)\)", text)
-    # 130 (interrupted) and the single "master returned nothing" 1 are the only literals.
-    assert sorted(hits) == ["1", "130"], hits
+    # The single "master returned nothing" 1 is the only literal (130 is EXIT_INTERRUPTED).
+    assert sorted(hits) == ["1"], hits
     for path in SRC.glob("*.py"):
         body = path.read_text(encoding="utf-8")
         assert "EXIT_USAGE = 1" not in body
