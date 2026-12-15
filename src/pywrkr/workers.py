@@ -2176,7 +2176,10 @@ async def run_user_simulation(
                     )
                 )
             if ramp_delay > 0 and i < num_users - 1:
-                await asyncio.sleep(ramp_delay)
+                # Not a plain sleep: a stop (signal or master) must end the ramp
+                # at once instead of holding the run for the rest of the delay.
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=ramp_delay)
 
         return await _finalize_run(
             tasks,
