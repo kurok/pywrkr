@@ -14,7 +14,7 @@ import re
 import socket
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -837,6 +837,25 @@ PROGRESS_INTERVAL_KEY = "progress_interval"
 #: end-of-run path is identical whether or not progress is in use.
 MSG_PROGRESS = "progress"
 
+#: Master to worker, after ``config`` only: stop the run now and send the result
+#: gathered so far (marked ``interrupted``). A worker from an older release never
+#: reads it, which the master tolerates (see WORKER_STOP_GRACE_SECONDS).
+MSG_STOP = "stop"
+
+#: How long a master that was interrupted waits for its workers' partial results
+#: before it reports without them, in seconds. A worker needs up to 2 s for
+#: in-flight requests and up to 5 s to flush its progress queue, plus the
+#: transfer. The wait ends as soon as every worker has answered, so this is a
+#: ceiling that only a hung or pre-``stop`` worker reaches.
+WORKER_STOP_GRACE_SECONDS = 10.0
+
+#: Per-worker bound on sending ``stop``, so one stalled peer cannot hold up the rest.
+_STOP_SEND_TIMEOUT_SECONDS = 2.0
+
+#: Bound on ``wait_closed()`` for a peer connection. A peer that stopped reading
+#: with unsent data in the buffer would otherwise block it forever.
+_CLOSE_TIMEOUT_SECONDS = 1.0
+
 
 def progress_interval_for(config: BenchmarkConfig) -> "float | None":
     """The interval to ask workers to report at, or None to ask for nothing.
@@ -1122,10 +1141,19 @@ class _MasterExporter:
             self.failed += 1
 
 
-async def _send_msg(writer: asyncio.StreamWriter, obj: dict) -> None:
-    """Send a length-prefixed JSON message."""
+def _queue_msg(writer: asyncio.StreamWriter, obj: dict) -> None:
+    """Queue one length-prefixed JSON message on *writer* without draining it.
+
+    The whole frame is handed to the transport in one synchronous call, so a
+    later cancelled ``drain()`` never leaves a partial frame behind.
+    """
     payload = json.dumps(obj).encode()
     writer.write(len(payload).to_bytes(4, "big") + payload)
+
+
+async def _send_msg(writer: asyncio.StreamWriter, obj: dict) -> None:
+    """Send a length-prefixed JSON message."""
+    _queue_msg(writer, obj)
     await writer.drain()
 
 
@@ -1193,15 +1221,26 @@ async def _wait_or_interrupt(
     return stop in done and ready not in done
 
 
-async def _gather_or_interrupt(tasks: list[asyncio.Task], interrupt: "Interrupt | None") -> bool:
-    """Wait for *tasks*; on a first interrupt cancel the unfinished ones.
+async def _gather_or_interrupt(
+    tasks: list[asyncio.Task],
+    interrupt: "Interrupt | None",
+    on_interrupt: "Callable[[], Awaitable[None]] | None" = None,
+    grace: float = 0.0,
+) -> bool:
+    """Wait for *tasks*; on a first interrupt give them *grace* seconds, then cancel.
 
-    Returns True when the interrupt cut the wait short. The tasks that already
-    finished keep their results; a task that raised still raises here, as
-    ``gather`` would have.
+    Returns True when the interrupt cut the wait short, meaning at least one
+    task was still unfinished when it fired. If every task had finished the run
+    is complete and this returns False. The tasks that finished keep their
+    results; a task that raised still raises here, as ``gather`` would have.
+
+    On an interrupt, *on_interrupt* (if given) is started as its own task, so a
+    blocked send cannot extend the grace. The grace deadline is fixed before it
+    starts and ends early when every task is done or ``interrupt.force`` is set.
     """
     pending = set(tasks)
     stop = asyncio.ensure_future(interrupt.interrupted.wait()) if interrupt is not None else None
+    helpers: list[asyncio.Future] = []
     interrupted = False
     try:
         while pending:
@@ -1209,8 +1248,25 @@ async def _gather_or_interrupt(tasks: list[asyncio.Task], interrupt: "Interrupt 
             done, _ = await asyncio.wait(watch, return_when=asyncio.FIRST_COMPLETED)
             pending -= done
             if stop is not None and stop in done:
-                interrupted = True
+                interrupted = bool(pending)
                 break
+        if interrupted and interrupt is not None:
+            loop = asyncio.get_running_loop()
+            grace_end = loop.time() + max(0.0, grace)
+            if on_interrupt is not None:
+                helpers.append(asyncio.ensure_future(on_interrupt()))
+            force_waiter = asyncio.ensure_future(interrupt.force.wait())
+            helpers.append(force_waiter)
+            while pending and not force_waiter.done():
+                remaining = grace_end - loop.time()
+                if remaining <= 0:
+                    break
+                done, _ = await asyncio.wait(
+                    pending | {force_waiter},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                pending -= done
         for task in pending:
             task.cancel()
         if pending:
@@ -1218,10 +1274,48 @@ async def _gather_or_interrupt(tasks: list[asyncio.Task], interrupt: "Interrupt 
     finally:
         if stop is not None:
             stop.cancel()
+        for helper in helpers:
+            helper.cancel()
+        if helpers:
+            await asyncio.gather(*helpers, return_exceptions=True)
     for task in tasks:
         if not task.cancelled() and task.exception() is not None:
             raise task.exception()  # type: ignore[misc]
     return interrupted
+
+
+async def _close_peer(writer: asyncio.StreamWriter) -> None:
+    """Close a connection to a peer without letting it raise or hang."""
+    writer.close()
+    with contextlib.suppress(asyncio.TimeoutError, OSError, ConnectionError):
+        await asyncio.wait_for(writer.wait_closed(), timeout=_CLOSE_TIMEOUT_SECONDS)
+
+
+async def _send_or_interrupt(
+    writer: asyncio.StreamWriter, message: dict, interrupt: "Interrupt | None"
+) -> bool:
+    """Send *message*; return True when *interrupt* fired before the drain finished.
+
+    The frame is queued whole and synchronously before the wait, so it is on the
+    stream even when the interrupt abandons the drain.
+    """
+    _queue_msg(writer, message)
+    if interrupt is None:
+        await writer.drain()
+        return False
+    drain = asyncio.ensure_future(writer.drain())
+    stop = asyncio.ensure_future(interrupt.interrupted.wait())
+    try:
+        await asyncio.wait({drain, stop}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stop.cancel()
+        if not drain.done():
+            drain.cancel()
+            await asyncio.wait({drain})
+    if drain.cancelled():
+        return True
+    drain.result()  # raises the drain's own ConnectionError/OSError
+    return False
 
 
 async def _report_interrupted_without_results(
@@ -1270,12 +1364,22 @@ async def run_master(
     """Run in master mode: wait for workers, distribute config, collect results.
 
     With *interrupt* (the CLI passes one and installs the handlers), a first
-    SIGINT/SIGTERM stops the wait: the master reports the workers that had
-    already finished, marks the result ``interrupted`` and returns exit code 130.
-    The workers are not told to stop, so they run on to the end of their own
-    duration; the master has no message for that yet. With no worker finished
-    the report has zero requests (and is still written, marked ``interrupted``)
-    and the code is 130.
+    SIGINT/SIGTERM during the run sends every worker a ``stop`` message. Each
+    worker ends its load, sends the numbers it has (marked ``interrupted``) and
+    exits 130. The master waits up to ``WORKER_STOP_GRACE_SECONDS`` for them,
+    merges what arrives, marks the result ``interrupted`` and returns exit code
+    130. A second signal (``interrupt.force``) ends that wait at once. A worker
+    that does not answer in time is dropped with a warning; it may still be
+    sending load (a worker from before ``stop`` existed ignores it). With no
+    result at all the report has zero requests (and is still written, marked
+    ``interrupted``) and the code is 130.
+
+    A result that carries ``"interrupted": true`` (a worker stopped by its own
+    signal) also marks the merged run ``interrupted`` and gives 130, whatever
+    the other workers did. The master does not stop the others in that case.
+
+    An interrupt while the master still waits for workers closes the connections
+    and sends nothing: no run has started, and those workers exit 1.
 
     The master waits up to *worker_wait_timeout* seconds for all
     *expect_workers* workers to connect and authenticate; if they have not by
@@ -1441,10 +1545,11 @@ async def run_master(
         try:
             if await _wait_or_interrupt(ready_event, worker_wait_timeout, interrupt):
                 logger.warning("Master: interrupted while waiting for workers.")
+                # A worker still authenticating must not be admitted and then
+                # left waiting for a config that never comes.
+                wait_over.set()
                 for _, w in worker_connections:
-                    w.close()
-                    with contextlib.suppress(OSError, ConnectionError):
-                        await w.wait_closed()
+                    await _close_peer(w)
                 return await _report_interrupted_without_results(config, expect_workers)
         except asyncio.TimeoutError:
             wait_over.set()
@@ -1483,7 +1588,17 @@ async def run_master(
             logger.info(
                 "Master: splitting the load across %s workers: %s", len(selected), shard_summary
             )
-        for shard_index, (_, writer) in enumerate(selected):
+        # The run starts when the workers get their config (they start at once).
+        started_at = started_at_now()
+        # The workers that were sent (or were being sent) a config, in shard
+        # order. An interrupt during distribution ends the loop; the rest never
+        # got a config and are closed, and the stop below goes to these only.
+        configured: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
+        cut_during_config = False
+        for shard_index, (reader, writer) in enumerate(selected):
+            if interrupt is not None and interrupt.interrupted.is_set():
+                cut_during_config = True
+                break
             message: dict = {
                 "type": "config",
                 "config": _shard_config_load(
@@ -1494,11 +1609,24 @@ async def run_master(
             }
             if progress_interval:
                 message[PROGRESS_INTERVAL_KEY] = progress_interval
-            await _send_msg(writer, message)
+            # Counted before the send: the frame is queued even when an
+            # interrupt abandons the drain, so this worker has its config and
+            # needs the stop.
+            configured.append((reader, writer))
+            try:
+                if await _send_or_interrupt(writer, message, interrupt):
+                    cut_during_config = True
+                    break
+            except (ConnectionError, OSError) as e:
+                # The collector sees the same dead connection and takes the
+                # missing-worker path; one lost worker must not crash the master.
+                logger.error("  Worker %s: could not send config: %s", shard_index, e)
+        if cut_during_config:
+            logger.warning("Master: interrupted while distributing config.")
+            for _, writer in selected[len(configured) :]:
+                await _close_peer(writer)
 
         logger.info("Master: benchmark running on all workers...")
-        # The run starts when the workers get their config (they start at once).
-        started_at = started_at_now()
 
         # Collect results concurrently under a single shared deadline so a slow
         # worker cannot block reads from already-finished workers and the
@@ -1508,6 +1636,8 @@ async def run_master(
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
         worker_durations: list[float] = []
+        # Workers whose own result says a signal cut their run short.
+        interrupted_workers: set[int] = set()
         if progress_interval:
             aggregator = ProgressAggregator(expect_workers, progress_interval)
             master_exporter = _MasterExporter(config, aggregator, progress_interval, loop.time())
@@ -1547,6 +1677,10 @@ async def run_master(
                         reported = msg.get("duration")
                         if isinstance(reported, (int, float)) and reported > 0:
                             worker_durations.append(float(reported))
+                        # Only a real true counts: a result from before the
+                        # field existed has none, and anything else is noise.
+                        if msg.get("interrupted") is True:
+                            interrupted_workers.add(idx)
                         addr = writer.get_extra_info("peername")
                         logger.info(
                             "  Worker %s:%s finished: %s requests, %s errors",
@@ -1560,17 +1694,47 @@ async def run_master(
             except (asyncio.TimeoutError, ConnectionError, OSError) as e:
                 logger.error("  Worker %s: error receiving results: %s", idx, e)
             finally:
-                writer.close()
-                # A misbehaving peer may have already reset the connection;
-                # a failure while closing must not crash the collection.
-                with contextlib.suppress(OSError, ConnectionError):
-                    await writer.wait_closed()
+                # A misbehaving peer may have already reset the connection, or
+                # stopped reading; neither may crash or hang the collection.
+                await _close_peer(writer)
 
         collectors = [
             asyncio.create_task(_collect_one(i, reader, writer))
-            for i, (reader, writer) in enumerate(selected)
+            for i, (reader, writer) in enumerate(configured)
         ]
-        interrupted = await _gather_or_interrupt(collectors, interrupt)
+        peer_names = [w.get_extra_info("peername") for _, w in configured]
+
+        async def _send_stop() -> None:
+            """Tell every worker still running to stop. Sole writer after config."""
+            logger.warning("Master: interrupted; asking the workers to stop...")
+
+            async def _one(writer: asyncio.StreamWriter) -> None:
+                with contextlib.suppress(asyncio.TimeoutError, ConnectionError, OSError):
+                    await asyncio.wait_for(
+                        _send_msg(writer, {"type": MSG_STOP}),
+                        timeout=_STOP_SEND_TIMEOUT_SECONDS,
+                    )
+
+            await asyncio.gather(
+                *(_one(w) for (_, w), c in zip(configured, collectors) if not c.done())
+            )
+
+        interrupted = await _gather_or_interrupt(
+            collectors, interrupt, on_interrupt=_send_stop, grace=WORKER_STOP_GRACE_SECONDS
+        )
+        # Set even with no collector left to notice: an interrupt that landed
+        # during distribution can leave nothing configured.
+        interrupted = interrupted or cut_during_config
+        if interrupted:
+            silent = [str(peer_names[i]) for i, c in enumerate(collectors) if c.cancelled()]
+            if silent:
+                logger.warning(
+                    "Master: %s worker(s) did not stop within %gs and may still be sending "
+                    "load: %s",
+                    len(silent),
+                    WORKER_STOP_GRACE_SECONDS,
+                    ", ".join(silent),
+                )
     finally:
         if master_exporter is not None:
             # aclose() is idempotent, and emitting the final cluster snapshot
@@ -1580,6 +1744,11 @@ async def run_master(
                 await master_exporter.aclose(asyncio.get_event_loop().time())
         if not server_closed:
             server.close()
+
+    # The master's own signal cut the run (``interrupted``), and a worker's
+    # result can say its own signal did; either marks the merged run.
+    master_interrupted = interrupted
+    interrupted = master_interrupted or bool(interrupted_workers)
 
     if not all_stats:
         if interrupted:
@@ -1691,9 +1860,16 @@ async def run_master(
     # partial set and exited 0 -- so a 4-node CI gate where 3 nodes failed
     # passed on a quarter of the intended load.
     reported = len(all_stats)
-    if interrupted:
+    if interrupted_workers:
         logger.warning(
-            "Master: interrupted; reporting the %s of %s workers that had finished.",
+            "Master: %s of %s workers were interrupted; the report covers the load they "
+            "applied before they stopped.",
+            len(interrupted_workers),
+            expect_workers,
+        )
+    if master_interrupted:
+        logger.warning(
+            "Master: interrupted; reporting the results of %s of %s workers.",
             reported,
             expect_workers,
         )
@@ -1754,7 +1930,8 @@ async def run_master(
     if export_errors:
         exit_code = combine_exit_codes(exit_code, EXIT_EXPORT_FAILED)
 
-    # Outranks the rest: the report covers only the workers that had finished.
+    # Outranks the rest: the numbers are partial (a signal cut the master's wait
+    # or a worker's run), so a pass means nothing.
     if interrupted:
         exit_code = combine_exit_codes(exit_code, EXIT_INTERRUPTED)
 
@@ -1853,8 +2030,41 @@ class _ProgressReporter:
             )
 
 
+async def _watch_master(
+    reader: asyncio.StreamReader, interrupt: "Interrupt", lost: asyncio.Event
+) -> None:
+    """Read the master's messages while the benchmark runs (the only reader).
+
+    A ``stop`` sets ``interrupt.interrupted``. It must not call
+    ``interrupt.handle_signal()``: after a local Ctrl-C that would count as the
+    second signal and force the run. A closed or broken connection sets *lost*
+    (unless the run was already being stopped) and stops the run at once: there
+    is no reconnect, so the result could never be delivered, and carrying on
+    would only load the target with nobody in control. Anything else is ignored,
+    so a newer master can add messages.
+    """
+    while True:
+        try:
+            msg = await _recv_msg(reader)
+        except (ConnectionError, OSError) as e:
+            if not interrupt.interrupted.is_set():
+                lost.set()
+                logger.error("Worker: lost the connection to the master: %s; stopping.", e)
+            interrupt.interrupted.set()
+            interrupt.force.set()
+            return
+        if isinstance(msg, dict) and msg.get("type") == MSG_STOP:
+            logger.info("Worker: the master asked to stop; ending the run.")
+            interrupt.interrupted.set()
+        else:
+            logger.debug("Worker: ignoring unexpected message from master: %r", msg)
+
+
 async def run_worker_node(
-    master_host: str, master_port: int, worker_secret: str | None = None
+    master_host: str,
+    master_port: int,
+    worker_secret: str | None = None,
+    interrupt: "Interrupt | None" = None,
 ) -> int:
     """Run in worker mode: connect to master, receive config, run benchmark, send results.
 
@@ -1872,11 +2082,21 @@ async def run_worker_node(
     Without a secret the worker only runs against a loopback master (#304),
     and it refuses a config whose target is not http(s) whatever the secret.
 
+    During the run the worker also reads the master: a ``stop`` message ends the
+    load, the worker sends what it measured (``"interrupted": true``) and returns
+    130. A lost connection ends the load too, and returns 1 with nothing sent.
+    A SIGINT/SIGTERM during the run does the same as a ``stop``. Pass *interrupt*
+    to share one signal state, whose handlers the caller installs; without it
+    the worker installs its own around the run only. Before and after the run a
+    Ctrl-C raises ``KeyboardInterrupt`` as usual.
+
     Returns:
-        0 when a benchmark ran and its results reached the master, 1 on every
-        give-up path. An orchestrator -- systemd, a k8s Job, a Jenkins agent --
-        has no other way to tell a completed run from a five-minute wait for a
-        master that never appeared.
+        0 when a benchmark ran to its end and its results reached the master.
+        130 when the run was cut short, by a signal or by the master's ``stop``,
+        even if the partial result could not be delivered. 1 on every other
+        give-up path, including a master that vanished mid-run. An orchestrator
+        -- systemd, a k8s Job, a Jenkins agent -- has no other way to tell a
+        completed run from a five-minute wait for a master that never appeared.
     """
     master_host = normalize_host(master_host)
     try:
@@ -2023,39 +2243,78 @@ async def run_worker_node(
             await reporter.start()
             logger.info("Worker: reporting progress to master every %.1fs", progress_interval)
 
-        # Measure real wall-clock so the master can report throughput against the
-        # actual run window in -n (request-count) mode instead of a fixed guess.
+        # The run's own measured duration comes from on_complete; the wall clock
+        # (which includes teardown) is only the fallback if it never fired.
         run_start = time.monotonic()
+        measured: list[float] = []
+
+        def _on_complete(_stats: WorkerStats, actual_duration: float, _concurrency: int) -> None:
+            measured.append(actual_duration)
+
+        own_interrupt = interrupt is None
+        run_interrupt = Interrupt() if interrupt is None else interrupt
+        uninstall = run_interrupt.install() if own_interrupt else None
+        lost = asyncio.Event()
+        watcher = asyncio.create_task(_watch_master(reader, run_interrupt, lost))
         # Run the appropriate benchmark
         try:
             if config.users is not None:
-                stats, _ = await run_user_simulation(
-                    config, on_snapshot=reporter.submit if reporter else None
+                stats, code = await run_user_simulation(
+                    config,
+                    on_snapshot=reporter.submit if reporter else None,
+                    on_complete=_on_complete,
+                    interrupt=run_interrupt,
                 )
             else:
-                stats, _ = await run_benchmark(
-                    config, on_snapshot=reporter.submit if reporter else None
+                stats, code = await run_benchmark(
+                    config,
+                    on_snapshot=reporter.submit if reporter else None,
+                    on_complete=_on_complete,
+                    interrupt=run_interrupt,
                 )
         finally:
-            # Stopped before the result is sent: two writers on one stream would
-            # interleave frames and corrupt both messages.
+            # Only the reporter and then the result send write to this stream,
+            # one after the other: two writers would interleave frames and
+            # corrupt both messages. The watcher only reads.
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
             if reporter is not None:
                 await reporter.aclose()
-        run_duration = time.monotonic() - run_start
+            if uninstall is not None:
+                uninstall()
+        run_duration = measured[0] if measured else time.monotonic() - run_start
+        # From the code the run returned, not from the event: the run sampled it
+        # when the load ended, and a signal after that must not mark a complete run.
+        cut = code == EXIT_INTERRUPTED
 
         logger.info(
-            "Worker: benchmark complete. %s requests, %s errors",
+            "Worker: benchmark %s. %s requests, %s errors",
+            "interrupted" if cut else "complete",
             f"{stats.total_requests:,}",
             stats.errors,
         )
+        if lost.is_set():
+            # Nobody to send to, and the master has given up on this worker.
+            return 1
 
         # Send results back to master, including the measured run duration.
-        await _send_msg(
-            writer,
-            {"type": "result", "stats": _serialize_stats(stats), "duration": run_duration},
-        )
+        try:
+            await _send_msg(
+                writer,
+                {
+                    "type": "result",
+                    "stats": _serialize_stats(stats),
+                    "duration": run_duration,
+                    "interrupted": cut,
+                },
+            )
+        except (ConnectionError, OSError) as e:
+            logger.error("Worker: could not send results to the master: %s", e)
+            return EXIT_INTERRUPTED if cut else 1
         logger.info("Worker: results sent to master. Done.")
-        return 0
+        return EXIT_INTERRUPTED if cut else 0
     finally:
-        writer.close()
-        await writer.wait_closed()
+        # The master may have reset the connection; closing must not turn the
+        # exit code into a traceback.
+        await _close_peer(writer)

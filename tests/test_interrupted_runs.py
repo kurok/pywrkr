@@ -112,26 +112,31 @@ def spawn(*args: str) -> subprocess.Popen:
     )
 
 
-def start_master(*args: str) -> subprocess.Popen:
-    """Start a ``--master`` on a free port and wait until it listens.
+def start_master(*args: str) -> tuple[subprocess.Popen, int]:
+    """Start a ``--master`` on a free port and wait until it listens; return it and the port.
 
     ``free_port`` only reserves the port until its socket closes, so under
     parallel tests another process can take it before the master binds. Retry
     on a new port when the master exits with "address already in use".
+
+    Readiness is judged by failing to bind the port, not by connecting to it: a
+    connection would be admitted as one of the workers the master waits for.
     """
     for _ in range(5):
         port = free_port()
         proc = spawn("--master", "--bind", "127.0.0.1", "--port", str(port), *args)
         deadline = time.monotonic() + 20
         while proc.poll() is None:
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            except OSError:
-                assert time.monotonic() < deadline, "master did not listen"
-                time.sleep(0.05)
-                continue
-            if proc.poll() is None:  # the listener is this master, not a stranger
-                return proc
+            with closing(socket.socket()) as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                except OSError:
+                    time.sleep(0.1)  # in use: the master, or a stranger that it will outlive
+                    if proc.poll() is None:
+                        return proc, port
+                    break
+            assert time.monotonic() < deadline, "master did not listen"
+            time.sleep(0.05)
         _, err = proc.communicate()
         if "address already in use" not in err.lower():
             pytest.fail(f"master exited before listening\n{err}")
@@ -309,7 +314,7 @@ def test_autofind_signal_is_inconclusive(target: Target, tmp_path) -> None:
 @pytest.mark.parametrize("count", [1, 2], ids=["first-signal", "second-signal"])
 def test_master_signal_while_waiting_for_workers(count: int) -> None:
     # Listening, so the handlers are installed too.
-    proc = start_master("--expect-workers", "2", "http://127.0.0.1:9/", "-d", "5")
+    proc, _ = start_master("--expect-workers", "2", "http://127.0.0.1:9/", "-d", "5")
     time.sleep(0.3)
     rc, _, err, took = finish(proc, *[signal.SIGINT] * count, timeout=20)
     assert rc == 130, err
@@ -457,7 +462,9 @@ def test_master_reports_finished_workers_when_interrupted(tmp_path) -> None:
         await asyncio.gather(*workers, return_exceptions=True)
         return result
 
-    result = asyncio.run(go())
+    # The silent worker never answers the stop; do not wait the full grace for it.
+    with patch("pywrkr.distributed.WORKER_STOP_GRACE_SECONDS", 0.5):
+        result = asyncio.run(go())
     assert result is not None
     stats, code = result
     assert code == 130
@@ -494,7 +501,7 @@ def test_run_restores_the_previous_signal_handler_inside_the_loop(sig: int) -> N
 @posix_only
 def test_master_interrupted_with_no_workers_writes_the_report(tmp_path) -> None:
     out_json = tmp_path / "m.json"
-    proc = start_master(
+    proc, _ = start_master(
         "--expect-workers", "2", "http://127.0.0.1:9/", "-d", "5", "--json", str(out_json)
     )
     time.sleep(0.3)
@@ -559,3 +566,153 @@ def test_csv_without_latencies_is_not_a_write_failure(tmp_path):
     ok = _write_output_files(WorkerStats(), 1.0, 1, 0.0, config, file=out)
     assert ok is True
     assert "CSV percentile data written" not in out.getvalue()
+
+
+# --- subprocess: an interrupt reaches the workers, and a worker's interrupt the master (#423) ---
+
+
+def spawn_worker(port: int) -> subprocess.Popen:
+    return spawn("--worker", f"127.0.0.1:{port}")
+
+
+def wait_exit(proc: subprocess.Popen, timeout: float) -> tuple[int, str, str, float]:
+    """Wait for *proc* with no signal; return (rc, stdout, stderr, seconds)."""
+    return finish(proc, timeout=timeout)
+
+
+def hits_stay_put(target: Target, seconds: float = 1.0) -> None:
+    before = sum(target.hits.values())
+    time.sleep(seconds)
+    assert sum(target.hits.values()) == before, "the target is still being hit"
+
+
+def reap(*procs: subprocess.Popen) -> None:
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+@posix_only
+def test_master_interrupt_stops_the_workers(target: Target, tmp_path) -> None:
+    out_json = tmp_path / "m.json"
+    master, port = start_master(
+        "--expect-workers", "2", target.base + "/", "-c", "2", "-d", "30", "--json", str(out_json)
+    )
+    workers = [spawn_worker(port) for _ in range(2)]
+    try:
+        target.wait_for_hits("/")
+        time.sleep(0.5)
+        rc, _, err, took = finish(master, signal.SIGINT, timeout=25)
+        assert rc == 130, err
+        assert took < 15, f"the stop did not reach the workers ({took:.1f}s)"
+        assert "Traceback" not in err
+        for w in workers:
+            wrc, _, werr, _ = wait_exit(w, 10)
+            assert wrc == 130, werr
+            assert "Traceback" not in werr
+        hits_stay_put(target)
+    finally:
+        reap(master, *workers)
+    data = json.loads(out_json.read_text())
+    assert data["interrupted"] is True
+    assert data["total_requests"] > 0
+    assert data["duration_sec"] < 25
+
+
+@posix_only
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_worker_interrupt_marks_the_merged_run(target: Target, tmp_path, sig: int) -> None:
+    out_json = tmp_path / "m.json"
+    master, port = start_master(
+        "--expect-workers", "1", target.base + "/", "-c", "2", "-d", "30", "--json", str(out_json)
+    )
+    worker = spawn_worker(port)
+    try:
+        target.wait_for_hits("/")
+        time.sleep(0.5)
+        wrc, _, werr, _ = finish(worker, sig, timeout=15)
+        assert wrc == 130, werr
+        mrc, _, merr, _ = wait_exit(master, 20)
+        assert mrc == 130, merr
+        assert "Traceback" not in merr + werr
+        hits_stay_put(target)
+    finally:
+        reap(master, worker)
+    data = json.loads(out_json.read_text())
+    assert data["interrupted"] is True
+    assert data["duration_sec"] < 15
+
+
+@posix_only
+def test_one_interrupted_worker_marks_the_run_and_the_other_finishes(
+    target: Target, tmp_path
+) -> None:
+    out_json = tmp_path / "m.json"
+    master, port = start_master(
+        "--expect-workers", "2", target.base + "/", "-c", "2", "-d", "6", "--json", str(out_json)
+    )
+    first, second = spawn_worker(port), spawn_worker(port)
+    try:
+        target.wait_for_hits("/")
+        time.sleep(0.5)
+        rc1, _, err1, _ = finish(first, signal.SIGINT, timeout=15)
+        assert rc1 == 130, err1
+        rc2, _, err2, _ = wait_exit(second, 20)
+        assert rc2 == 0, err2  # the master did not stop it; it ran its full -d 6
+        mrc, _, merr, _ = wait_exit(master, 20)
+        assert mrc == 130, merr
+    finally:
+        reap(master, first, second)
+    data = json.loads(out_json.read_text())
+    assert data["interrupted"] is True
+    assert data["tags"]["workers_reported"] == "2"
+
+
+@posix_only
+def test_killed_master_stops_the_worker(target: Target) -> None:
+    master, port = start_master("--expect-workers", "1", target.base + "/", "-c", "2", "-d", "30")
+    worker = spawn_worker(port)
+    try:
+        target.wait_for_hits("/")
+        time.sleep(0.5)
+        master.kill()
+        master.communicate()
+        wrc, _, werr, took = wait_exit(worker, 15)
+        assert wrc == 1, werr
+        assert took < 10
+        assert "Traceback" not in werr
+        hits_stay_put(target)
+    finally:
+        reap(master, worker)
+
+
+def _read_frame(sock: socket.socket) -> dict:
+    def _exact(n: int) -> bytes:
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            assert chunk, "the master closed the connection"
+            buf += chunk
+        return buf
+
+    return json.loads(_exact(int.from_bytes(_exact(4), "big")))
+
+
+@posix_only
+def test_second_interrupt_skips_the_worker_grace() -> None:
+    master, port = start_master("--expect-workers", "1", "http://127.0.0.1:9/", "-d", "30")
+    try:
+        # A worker that takes its config and then never answers anything.
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+            assert _read_frame(sock)["type"] == "config"
+            master.send_signal(signal.SIGINT)
+            assert _read_frame(sock) == {"type": "stop"}
+            t0 = time.monotonic()
+            master.send_signal(signal.SIGINT)
+            rc, _, err, _ = finish(master, timeout=10)
+            took = time.monotonic() - t0
+        assert rc == 130, err
+        assert took < EXIT_BUDGET, f"the second signal should skip the 10s grace ({took:.1f}s)"
+    finally:
+        reap(master)

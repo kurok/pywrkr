@@ -20,7 +20,11 @@ Code  Meaning
       or a file or path the command line names is missing or invalid.
       Reported before any request is sent, and never combined with
       another code
-130   Interrupted (SIGINT or SIGTERM), in every mode
+130   Interrupted (SIGINT or SIGTERM), in every mode. A distributed
+      worker returns it when its run was cut short by its own signal
+      or by the master's ``stop``; a master returns it when it was
+      signalled or when any worker's result says that worker was
+      interrupted
 ====  =============================================================
 """
 
