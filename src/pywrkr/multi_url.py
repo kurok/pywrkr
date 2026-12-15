@@ -5,6 +5,7 @@ import os
 import time
 from dataclasses import replace
 
+from pywrkr.backends import check_ca_bundle
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
 from pywrkr.multi_baseline import check_multi_url_baseline, run_multi_baseline_gate
@@ -103,10 +104,14 @@ async def run_multi_url(
             entries: a glob, the same file twice, or two entries with one
             endpoint key (see :func:`pywrkr.multi_baseline.check_multi_url_baseline`).
             Raised before any request is sent.
+        CABundleError: The CA bundle cannot be used and the run would open it
+            (verification on and an https or wss endpoint or step). Raised before
+            any endpoint runs.
         OutputWriteError: The combined ``--json`` file could not be written; the
             results are in its ``result`` attribute.
     """
     check_multi_url_baseline(url_entries, base_config.baseline, base_config.save_baseline)
+    check_ca_bundle(base_config.ssl_config, [e.url for e in url_entries], base_config.scenario)
     token = _reported_write_failures.set(set())
     interrupt = Interrupt()
     uninstall = interrupt.install()

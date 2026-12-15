@@ -109,5 +109,46 @@ class TestRunMultiUrlChecksBaselines(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class TestRunMultiUrlChecksCaBundle(unittest.IsolatedAsyncioTestCase):
+    async def test_bad_ca_bundle_raises_before_the_first_endpoint(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        from pywrkr.backends import CABundleError
+        from pywrkr.config import BenchmarkConfig, SSLConfig
+        from pywrkr.multi_url import run_multi_url
+
+        hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        entries = [
+            UrlEntry(url=f"http://127.0.0.1:{httpd.server_address[1]}/a"),
+            UrlEntry(url="https://127.0.0.1:1/b"),
+        ]
+        config = BenchmarkConfig(
+            url=entries[0].url,
+            num_requests=2,
+            ssl_config=SSLConfig(verify=True, ca_bundle="/nope.pem"),
+        )
+        with self.assertRaisesRegex(CABundleError, "ca_bundle /nope.pem: no such file"):
+            await run_multi_url(entries, config)
+        self.assertEqual(hits, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -523,6 +523,32 @@ class TestRampCancellationCleanup(AioHTTPTestCase):
         # Pre-fix: connector orphaned (closed == False). Now it must be closed.
         self.assertTrue(created["conn"].closed)
 
+    async def test_stop_during_ramp_up_ends_the_run(self):
+        """A stop must cut the ramp short, not wait out the delay between users."""
+        interrupt = Interrupt()
+        config = pywrkr.BenchmarkConfig(
+            url=self._url("/"),
+            users=2,
+            duration=60.0,
+            ramp_up=60.0,
+            think_time=0.0,
+            timeout_sec=5,
+        )
+        started = time.monotonic()
+        with patch("sys.stdout", new_callable=StringIO):
+            task = asyncio.ensure_future(
+                pywrkr.run_user_simulation(
+                    config, interrupt=interrupt, install_signal_handlers=False
+                )
+            )
+            await asyncio.sleep(0.5)
+            interrupt.interrupted.set()
+            _, code = await asyncio.wait_for(task, timeout=10)
+        elapsed = time.monotonic() - started
+        self.assertEqual(code, 130)
+        # The ramp delay is 60 s; the run must end within a few seconds of the stop.
+        self.assertLess(elapsed, 10)
+
 
 class TestMergeAllStatsAudit(unittest.TestCase):
     """dist-3/dist-5 (local merge path): _merge_all_stats must preserve true

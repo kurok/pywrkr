@@ -28,7 +28,7 @@ import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
@@ -36,7 +36,7 @@ import aiohttp
 from pywrkr.config import LatencyBreakdown, WorkerStats
 
 if TYPE_CHECKING:
-    from pywrkr.config import BenchmarkConfig, SSLConfig
+    from pywrkr.config import BenchmarkConfig, Scenario, SSLConfig
 
 _logger = logging.getLogger(__name__)
 
@@ -245,6 +245,53 @@ def validate_ca_bundle(path: str, source: str = "--ca-bundle") -> None:
             ``"<source> <path>: <reason>"``.
     """
     _load_ca_bundle(ssl.create_default_context(), path, source)
+
+
+def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> bool:
+    """True when a target, or a scenario step with a literal URL, is https or wss.
+
+    A templated scheme (``${d.url}``) is not seen: it is only known when the
+    step runs. Nor is a string that does not parse as a URL: an HTTP step path
+    such as ``//[x/y`` is only appended to the base URL, so it is valid.
+    """
+
+    def is_tls(url: object) -> bool:
+        if not isinstance(url, str):
+            return False
+        try:
+            return urlparse(url).scheme.lower() in ("https", "wss")
+        except ValueError:
+            return False
+
+    candidates: list[object] = list(urls)
+    if scenario is not None:
+        for step in scenario.steps:
+            candidates += (step.ws, step.path)
+    return any(is_tls(u) for u in candidates)
+
+
+def check_ca_bundle(
+    ssl_config: "SSLConfig",
+    urls: Iterable[str],
+    scenario: "Scenario | None" = None,
+    source: str = "ca_bundle",
+) -> bool:
+    """Validate the bundle if this run would open it.
+
+    The bundle is opened only when verification is on and a target or scenario
+    step is https or wss; otherwise the setting is ignored. A templated scheme
+    (``${d.url}``) is not seen, so such a step is checked only when it runs.
+
+    Returns:
+        True if the bundle was checked.
+
+    Raises:
+        CABundleError: The bundle cannot be used.
+    """
+    if not (ssl_config.verify and ssl_config.ca_bundle and run_uses_tls(urls, scenario)):
+        return False
+    validate_ca_bundle(ssl_config.ca_bundle, source)
+    return True
 
 
 def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
@@ -720,7 +767,6 @@ class HttpxSession(BackendSession):
                     max(deadline - time.monotonic(), 0) + _TOTAL_TIMEOUT_MARGIN
                 ):
                     response = await self._send_with_deadline(request, deadline, collect)
-                break
             except self._httpx.TimeoutException as exc:
                 # Name every timeout TimeoutError, as on aiohttp.
                 raise TimeoutError(f"{type(exc).__name__}: {exc}") from exc
@@ -771,10 +817,12 @@ class HttpxSession(BackendSession):
                     await asyncio.shield(self._backend.retire_cut_off_setups(close=False))
                     await asyncio.shield(self._backend.evict_connections(generation, close=False))
                 raise
-        if self._drop_cookies:
-            # No DummyCookieJar equivalent in httpx, so emulate one.
-            self._client.cookies.clear()
-        return response
+            else:
+                if self._drop_cookies:
+                    # No DummyCookieJar equivalent in httpx, so emulate one.
+                    self._client.cookies.clear()
+                return response
+        raise AssertionError("unreachable: the second attempt returns or raises")
 
     async def _send_with_deadline(
         self, request, deadline: float, collect_phases: bool
