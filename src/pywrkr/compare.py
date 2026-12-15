@@ -22,8 +22,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence, TextIO
 
-from pywrkr.exit_codes import EXIT_FAILED as _EXIT_FAILED
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
+from pywrkr.exit_codes import EXIT_USAGE
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +54,6 @@ SCHEMA_VERSION = 1
 #: Alias of :data:`pywrkr.exit_codes.EXIT_REGRESSION`.
 EXIT_REGRESSION = _EXIT_REGRESSION
 
-#: Exit code for a usage or schema problem (same value as ``EXIT_FAILED``).
-EXIT_USAGE = _EXIT_FAILED
 
 COMPARE_FORMATS = ("table", "markdown", "json")
 

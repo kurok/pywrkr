@@ -48,7 +48,7 @@ def test_a_missing_extra_is_reported_before_the_run(flag_args, flag, attr, hint)
         pytest.raises(SystemExit) as exc,
     ):
         main()
-    assert exc.value.code == 2
+    assert exc.value.code == 64
     message = err.getvalue()
     assert flag in message
     assert f"pywrkr[{hint}]" in message

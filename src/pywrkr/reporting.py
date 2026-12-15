@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Sequence, TextI
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
-    EXIT_USAGE,
     SCHEMA_VERSION,
     ResultsError,
     compare_results,
@@ -32,6 +31,7 @@ from pywrkr.config import (
     WorkerStats,
     loggable_url,
 )
+from pywrkr.exit_codes import EXIT_FAILED
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.traffic_profiles import RateLimiter
 
@@ -1908,9 +1908,10 @@ def run_baseline_gate(
 
     Returns:
         An exit code: 0 when there is nothing to do or nothing regressed,
-        ``EXIT_REGRESSION`` when a ``--fail-on`` rule fired, ``EXIT_USAGE``
-        when the baseline could not be read or the configs differ under
-        ``--strict-config``.
+        ``EXIT_REGRESSION`` when a ``--fail-on`` rule fired, ``EXIT_FAILED``
+        when the baseline could not be read or written after the run, or the
+        configs differ under ``--strict-config``. The baseline is also
+        validated up front (``EXIT_USAGE``) so that is the rare case.
     """
     if not config.save_baseline and not config.baseline:
         return 0
@@ -1933,7 +1934,7 @@ def run_baseline_gate(
             write_json_output(config.save_baseline, results)
         except OSError as exc:
             print(f"\n  ERROR: could not write baseline: {exc}", file=sys.stderr)
-            return EXIT_USAGE
+            return EXIT_FAILED
         print(f"\n  Baseline written to: {config.save_baseline}", file=out)
 
     if not config.baseline:
@@ -1943,7 +1944,7 @@ def run_baseline_gate(
         baseline, sources = load_baseline(config.baseline)
     except ResultsError as exc:
         print(f"\n  ERROR: {exc}", file=sys.stderr)
-        return EXIT_USAGE
+        return EXIT_FAILED
 
     report = compare_results(baseline, results, config.fail_on, sources)
     render_report(report, config.compare_format, file=out)
@@ -1953,7 +1954,7 @@ def run_baseline_gate(
             "\n  ERROR: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        return EXIT_USAGE
+        return EXIT_FAILED
     return report.exit_code
 
 

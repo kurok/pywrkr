@@ -1432,7 +1432,7 @@ def test_cli_reports_a_bad_domain_cleanly(tmp_path, capsys):
     with patch.object(sys, "argv", ["pywrkr", "har-import", path, "--domain", "localhost:99999"]):
         with pytest.raises(SystemExit) as exc:
             main()
-    assert exc.value.code == 1
+    assert exc.value.code == 64
     err = capsys.readouterr().err
     assert "expected host or host:port" in err
     assert "Traceback" not in err

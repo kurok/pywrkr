@@ -108,7 +108,9 @@ outputs:
     description: Path to the rendered markdown report.
     value: ${{ steps.summary.outputs.summary-file }}
   verdict:
-    description: '"pass", "threshold", "regression", or "error".'
+    description: >-
+      "pass", "threshold", "regression", "export-failed", "usage-error" (the
+      summary command line or its inputs were invalid, exit 64), or "error".
     value: ${{ steps.summary.outputs.verdict }}
 
 # No `uses:` anywhere below. A composite action inherits its dependencies to
@@ -176,6 +178,9 @@ runs:
         echo "results-file=$RESULTS_FILE" >> "$GITHUB_OUTPUT"
         if [ ! -s "$RESULTS_FILE" ]; then
           echo "::error::pywrkr exited $RC without writing results to $RESULTS_FILE"
+          if [ "$RC" = "64" ]; then
+            echo "::error::Exit 64 means pywrkr rejected its command line before sending any request; check the url and args inputs."
+          fi
           exit 1
         fi
         echo "run-exit-code=$RC" >> "$GITHUB_OUTPUT"
@@ -216,6 +221,7 @@ runs:
           2) VERDICT=threshold ;;
           3) VERDICT=regression ;;
           4) VERDICT=export-failed ;;
+          64) VERDICT=usage-error ;;
           *) VERDICT=error ;;
         esac
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
@@ -253,12 +259,16 @@ runs:
           threshold)  echo "::error::A pywrkr threshold was breached." ;;
           regression) echo "::error::Performance regressed against the baseline." ;;
           export-failed) echo "::error::The benchmark passed, but pywrkr could not export its metrics (see export_errors in the results file)." ;;
+          usage-error) echo "::error::pywrkr summary rejected its command line or inputs (exit 64): check the thresholds, baseline and fail-on inputs and the results file." ;;
           *)          echo "::error::pywrkr summary failed (exit $SUMMARY_RC)." ;;
         esac
         if [ "$RUN_RC" != "0" ] && [ "$VERDICT" = "pass" ]; then
           # The benchmark itself failed for a reason the summary cannot see --
           # a connection refused, a config error. Never report that as green.
           echo "::error::pywrkr exited $RUN_RC."
+          if [ "$RUN_RC" = "64" ]; then
+            echo "::error::Exit 64 means pywrkr rejected its command line (invalid flag, or a missing file or directory it names)."
+          fi
           [ "$SOFT_FAIL" = "true" ] || exit "$RUN_RC"
         fi
         if [ "$VERDICT" != "pass" ]; then

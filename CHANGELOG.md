@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** command-line usage errors now exit 64 (sysexits EX_USAGE) instead of 2, so 2 means only a breached `--threshold` or an unsustainable `--autofind`. `compare`, `summary`, `har-import`, `openapi-import` and bad referenced inputs (`--baseline`, `--ca-bundle`, a missing output directory, HAR/OpenAPI files) also move from 1 to 64. To upgrade, treat 64 as "fix the command" in CI scripts that check `$?`. `compare --strict-config` with differing configs, and a `--baseline` that is missing when the run ends, stay 1. The GitHub Action's `verdict` for a `summary` usage error changes from `error` to `usage-error`. (#371)
+
 ## [3.0.0] - 2026-12-14
 
 ### Fixed

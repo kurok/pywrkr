@@ -4969,7 +4969,7 @@ class TestDistributedCLIArgs(unittest.TestCase):
         with patch("sys.argv", ["pywrkr", "--master", "http://example.com/"]):
             with self.assertRaises(SystemExit) as cm:
                 main()
-            self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cm.exception.code, 64)
 
     def test_worker_requires_host_port(self):
         """--worker with bad format should error."""
@@ -4978,7 +4978,7 @@ class TestDistributedCLIArgs(unittest.TestCase):
         with patch("sys.argv", ["pywrkr", "--worker", "no-port"]):
             with self.assertRaises(SystemExit) as cm:
                 main()
-            self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cm.exception.code, 64)
 
 
 # ---------------------------------------------------------------------------
@@ -5348,7 +5348,7 @@ class TestMultiUrlCLIArgs(unittest.TestCase):
         with patch("sys.argv", ["pywrkr", "--url-file", "/nonexistent/urls.txt"]):
             with self.assertRaises(SystemExit) as cm:
                 main()
-            self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(cm.exception.code, 64)
 
     def test_url_file_invalid_scheme(self):
         """URLs in file with invalid scheme should error."""
@@ -5362,7 +5362,7 @@ class TestMultiUrlCLIArgs(unittest.TestCase):
             with patch("sys.argv", ["pywrkr", "--url-file", url_file]):
                 with self.assertRaises(SystemExit) as cm:
                     main()
-                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(cm.exception.code, 64)
         finally:
             os.unlink(url_file)
 
@@ -5956,7 +5956,7 @@ class TestRunHarImport(unittest.TestCase):
         )
         with self.assertRaises(SystemExit) as ctx:
             _run_har_import(args)
-        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(ctx.exception.code, 64)
 
 
 class TestMainEntryPoint(unittest.TestCase):

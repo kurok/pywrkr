@@ -484,7 +484,7 @@ class TestSummaryCommand(unittest.TestCase):
             self.assertRaises(SystemExit) as ctx,
         ):
             _run_summary(self.parse("--threshold", "not a threshold"))
-        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_fail_on_without_a_baseline_is_a_usage_error(self):
         with (
@@ -492,14 +492,14 @@ class TestSummaryCommand(unittest.TestCase):
             self.assertRaises(SystemExit) as ctx,
         ):
             _run_summary(self.parse("--fail-on", "p95 > +10%"))
-        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(ctx.exception.code, 64)
         self.assertIn("--fail-on requires --baseline", err.getvalue())
 
     def test_a_missing_results_file_is_a_usage_error(self):
         args = _build_summary_parser().parse_args([os.path.join(self.dir, "nope.json")])
         with patch("sys.stderr", new_callable=StringIO), self.assertRaises(SystemExit) as ctx:
             _run_summary(args)
-        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_the_marker_flag_is_off_by_default(self):
         with patch("sys.stdout", new_callable=StringIO) as out:
@@ -880,6 +880,13 @@ class TestInfraHardening(unittest.TestCase):
         always = post[post.index("always {") : post.index("failure {")]
         self.assertTrue("cleanWs()" in always, "the workspace is not cleaned in post.always")
         self.assertLess(always.index("terraform destroy"), always.index("cleanWs()"))
+
+    def test_multi_region_pipeline_names_a_usage_error(self):
+        """Exit 64 is a rejected pywrkr command line, not a threshold breach (#371)."""
+        pipeline = (self._root / "infra/multi-region/jenkins/Jenkinsfile").read_text()
+        self.assertIn("exitCode == 64", pipeline)
+        self.assertIn("invalid pywrkr command line", pipeline)
+        self.assertLess(pipeline.index("exitCode == 2"), pipeline.index("exitCode == 64"))
 
     def test_multi_region_pipeline_does_not_lose_or_take_over_state(self):
         """Review of #315: a pre-change workspace's local state must be migrated,

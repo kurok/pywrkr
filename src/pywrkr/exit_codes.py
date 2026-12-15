@@ -9,12 +9,17 @@ cannot drift apart.
 Code  Meaning
 ====  =============================================================
 0     Clean run
-1     The run failed (all requests failed, worker crash, unwritable
-      output, ...); ``compare``/``summary`` usage errors
-2     A ``--threshold`` was breached (argparse usage errors also use 2)
+1     The run failed after it started (all requests failed, worker
+      crash, an output that became unwritable, ...)
+2     A ``--threshold`` was breached, or ``--autofind`` found no
+      sustainable load
 3     A ``--fail-on`` baseline regression fired
 4     Only the OTel/Prometheus export failed; the benchmark itself was
       clean
+64    Invalid command line (sysexits ``EX_USAGE``): a bad flag or value,
+      or a file or path the command line names is missing or invalid.
+      Reported before any request is sent, and never combined with
+      another code
 130   Interrupted (SIGINT or SIGTERM), in every mode
 ====  =============================================================
 """
@@ -30,6 +35,7 @@ __all__ = [
     "EXIT_OK",
     "EXIT_REGRESSION",
     "EXIT_THRESHOLD",
+    "EXIT_USAGE",
     "autofind_exit_code",
     "combine_exit_codes",
 ]
@@ -45,12 +51,25 @@ EXIT_EXPORT_FAILED = 4
 #: Deliberately not in ``_PRECEDENCE``: an unknown code ranks above every verdict,
 #: so an interrupt is never masked by a threshold or a failed export.
 EXIT_INTERRUPTED = 130
+#: sysexits ``EX_USAGE``: the command line (or a file it names) is invalid. Raised
+#: before any request is sent, so it is never combined with a run verdict.
+EXIT_USAGE = 64
 
+#: EXIT_USAGE leads for clarity only: a usage error ends the process before any
+#: run verdict exists, so it never meets another code in practice.
+#:
 #: Strongest first: an absolute threshold breach beats a relative regression,
 #: which beats a failed run, which beats a failed telemetry export. A failed
 #: export is a statement about the collector, so it never hides a verdict about
 #: the target.
-_PRECEDENCE = (EXIT_THRESHOLD, EXIT_REGRESSION, EXIT_FAILED, EXIT_EXPORT_FAILED, EXIT_OK)
+_PRECEDENCE = (
+    EXIT_USAGE,
+    EXIT_THRESHOLD,
+    EXIT_REGRESSION,
+    EXIT_FAILED,
+    EXIT_EXPORT_FAILED,
+    EXIT_OK,
+)
 _RANK = {code: len(_PRECEDENCE) - i for i, code in enumerate(_PRECEDENCE)}
 
 

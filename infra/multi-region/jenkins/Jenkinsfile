@@ -380,6 +380,9 @@ tags = {
                             if (exitCode == 2) {
                                 echo "THRESHOLD BREACH in ${region}"
                                 summary.overall_pass = false
+                            } else if (exitCode == 64) {
+                                echo "invalid pywrkr command line in ${region} (exit code 64)"
+                                summary.overall_pass = false
                             } else if (exitCode != 0) {
                                 echo "ERROR in ${region} (exit code ${exitCode})"
                                 summary.overall_pass = false

@@ -37,7 +37,7 @@ class TestAutofindRejectsRequestShaping(unittest.TestCase):
         argv = ["--autofind", "http://127.0.0.1/", *extra_argv]
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(argv)
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_autofind_with_method_rejected(self):
         self._assert_rejected(["-m", "POST"])
@@ -132,7 +132,7 @@ class TestAutofindExitCode(unittest.TestCase):
         # silently ignore.
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(["--autofind", "--threshold", "p95 < 300ms", "http://127.0.0.1/"])
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +154,7 @@ class TestScenarioBaseUrlScheme(unittest.TestCase):
         path = self._write_scenario("ftp://evil/")
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(["--scenario", path, "-d", "1"])
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_http_base_url_accepted(self):
         path = self._write_scenario("http://127.0.0.1/")
@@ -173,12 +173,12 @@ class TestUsersValidation(unittest.TestCase):
     def test_users_zero_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(["-u", "0", "-d", "2", "http://127.0.0.1/"])
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_users_negative_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(["-u", "-3", "-d", "2", "http://127.0.0.1/"])
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_users_one_accepted(self):
         config, args = _parse_and_validate(["-u", "1", "-d", "2", "http://127.0.0.1/"])
@@ -191,7 +191,7 @@ class TestUsersValidation(unittest.TestCase):
 
 
 class TestModeConflicts(unittest.TestCase):
-    """cli-6: incompatible mode-flag combinations must error (exit 2)."""
+    """cli-6: incompatible mode-flag combinations must error (exit 64)."""
 
     def _write_url_file(self):
         f = tempfile.NamedTemporaryFile(suffix=".txt", mode="w", delete=False)
@@ -203,7 +203,7 @@ class TestModeConflicts(unittest.TestCase):
     def _assert_conflict(self, argv):
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(argv)
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
     def test_autofind_with_num_requests(self):
         self._assert_conflict(["--autofind", "-n", "100", "http://127.0.0.1/"])
@@ -264,7 +264,7 @@ class TestDurationNumRequestsHelp(unittest.TestCase):
         # Behavior unchanged: passing both is still an error.
         with self.assertRaises(SystemExit) as ctx:
             _parse_and_validate(["-n", "10", "-d", "5", "http://127.0.0.1/"])
-        self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(ctx.exception.code, 64)
 
 
 # ---------------------------------------------------------------------------

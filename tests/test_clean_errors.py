@@ -167,7 +167,7 @@ class TestValidateCaBundle(unittest.TestCase):
 @pytest.mark.parametrize("flag", ["--json", "--csv", "--html-report"])
 def test_preflight_missing_parent_directory(flag, server, capsys):
     code, out, err = run_cli([server, "-n", "5", flag, "/nonexistent-dir-358/x"], capsys)
-    assert code == 1
+    assert code == 64
     assert "parent directory does not exist" in err
     assert "Requests per second" not in out and "Total Requests" not in out
 
@@ -246,7 +246,7 @@ def test_bad_ca_bundle_with_https_exits_1(kind, tmp_path, capsys):
     code, out, err = run_cli(
         ["https://127.0.0.1:1/", "-n", "1", "--ssl-verify", "--ca-bundle", str(path)], capsys
     )
-    assert code == 1
+    assert code == 64
     assert f"Error: --ca-bundle {path}: " in err
     assert "Total Requests" not in out
 
@@ -254,7 +254,7 @@ def test_bad_ca_bundle_with_https_exits_1(kind, tmp_path, capsys):
 def test_bad_ca_bundle_from_env_names_the_variable(monkeypatch, capsys):
     monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
     code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
-    assert code == 1
+    assert code == 64
     assert "Error: PYWRKR_CA_BUNDLE /nope.pem: no such file" in err
 
 
@@ -295,7 +295,7 @@ def test_scenario_wss_step_under_http_base_checks_the_bundle(server, tmp_path, c
         ],
         capsys,
     )
-    assert code == 1
+    assert code == 64
     assert "Error: --ca-bundle /nope.pem: no such file" in err
 
 
@@ -313,12 +313,12 @@ def test_save_baseline_preflight(server, capsys):
     code, _, err = run_cli(
         [server, "-n", "1", "--save-baseline", "/nonexistent-358/b.json"], capsys
     )
-    assert code == 1
+    assert code == 64
     assert "parent directory does not exist" in err
 
 
 def test_missing_env_bundle_is_reported_once(monkeypatch, caplog, capsys):
     monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
     code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
-    assert code == 1
+    assert code == 64
     assert "PYWRKR_CA_BUNDLE path does not exist" not in caplog.text + err
