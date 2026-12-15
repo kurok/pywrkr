@@ -187,6 +187,10 @@ class TestValidateCaBundle(unittest.TestCase):
             (good, ["http://h/"], step("wss://h/x"), True),
             (good, ["http://h/"], step("/plain"), False),
             (good, ["http://h/"], step("${d.u}"), False),
+            # Valid HTTP step paths that urlparse rejects (#427 review).
+            (good, ["http://h/"], step("//[x/y"), False),
+            (good, ["http://h/"], step("//a]b/"), False),
+            (good, ["http://h/"], step("//[${a}]/y"), False),
             (SSLConfig(verify=False, ca_bundle="/nope.pem"), ["https://h/"], None, False),
             (SSLConfig(verify=True, ca_bundle=None), ["https://h/"], None, False),
         ]

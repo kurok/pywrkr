@@ -268,8 +268,8 @@ def check_worker_target(config: BenchmarkConfig) -> None:
 
     Raises:
         ValueError: A URL in *config* is one the worker will not contact, or
-            (``CABundleError``) the CA bundle for a verified TLS target cannot
-            be loaded on this node.
+            (``CABundleError``) the CA bundle for a verified TLS target or
+            scenario step cannot be loaded on this node.
     """
     validate_target_url(config.url, context=" from master")
     if config.basic_auth is not None:

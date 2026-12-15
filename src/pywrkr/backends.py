@@ -251,15 +251,23 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
     """True when a target, or a scenario step with a literal URL, is https or wss.
 
     A templated scheme (``${d.url}``) is not seen: it is only known when the
-    step runs.
+    step runs. Nor is a string that does not parse as a URL: an HTTP step path
+    such as ``//[x/y`` is only appended to the base URL, so it is valid.
     """
+
+    def is_tls(url: object) -> bool:
+        if not isinstance(url, str):
+            return False
+        try:
+            return urlparse(url).scheme.lower() in ("https", "wss")
+        except ValueError:
+            return False
+
     candidates: list[object] = list(urls)
     if scenario is not None:
         for step in scenario.steps:
             candidates += (step.ws, step.path)
-    return any(
-        isinstance(u, str) and urlparse(u).scheme.lower() in ("https", "wss") for u in candidates
-    )
+    return any(is_tls(u) for u in candidates)
 
 
 def check_ca_bundle(
