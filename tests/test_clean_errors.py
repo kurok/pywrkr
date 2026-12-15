@@ -16,8 +16,13 @@ from unittest.mock import patch
 import pytest
 
 import pywrkr
-from pywrkr.backends import CABundleError, ssl_context_from, validate_ca_bundle
-from pywrkr.config import BenchmarkConfig, SSLConfig, WorkerStats
+from pywrkr.backends import (
+    CABundleError,
+    check_ca_bundle,
+    ssl_context_from,
+    validate_ca_bundle,
+)
+from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, SSLConfig, WorkerStats
 from pywrkr.distributed import check_worker_target
 from pywrkr.main import main
 from pywrkr.openapi_import import SpecError, _fetch_remote
@@ -157,6 +162,41 @@ class TestValidateCaBundle(unittest.TestCase):
                 url="https://10.0.0.1/", ssl_config=SSLConfig(verify=False, ca_bundle="/x.pem")
             )
         )
+        steps = [
+            ScenarioStep(path="/x"),
+            ScenarioStep(path="wss://10.0.0.1/", ws="wss://10.0.0.1/"),
+        ]
+        with self.assertRaisesRegex(CABundleError, "ca_bundle from master /only/on/master.pem"):
+            check_worker_target(
+                BenchmarkConfig(
+                    url="http://10.0.0.1/", ssl_config=bad, scenario=Scenario(steps=steps)
+                )
+            )
+
+    def test_check_ca_bundle_rule(self):
+        def step(url):
+            return Scenario(steps=[ScenarioStep(path=url, ws=url if "://" in url else None)])
+
+        good = SSLConfig(verify=True, ca_bundle="/nope.pem")
+        cases = [
+            (good, ["https://h/"], None, True),
+            (good, ["HTTPS://h/"], None, True),
+            (good, ["http://h/"], None, False),
+            (good, ["ws://h/"], None, False),
+            (good, ["wss://h/"], None, True),
+            (good, ["http://h/"], step("wss://h/x"), True),
+            (good, ["http://h/"], step("/plain"), False),
+            (good, ["http://h/"], step("${d.u}"), False),
+            (SSLConfig(verify=False, ca_bundle="/nope.pem"), ["https://h/"], None, False),
+            (SSLConfig(verify=True, ca_bundle=None), ["https://h/"], None, False),
+        ]
+        for cfg, urls, scenario, expected in cases:
+            with self.subTest(verify=cfg.verify, bundle=cfg.ca_bundle, urls=urls):
+                if expected:
+                    with self.assertRaisesRegex(CABundleError, "src /nope.pem: no such file"):
+                        check_ca_bundle(cfg, urls, scenario, "src")
+                else:
+                    self.assertFalse(check_ca_bundle(cfg, urls, scenario, "src"))
 
 
 # ---------------------------------------------------------------------------
@@ -322,3 +362,10 @@ def test_missing_env_bundle_is_reported_once(monkeypatch, caplog, capsys):
     code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ssl-verify"], capsys)
     assert code == 64
     assert "PYWRKR_CA_BUNDLE path does not exist" not in caplog.text + err
+
+
+def test_unused_missing_env_bundle_still_warns(server, monkeypatch, caplog, capsys):
+    monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/nope.pem")
+    code, _, err = run_cli([server, "-n", "1", "--ssl-verify"], capsys)
+    assert code == 0
+    assert (caplog.text + err).count("PYWRKR_CA_BUNDLE path does not exist") == 1

@@ -10,13 +10,15 @@ import re
 import signal
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
 from pywrkr.api import EXIT_THRESHOLD_BREACH, Latency, Percentiles, Result, ThresholdVerdict
+from pywrkr.backends import CABundleError
+from pywrkr.config import Scenario, ScenarioStep, SSLConfig
 
 
 class TestPublicSurface(unittest.TestCase):
@@ -499,6 +501,78 @@ def _run_in_thread(url):
     thread.start()
     thread.join(timeout=30)
     return box["result"]
+
+
+class TestCaBundlePreflight(AioHTTPTestCase):
+    """A bad CA bundle is refused before the run, not found mid-run (#422)."""
+
+    async def get_application(self):
+        self.hits = 0
+
+        async def count(request):
+            self.hits += 1
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", count)
+        return app
+
+    def _url(self):
+        return f"http://127.0.0.1:{self.server.port}/"
+
+    def _bad(self, verify=True):
+        return SSLConfig(verify=verify, ca_bundle="/nope.pem")
+
+    def _runners(self):
+        return (
+            patch("pywrkr.api.run_benchmark", new_callable=AsyncMock),
+            patch("pywrkr.api.run_user_simulation", new_callable=AsyncMock),
+        )
+
+    async def _assert_refused(self, target, **kwargs):
+        bench, users = self._runners()
+        with bench as mock_bench, users as mock_users:
+            with self.assertRaisesRegex(CABundleError, r"ca_bundle /nope\.pem: no such file"):
+                await pywrkr.arun(target, **kwargs)
+        mock_bench.assert_not_awaited()
+        mock_users.assert_not_awaited()
+
+    async def test_https_target_raises_before_the_run(self):
+        await self._assert_refused("https://127.0.0.1:1/", ssl_config=self._bad(), duration=1)
+
+    async def test_https_target_with_http2_raises_cabundle_error(self):
+        await self._assert_refused(
+            "https://127.0.0.1:1/", ssl_config=self._bad(), http2=True, duration=1
+        )
+
+    async def test_wss_step_under_http_target_raises_and_sends_nothing(self):
+        steps = [
+            ScenarioStep(path="/"),
+            ScenarioStep(path="wss://127.0.0.1:1/", ws="wss://127.0.0.1:1/"),
+        ]
+        await self._assert_refused(
+            self._url(), ssl_config=self._bad(), scenario=Scenario(steps=steps), users=1
+        )
+        config = pywrkr.Config(
+            url=self._url(), ssl_config=self._bad(), scenario=Scenario(steps=steps)
+        )
+        await self._assert_refused(config)
+        self.assertEqual(self.hits, 0)
+
+    async def test_bad_bundle_is_ignored_when_unused(self):
+        result = await pywrkr.arun(
+            self._url(), ssl_config=self._bad(), connections=1, duration=1, threads=1
+        )
+        self.assertGreater(result.total_requests, 0)
+        self.assertEqual(result.total_errors, 0)
+        bench, users = self._runners()
+        with bench as mock_bench, users:
+            mock_bench.return_value = None
+            with contextlib.suppress(Exception):
+                await pywrkr.arun(
+                    "https://127.0.0.1:1/", ssl_config=self._bad(verify=False), duration=1
+                )
+        mock_bench.assert_awaited()
 
 
 if __name__ == "__main__":

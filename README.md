@@ -164,6 +164,8 @@ Any `Config` field works as a keyword — `headers`, `cookies`, `tags` and `ssl_
 result = pywrkr.run(url, headers={"Authorization": "Bearer …"}, tags={"env": "staging"})
 ```
 
+`run()` and `arun()` raise `CABundleError` before any request when `ssl_config.ca_bundle` cannot be used and the run would open it (verification on and an `https://` or `wss://` target or step). A scheme that comes from a template, such as `${d.url}`, is not seen, so that step is checked only when it runs.
+
 Nothing is printed, no signal handlers are installed, and a breached threshold comes back as a
 **verdict on the result** rather than an `exit()`:
 
@@ -2111,6 +2113,8 @@ pywrkr https://internal.corp.example.com/api/health \
 ```
 
 The same options are available via environment variables: `PYWRKR_SSL_VERIFY=true` and `PYWRKR_CA_BUNDLE=/path/to/ca.pem`.
+
+A bad bundle is reported before the run starts when verification is on and a target or scenario step is `https://` or `wss://`. A step whose scheme comes from a template (`${d.url}`) is not seen, so it is checked only when it runs.
 
 ## Installation
 

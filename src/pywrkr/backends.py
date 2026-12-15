@@ -28,7 +28,7 @@ import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
@@ -36,7 +36,7 @@ import aiohttp
 from pywrkr.config import LatencyBreakdown, WorkerStats
 
 if TYPE_CHECKING:
-    from pywrkr.config import BenchmarkConfig, SSLConfig
+    from pywrkr.config import BenchmarkConfig, Scenario, SSLConfig
 
 _logger = logging.getLogger(__name__)
 
@@ -245,6 +245,45 @@ def validate_ca_bundle(path: str, source: str = "--ca-bundle") -> None:
             ``"<source> <path>: <reason>"``.
     """
     _load_ca_bundle(ssl.create_default_context(), path, source)
+
+
+def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> bool:
+    """True when a target, or a scenario step with a literal URL, is https or wss.
+
+    A templated scheme (``${d.url}``) is not seen: it is only known when the
+    step runs.
+    """
+    candidates: list[object] = list(urls)
+    if scenario is not None:
+        for step in scenario.steps:
+            candidates += (step.ws, step.path)
+    return any(
+        isinstance(u, str) and urlparse(u).scheme.lower() in ("https", "wss") for u in candidates
+    )
+
+
+def check_ca_bundle(
+    ssl_config: "SSLConfig",
+    urls: Iterable[str],
+    scenario: "Scenario | None" = None,
+    source: str = "ca_bundle",
+) -> bool:
+    """Validate the bundle if this run would open it.
+
+    The bundle is opened only when verification is on and a target or scenario
+    step is https or wss; otherwise the setting is ignored. A templated scheme
+    (``${d.url}``) is not seen, so such a step is checked only when it runs.
+
+    Returns:
+        True if the bundle was checked.
+
+    Raises:
+        CABundleError: The bundle cannot be used.
+    """
+    if not (ssl_config.verify and ssl_config.ca_bundle and run_uses_tls(urls, scenario)):
+        return False
+    validate_ca_bundle(ssl_config.ca_bundle, source)
+    return True
 
 
 def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
