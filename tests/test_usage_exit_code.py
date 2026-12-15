@@ -228,28 +228,33 @@ def test_bad_baseline_content_exits_64(server, tmp_path):
     assert proc.returncode == 64, proc.stdout + proc.stderr
 
 
-def test_rolling_glob_on_the_first_run_is_accepted(server, tmp_path):
+def test_rolling_glob_on_the_first_run_exits_1_and_still_saves(server, tmp_path):
     (tmp_path / "runs").mkdir()
     out = tmp_path / "runs" / "new.json"
     proc = cli(
         server, "-n", "3", "--baseline", str(tmp_path / "runs" / "*.json"),
         "--save-baseline", str(out),
     )  # fmt: skip
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Nothing to compare with yet (#432): the run no longer reads itself. It still
+    # saves, so the next run of the rolling job has a file to compare with.
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "matched no files" in proc.stderr
     assert out.exists()
 
 
-def test_same_baseline_spelled_two_ways_is_accepted(server, tmp_path, monkeypatch):
+def test_same_baseline_spelled_two_ways_exits_64(server, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     proc = cli(server, "-n", "3", "--baseline", "./b.json", "--save-baseline", "b.json")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert "name the same file" in proc.stderr
 
 
-def test_malformed_existing_baseline_that_will_be_overwritten_is_accepted(server, tmp_path):
+def test_malformed_baseline_that_is_also_the_save_path_exits_64(server, tmp_path):
     path = tmp_path / "b.json"
     path.write_text("garbage")
     proc = cli(server, "-n", "3", "--baseline", str(path), "--save-baseline", str(path))
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert path.read_text() == "garbage"
 
 
 def test_url_file_result_as_baseline_exits_64(server, tmp_path):
@@ -267,10 +272,11 @@ def test_baseline_glob_with_a_malformed_match_exits_64(server, tmp_path):
     assert proc.returncode == 64, proc.stdout + proc.stderr
 
 
-def test_baseline_that_this_run_saves_is_not_checked_up_front(server, tmp_path):
+def test_baseline_that_this_run_saves_exits_64_before_any_request(server, tmp_path):
     path = tmp_path / "b.json"
     proc = cli(server, "-n", "3", "--baseline", str(path), "--save-baseline", str(path))
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert not path.exists()
 
 
 def test_bad_ca_bundle_exits_64(tmp_path):
@@ -519,9 +525,11 @@ def test_check_baseline_input_in_process(results_file, tmp_path, monkeypatch, ca
     bad = tmp_path / "bad.json"
     bad.write_text("garbage")
     _check_baseline_input(_ns(baseline=str(bad), autofind=True))  # autofind skips
-    _check_baseline_input(_ns(baseline=str(bad), save_baseline=str(bad)))  # overwritten
     monkeypatch.chdir(tmp_path)
-    _check_baseline_input(_ns(baseline="./bad.json", save_baseline="bad.json"))
+    for baseline, save in ((str(bad), str(bad)), ("./bad.json", "bad.json")):  # same file (#432)
+        with pytest.raises(SystemExit) as same:
+            _check_baseline_input(_ns(baseline=baseline, save_baseline=save))
+        assert same.value.code == 64
     for spec in (str(bad), str(tmp_path / "ba*.json")):
         with pytest.raises(SystemExit) as exc:
             _check_baseline_input(_ns(baseline=spec))

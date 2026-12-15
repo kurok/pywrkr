@@ -110,7 +110,9 @@ async def run_multi_url(
         OutputWriteError: The combined ``--json`` file could not be written; the
             results are in its ``result`` attribute.
     """
-    check_multi_url_baseline(url_entries, base_config.baseline, base_config.save_baseline)
+    check_multi_url_baseline(
+        url_entries, base_config.baseline, base_config.save_baseline, base_config.json_output
+    )
     check_ca_bundle(base_config.ssl_config, [e.url for e in url_entries], base_config.scenario)
     token = _reported_write_failures.set(set())
     interrupt = Interrupt()

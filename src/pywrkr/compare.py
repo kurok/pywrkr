@@ -390,6 +390,8 @@ def _read_document(path: str) -> dict:
             data = json.load(handle)
     except ValueError as exc:
         raise ResultsError(f"{path}: not valid JSON: {exc}") from None
+    except OSError as exc:
+        raise ResultsError(f"{path}: cannot be read: {exc.strerror or exc}") from None
     if not isinstance(data, dict):
         raise ResultsError(f"{path}: expected a JSON object, got {type(data).__name__}")
 
