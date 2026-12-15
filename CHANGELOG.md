@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Behaviour change:** a `step:` error_rate counted each failed HTTP request twice: 3 of 3 failed read as 50%. It is now errors / attempts during the run and from the results file, and `step_stats` records `error_rate`, `p75` and `p90`. Step `rps` during the run no longer counts errors twice, so it matches `requests_per_sec`. A step whose attempts all failed before a response (WebSocket handshake, header injection, template error) now appears in `step_stats` without latency fields, instead of being left out. `compare --fail-on` accepts `step:X.p75`, `.p90` and `.error_rate`. Re-check step error_rate thresholds tuned to the old values. `schema_version` stays 1. (#410, #411)
 - A run no longer drops the caller's signal handlers: after `run_benchmark`/`run_user_simulation` installs its SIGINT/SIGTERM handlers and removes them, the previous ones are restored (they used to be reset to `default_int_handler` and `SIG_DFL`, which lost a library caller's own SIGTERM handler and `asyncio.Runner`'s Ctrl-C handler). Follow-up to #397. (#389)
 - A distributed master interrupted before any worker finished now writes the zero-request report and the `--json`/`--html-report` files with `interrupted: true` before exiting 130, as the README says; it used to write nothing. (#389)
 - A failure while setting up a run (for example in backend creation) no longer leaves the interrupt relay task running. (#389)

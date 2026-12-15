@@ -567,6 +567,10 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             if k not in merged.step_errors and len(merged.step_errors) >= _MAX_STEP_NAMES:
                 k = "[other steps]"
             merged.step_errors[k] += count
+        for k, count in ws.step_requests.items():
+            if k not in merged.step_requests and len(merged.step_requests) >= _MAX_STEP_NAMES:
+                k = "[other steps]"
+            merged.step_requests[k] += count
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     merged.latencies = merge_reservoirs([ws.latencies for ws in all_stats], lat_capacity)
     merged.breakdowns = merge_reservoirs([ws.breakdowns for ws in all_stats], bd_capacity)
@@ -755,6 +759,11 @@ class WorkerStats:
     # Errors attributed to a named scenario step, so the per-step table can show
     # which step is failing rather than only which is slow.
     step_errors: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # Attempts per step, whether or not they produced a latency sample. A step
+    # that fails before a response (WebSocket handshake, header injection,
+    # template error) has errors but no sample, so neither samples nor errors
+    # can stand in for the attempt count that rates are taken over.
+    step_requests: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     breakdowns: ReservoirSampler = field(
         default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
     )

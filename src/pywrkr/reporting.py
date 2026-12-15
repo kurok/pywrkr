@@ -33,6 +33,7 @@ from pywrkr.compare import (
     metric_unit,
     percentile_sample_note,
     render_report,
+    step_metric_value,
 )
 from pywrkr.config import (
     BenchmarkConfig,
@@ -493,9 +494,12 @@ def evaluate_thresholds(
             pct_map[p] = v
 
     results: list[tuple[Threshold, "float | None", bool]] = []
+    step_stats: "dict | None" = None
     for th in thresholds:
         if th.step is not None:
-            actual = _get_step_metric_value(th, stats, duration)
+            if step_stats is None:
+                step_stats = build_step_stats(stats, duration)
+            actual = _get_step_metric_value(th, stats, duration, step_stats)
         else:
             actual = _get_metric_value(th.metric, stats, duration, pct_map)
         if actual is not None and not math.isfinite(actual):
@@ -508,49 +512,27 @@ def evaluate_thresholds(
 
 
 def _get_step_metric_value(
-    threshold: "Threshold", stats: "WorkerStats", duration: float
+    threshold: "Threshold",
+    stats: "WorkerStats",
+    duration: float,
+    step_stats: "dict | None" = None,
 ) -> "float | None":
     """One step's own metric, or None when that step produced nothing.
 
     None rather than a zero for the same reason as the aggregate path: a typo in
     the step name, or a step that never ran because an earlier one aborted the
     iteration, must not read as a satisfied threshold.
+
+    Nothing is computed here. The step's block is built by :func:`step_block`
+    (through :func:`build_step_stats`) and read by the same
+    :func:`pywrkr.compare.step_metric_value` that evaluates a results file, so
+    the live gate and ``pywrkr summary`` agree by construction, rounding
+    included. *step_stats* lets a caller evaluating several thresholds build the
+    blocks once.
     """
-    step = threshold.step or ""
-    samples = stats.step_latencies.get(step)
-    errors = stats.step_errors.get(step, 0)
-
-    if threshold.metric == "error_rate":
-        attempts = (len(samples) if samples else 0) + errors
-        return (errors / attempts * 100) if attempts else None
-    if threshold.metric == "rps":
-        count = (len(samples) if samples else 0) + errors
-        return count / duration if duration > 0 and count else None
-    if not samples:
-        return None
-
-    pct_map = dict(compute_percentiles(list(samples)))
-    return _get_metric_value(
-        threshold.metric,
-        _StepStatsView(samples),
-        duration,
-        pct_map,
-    )
-
-
-class _StepStatsView:
-    """Just enough of a WorkerStats for the shared metric reader.
-
-    Reusing :func:`_get_metric_value` rather than reimplementing avg/min/max is
-    what keeps a per-step p95 and an aggregate p95 meaning the same thing.
-    """
-
-    __slots__ = ("latencies", "total_requests", "errors")
-
-    def __init__(self, samples) -> None:
-        self.latencies = list(samples)
-        self.total_requests = len(self.latencies)
-        self.errors = 0
+    if step_stats is None:
+        step_stats = build_step_stats(stats, duration)
+    return step_metric_value({"step_stats": step_stats}, threshold.step or "", threshold.metric)
 
 
 def _get_metric_value(
@@ -795,37 +777,67 @@ def print_rps_timeline(
         print(f"    {t_start:>4}s | {bar:<{bar_max}} | {rps:>8.1f} req/s", file=file)
 
 
+def step_block(samples: Sequence[float], errors: int, attempts: int, duration: float) -> dict:
+    """One step's ``step_stats`` block, the single place its numbers are made.
+
+    *attempts* is every try at the step, successful or not, and is what ``count``,
+    ``requests_per_sec`` and ``error_rate`` are taken over: an HTTP error has a
+    latency sample and a WebSocket or header-injection failure has none, so
+    neither the sample count nor ``samples + errors`` is the number of attempts.
+
+    Latency fields come from the finite samples only and are left out when there
+    are none (the step then reports "not measured" for a latency rule, not 0).
+    Every percentile the vocabulary knows is written, with p99.9 and p99.99 only
+    when the sample count resolves them. Rounding happens here and nowhere else,
+    so a live threshold and one read back from the results file see one number.
+    """
+    block: dict = {
+        "count": attempts,
+        "errors": errors,
+        "requests_per_sec": round(attempts / duration, 2) if duration > 0 else 0.0,
+        "error_rate": round(errors / attempts * 100, 4) if attempts > 0 else 0.0,
+    }
+    finite = [x for x in samples if math.isfinite(x)]
+    if not finite:
+        return block
+    pct_map = dict(compute_percentiles(finite))
+    block["min"] = round(min(finite), 6)
+    block["max"] = round(max(finite), 6)
+    block["mean"] = round(statistics.mean(finite), 6)
+    block["median"] = round(pct_map.get(50, statistics.median(finite)), 6)
+    for pct, value in pct_map.items():
+        block[f"p{pct:g}"] = round(value, 6)
+    if len(finite) > 1:
+        block["stdev"] = round(statistics.stdev(finite), 6)
+    return block
+
+
 def build_step_stats(stats: WorkerStats, duration: float) -> dict:
     """Summarize each scenario step on its own.
 
     A scenario's aggregate p95 blends every step together: if login is 40ms and
-    checkout is 2s, the headline number describes neither. This reuses the same
-    percentile machinery as the top-level block so the two never disagree.
+    checkout is 2s, the headline number describes neither. Every step with at
+    least one attempt gets a block, including one whose attempts all failed
+    before a response (it has no latency fields). Attempts come from
+    ``step_requests``; a worker that predates it supplies none, and that step
+    falls back to its larger of sample and error count.
     """
+    names = list(dict.fromkeys([*stats.step_requests, *stats.step_latencies, *stats.step_errors]))
     step_stats: dict[str, dict] = {}
-    for step_name, lats in stats.step_latencies.items():
-        if not lats:
+    for step_name in names:
+        samples = stats.step_latencies.get(step_name) or []
+        errors = int(stats.step_errors.get(step_name, 0))
+        attempts = max(int(stats.step_requests.get(step_name, 0)), len(samples), errors)
+        if attempts <= 0:
             continue
-        finite = [x for x in lats if math.isfinite(x)]
-        if not finite:
-            continue
-        pct_map = dict(compute_percentiles(finite))
-        block = {
-            "count": len(finite),
-            "errors": int(stats.step_errors.get(step_name, 0)),
-            "requests_per_sec": round(len(finite) / duration, 2) if duration > 0 else 0.0,
-            "min": round(min(finite), 6),
-            "max": round(max(finite), 6),
-            "mean": round(statistics.mean(finite), 6),
-            "median": round(pct_map.get(50, statistics.median(finite)), 6),
-        }
-        for pct in (50, 95, 99, 99.9, 99.99):
-            if pct in pct_map:
-                block[f"p{pct:g}"] = round(pct_map[pct], 6)
-        if len(finite) > 1:
-            block["stdev"] = round(statistics.stdev(finite), 6)
-        step_stats[step_name] = block
+        step_stats[step_name] = step_block(samples, errors, attempts, duration)
     return step_stats
+
+
+def _step_latency_cell(block: dict, key: str) -> str:
+    """A step block's latency field formatted, or ``-`` for a step with no samples."""
+    value = block.get(key)
+    return format_duration(value) if isinstance(value, (int, float)) else "-"
 
 
 def print_step_table(step_stats: dict, file: TextIO = sys.stdout) -> None:
@@ -846,10 +858,10 @@ def print_step_table(step_stats: dict, file: TextIO = sys.stdout) -> None:
         print(
             f"    {name.ljust(name_width)}  {block['count']:>8,}  {block['errors']:>7,}  "
             f"{block['requests_per_sec']:>9,.1f}  "
-            f"{format_duration(block.get('p50', block['median'])):>10}  "
-            f"{format_duration(block.get('p95', block['max'])):>10}  "
-            f"{format_duration(block.get('p99', block['max'])):>10}  "
-            f"{format_duration(block['max']):>10}",
+            f"{_step_latency_cell(block, 'p50'):>10}  "
+            f"{_step_latency_cell(block, 'p95'):>10}  "
+            f"{_step_latency_cell(block, 'p99'):>10}  "
+            f"{_step_latency_cell(block, 'max'):>10}",
             file=file,
         )
 
@@ -1045,11 +1057,12 @@ def build_results_dict(
         }
         result["percentiles"] = {f"p{p}": round(v, 6) for p, v in pct_pairs}
     # Per-step latency stats for scenario mode
-    if stats.step_latencies:
+    step_stats = build_step_stats(stats, duration)
+    if step_stats:
         # Kept under the existing "step_stats" key rather than renamed, so JSON
         # consumers written against earlier releases keep working; the block
-        # gained errors and percentiles.
-        result["step_stats"] = build_step_stats(stats, duration)
+        # gained errors, error_rate and percentiles.
+        result["step_stats"] = step_stats
     # Latency breakdown
     if stats.breakdowns:
         agg = aggregate_breakdowns(stats.breakdowns)
@@ -1389,10 +1402,10 @@ def generate_gatling_html_report(
             f"<td>{block['count']:,}</td>"
             f"<td>{block['errors']:,}</td>"
             f"<td>{block['requests_per_sec']:,.1f}</td>"
-            f"<td>{format_duration(block.get('p50', block['median']))}</td>"
-            f"<td>{format_duration(block.get('p95', block['max']))}</td>"
-            f"<td>{format_duration(block.get('p99', block['max']))}</td>"
-            f"<td>{format_duration(block['max'])}</td>"
+            f"<td>{_step_latency_cell(block, 'p50')}</td>"
+            f"<td>{_step_latency_cell(block, 'p95')}</td>"
+            f"<td>{_step_latency_cell(block, 'p99')}</td>"
+            f"<td>{_step_latency_cell(block, 'max')}</td>"
             "</tr>"
             for name, block in step_stats.items()
         )
@@ -2507,11 +2520,12 @@ def _print_console_results(
             print(f"    {err}: {count:>10,}", file=out)
 
     # Per-step stats (scenario mode)
-    if stats.step_latencies:
+    step_stats = build_step_stats(stats, duration)
+    if step_stats:
         print(f"\n{'=' * 70}", file=out)
         print("  PER-STEP BREAKDOWN", file=out)
         print(f"{'=' * 70}", file=out)
-        print_step_table(build_step_stats(stats, duration), file=out)
+        print_step_table(step_stats, file=out)
 
     # RPS timeline
     if stats.rps_per_second or stats.rps_timeline:

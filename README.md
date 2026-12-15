@@ -734,9 +734,10 @@ Scenario runs report each step separately, because an aggregate p95 blends them:
     checkout         34       34       16.8     52.67ms     53.10ms     53.10ms     53.10ms
 ```
 
-The same blocks appear under `step_stats` in `--json` (with `count`, `errors`, `requests_per_sec`,
-`min`/`max`/`mean`/`median`/`stdev` and `p50`/`p95`/`p99`, plus `p99.9`/`p99.99` when the step had
-1,000/10,000 samples) and as a table in `--html-report`. In
+The same blocks appear under `step_stats` in `--json` (with `count` (attempts, including failed ones), `errors`,
+`requests_per_sec`, `error_rate` (percent), `min`/`max`/`mean`/`median`/`stdev` and
+`p50`/`p75`/`p90`/`p95`/`p99`, plus `p99.9`/`p99.99` when the step had 1,000/10,000 samples; a step
+whose attempts all failed before a response has no latency fields) and as a table in `--html-report`. In
 distributed mode they are merged across workers like the global stats.
 
 #### Variable extraction & correlation
