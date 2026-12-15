@@ -54,7 +54,7 @@ That's it. Add `--json results.json`, `-w report.html`, `--threshold "p95<300ms"
 - **Multiple output formats:** terminal, CSV (`-e`), JSON (`--json`), HTML (`-w`)
 - **HTTP features:** keep-alive toggle, Basic auth (`-A`), cookies (`-C`), custom headers (`-H`), POST body (`-b`/`-p`), content-length verification (`-l`)
 - **Cache-busting** (`-R`): append a unique random query parameter to each request URL
-- **Graceful shutdown:** SIGINT/SIGTERM stops the run, prints the report for what it measured, writes `--json`/`--csv`/`--html-report` and exits `130`; the results are marked `interrupted`. In-flight requests get a 2-second grace and are then cancelled, and a second Ctrl-C skips the grace. This holds for `-u`, `--url-file` (the endpoints finished so far plus the partial one are written) and `--autofind` (the ramp is reported as inconclusive). The distributed master reports the workers that had finished and exits `130`; it does not stop the workers yet
+- **Graceful shutdown:** SIGINT/SIGTERM stops the run, prints the report for what it measured, writes `--json`/`--csv`/`--html-report` and exits `130`; the results are marked `interrupted`. In-flight requests get a 2-second grace and are then cancelled, and a second Ctrl-C skips the grace. This holds for `-u`, `--url-file` (the endpoints finished so far plus the partial one are written) and `--autofind` (the ramp is reported as inconclusive). In distributed mode the master tells the workers to stop, reports what they measured and exits `130`; a worker interrupted by its own signal exits `130` and marks the merged run `interrupted` (see [Distributed Mode](#distributed-mode))
 - **Live progress display** with requests/sec, error count, and active user count
 - **SLO-aware thresholds** (`--threshold`): pass/fail criteria like `p95 < 300ms`, `error_rate < 1%` with non-zero exit code on breach — CI-ready
 - **Regression detection** (`pywrkr compare`, `--baseline`): gate a PR on *relative* change — "fail if p95 got 10% worse than main" — with a markdown delta table for the PR comment
@@ -597,12 +597,12 @@ before a key existed simply lack it (`pywrkr compare` leaves such fields out of 
 | Code | Meaning |
 |------|---------|
 | `0` | Clean run |
-| `1` | The run failed after it started: every request failed, a worker crashed, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
+| `1` | The run failed after it started: every request failed, a worker crashed, a worker lost its master mid-run, an output file became unwritable, a `--ca-bundle` went bad mid-run, distributed workers were missing, a worker gave up, an unwritable `har-import`/`openapi-import` output, a `--baseline` that is missing at the end of the run, a `compare --strict-config` mismatch, a remote OpenAPI spec fetch that was refused, timed out or got a 5xx, or every request in every `--autofind` step failed (connection errors or HTTP 4xx/5xx) |
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
 | `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`, `--baseline` or `summary --baseline`/`--fail-on`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
-| `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
+| `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`, `--worker`). A `--master` also exits `130` when any worker reports that it was interrupted. A `--worker` exits `130` when its run was cut short by its own signal or by the master's stop request. The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
 hides a verdict about the target, and only decides the exit code when nothing else fired. A code
@@ -2085,9 +2085,32 @@ profile may not name a file on the worker. A link-local or cloud-metadata host (
 
 **A worker's exit code means something.** `0` only when a benchmark ran and its results reached the
 master. Every give-up path — the master unreachable, authentication refused, a config that never
-arrived, a missing HTTP/2 backend — exits `1`, and Ctrl-C exits `130` (see [Exit codes](#exit-codes)). Without that, systemd, a
-Kubernetes Job or a Jenkins agent could not tell a completed run from a five-minute wait for a
-master that never appeared.
+arrived, a missing HTTP/2 backend, a master that vanished mid-run — exits `1`, and a run cut short by
+Ctrl-C, SIGTERM or the master's stop request exits `130` (see [Exit codes](#exit-codes)). Without
+that, systemd, a Kubernetes Job or a Jenkins agent could not tell a completed run from a five-minute
+wait for a master that never appeared.
+
+**Interrupts.**
+
+- **Ctrl-C or SIGTERM on the master** during the run sends every worker a `stop` message. Each
+  worker ends its load, sends what it measured and exits `130`. The master waits up to 10 seconds
+  for them (it stops waiting as soon as every worker has answered), merges the results, marks the
+  report `interrupted` and exits `130`. A worker that does not answer in time is dropped with a
+  warning, and may still be sending load. A second Ctrl-C exits the master at once, with no report;
+  the workers then see the closed connection and stop. Interrupting a master that is still waiting
+  for workers closes their connections and sends nothing: those workers exit `1`.
+- **Ctrl-C or SIGTERM on a worker** ends that worker's run. It sends its partial result with
+  `"interrupted": true` and exits `130`. The master does not stop the other workers: it waits for
+  them, then reports the merged run as `interrupted` and exits `130`. The rate is the total
+  requests over the longest worker duration.
+- **A lost master.** A worker whose connection to the master drops mid-run (the master was killed,
+  or the network reset) stops its load at once and exits `1`: it cannot deliver a result, and a run
+  nobody controls must not keep loading the target. A master that vanishes without closing the
+  connection is not noticed until the worker next sends.
+- **Upgrading.** Upgrade workers first. A new worker stops when an old master dies, and exits `130`
+  on its own signal, but an old master ignores the `interrupted` field and still exits `0`. An old
+  worker ignores `stop`: a new master waits the 10 seconds, warns, and exits `130`, and that worker
+  runs on to the end of its own duration.
 
 **Throughput timeline across nodes.** Each node counts completed requests per second from its own
 run start and sends the list as `rps_per_second`; the master sums the lists by index. Node skew is
