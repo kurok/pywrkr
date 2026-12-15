@@ -198,6 +198,9 @@ def render_markdown(
         for warning in comparison.config_warnings:
             lines.append(f"> **Warning:** config differs — {warning}")
             lines.append("")
+        for note in comparison.baseline_notes:
+            lines.append(f"> **Note:** {note}")
+            lines.append("")
         lines.append("| Metric | Baseline | Current | Change |")
         lines.append("| --- | ---: | ---: | ---: |")
         for delta in comparison.metrics:

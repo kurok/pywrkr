@@ -1092,5 +1092,166 @@ class TestBaselineGateIntegration(AioHTTPTestCase):
         self.assertEqual(code, EXIT_FAILED)
 
 
+class TestAveragedBaselineUnion(unittest.TestCase):
+    """An averaged --baseline glob takes every step and metric any run recorded (#414)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _baseline_dir(self, docs):
+        directory = os.path.join(self.tmp.name, "base")
+        os.makedirs(directory, exist_ok=True)
+        for i, doc in enumerate(docs):
+            with open(os.path.join(directory, f"b{i + 1}.json"), "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+        return os.path.join(directory, "*.json")
+
+    @staticmethod
+    def _with_steps(steps, **overrides):
+        doc = variant(**overrides)
+        doc["step_stats"] = steps
+        return doc
+
+    def _three_runs(self):
+        return [
+            self._with_steps({"a": {"count": 10, "p95": 0.1}, "b": {"count": 5, "p95": 0.3}}),
+            self._with_steps({"a": {"count": 20, "p95": 0.2}, "c": {"count": 8, "p95": 0.4}}),
+            self._with_steps({"a": {"count": 30, "p95": 0.3}, "c": {"count": 4, "p95": 0.6}}),
+        ]
+
+    def _run_compare(self, argv):
+        args = _build_compare_parser().parse_args(argv)
+        out, err = StringIO(), StringIO()
+        with (
+            self.assertRaises(SystemExit) as ctx,
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            _run_compare(args)
+        return ctx.exception.code, out.getvalue(), err.getvalue()
+
+    def test_steps_from_later_files_survive(self):
+        baseline, _ = load_baseline(self._baseline_dir(self._three_runs()))
+        steps = baseline["step_stats"]
+        self.assertEqual(list(steps), ["a", "b", "c"])
+        self.assertEqual(baseline["baseline_runs"], 3)
+        self.assertEqual(steps["a"]["baseline_runs"], 3)
+        self.assertEqual(steps["b"]["baseline_runs"], 1)
+        self.assertEqual(steps["c"]["baseline_runs"], 2)
+        self.assertAlmostEqual(steps["c"]["p95"], 0.5)
+        self.assertAlmostEqual(steps["c"]["count"], 6.0)
+        self.assertAlmostEqual(steps["a"]["p95"], 0.2)
+
+    def test_fail_on_a_step_missing_from_the_first_file_is_evaluated(self):
+        pattern = self._baseline_dir(self._three_runs())
+        current = write_json(
+            self._with_steps({"a": {"count": 1, "p95": 0.2}, "c": {"count": 1, "p95": 0.5}}),
+            self.tmp.name,
+        )
+        code, out, _ = self._run_compare([pattern, current, "--fail-on", "step:c.p95 > +10%"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("UNKNOWN", out)
+        self.assertIn("[PASS] step:c.p95 > +10%", out)
+        self.assertIn("baseline from 2 of 3 runs", out)
+        self.assertIn("c (2 of 3)", out)
+        # A fully recorded step carries no per-rule note.
+        code, out, _ = self._run_compare([pattern, current, "--fail-on", "step:a.p95 > +10%"])
+        self.assertNotIn("baseline from", out.split("[PASS]")[-1])
+
+    def test_partial_steps_do_not_trip_strict_config(self):
+        pattern = self._baseline_dir(self._three_runs())
+        current = write_json(variant(), self.tmp.name)
+        code, _, _ = self._run_compare([pattern, current, "--strict-config"])
+        self.assertEqual(code, 0)
+
+    def test_note_is_in_json_and_markdown(self):
+        pattern = self._baseline_dir(self._three_runs())
+        current = write_json(variant(), self.tmp.name)
+        _, out, _ = self._run_compare([pattern, current, "--format", "json"])
+        self.assertTrue(any("c (2 of 3)" in n for n in json.loads(out)["baseline_notes"]))
+        _, out, _ = self._run_compare([pattern, current, "--format", "markdown"])
+        self.assertIn("c (2 of 3)", out)
+
+    def test_nested_percentile_missing_from_first_file_survives(self):
+        first = variant()
+        second = variant()
+        second["percentiles"]["p99.9"] = 0.9
+        merged = average_results([first, second])
+        self.assertAlmostEqual(merged["percentiles"]["p99.9"], 0.9)
+        self.assertAlmostEqual(merged["percentiles"]["p95"], 0.05)
+
+    def test_error_rate_is_pooled_not_averaged(self):
+        steps = [
+            {"a": {"count": 10, "errors": 5, "error_rate": 50.0}},
+            {"a": {"count": 990, "errors": 0, "error_rate": 0.0}},
+        ]
+        merged = average_results([self._with_steps(s) for s in steps])
+        block = merged["step_stats"]["a"]
+        self.assertAlmostEqual(block["error_rate"], 0.5)  # 5 / 1000, not mean(50, 0)
+        self.assertAlmostEqual(block["count"], 500.0)
+        self.assertAlmostEqual(block["errors"], 2.5)
+        self.assertAlmostEqual(metric_value(merged, "step:a.error_rate"), 0.5)
+
+    def test_error_rate_is_pooled_for_files_without_it(self):
+        steps = [
+            {"a": {"count": 10, "errors": 5}},
+            {"a": {"count": 990, "errors": 0}},
+            # A step whose every attempt failed: its sample count is below errors.
+            {"b": {"count": 0, "errors": 4}},
+        ]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertAlmostEqual(merged["step_stats"]["a"]["error_rate"], 0.5)
+        self.assertAlmostEqual(merged["step_stats"]["b"]["error_rate"], 100.0)
+
+    def test_error_rate_absent_when_no_attempts(self):
+        steps = [{"a": {"count": 0, "errors": 0}}, {"a": {"count": 0, "errors": 0}}]
+        merged = average_results([self._with_steps(s) for s in steps])
+        self.assertNotIn("error_rate", merged["step_stats"]["a"])
+        self.assertIsNone(metric_value(merged, "step:a.error_rate"))
+
+    def test_config_mismatch_between_baseline_files_warns(self):
+        docs = [variant(), variant(), variant(**{"config.connections": 50})]
+        pattern = self._baseline_dir(docs)
+        baseline, paths = load_baseline(pattern)
+        self.assertEqual(len(baseline["baseline_config_warnings"]), 1)
+        self.assertIn("connections", baseline["baseline_config_warnings"][0])
+        self.assertIn(paths[2], baseline["baseline_config_warnings"][0])
+        current = write_json(variant(), self.tmp.name)
+        code, out, _ = self._run_compare([pattern, current])
+        self.assertEqual(code, 0)
+        self.assertIn("baseline files", out)
+        code, _, err = self._run_compare([pattern, current, "--strict-config"])
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("--strict-config", err)
+
+    def test_matching_baseline_configs_do_not_warn(self):
+        baseline, _ = load_baseline(self._baseline_dir([variant(), variant()]))
+        self.assertNotIn("baseline_config_warnings", baseline)
+
+    def test_url_file_in_glob_names_the_glob_and_the_file(self):
+        pattern = self._baseline_dir([variant(), dict(MULTI_URL)])
+        with self.assertRaises(ResultsError) as ctx:
+            load_baseline(pattern)
+        message = str(ctx.exception)
+        self.assertIn(f"baseline glob '{pattern}' matched a --url-file result", message)
+        self.assertIn("b2.json", message)
+        self.assertIn("narrow the glob or move it out", message)
+
+    def test_averaged_result_round_trips_through_json(self):
+        merged = average_results(
+            [self._with_steps(s) for s in ({"a": {"count": 1}, "b": {}}, {"a": {"count": 3}})]
+        )
+        path = write_json(merged, self.tmp.name)
+        loaded = load_results(path)
+        self.assertEqual(loaded["step_stats"]["a"]["baseline_runs"], 2)
+        self.assertEqual(loaded["step_stats"]["b"]["baseline_runs"], 1)
+        self.assertEqual(loaded["baseline_runs"], 2)
+        # And it can serve as a baseline itself.
+        report = compare_results(loaded, variant())
+        self.assertEqual(report.baseline_runs, 2)
+        self.assertTrue(any("b (1 of 2)" in n for n in report.baseline_notes))
+
+
 if __name__ == "__main__":
     unittest.main()

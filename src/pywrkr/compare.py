@@ -381,7 +381,7 @@ class ResultsError(Exception):
     """Raised when a results file cannot be read or is the wrong shape."""
 
 
-def _read_one(path: str) -> dict:
+def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
     if not os.path.isfile(path):
         raise ResultsError(f"Results file not found: {path}")
     try:
@@ -398,6 +398,11 @@ def _read_one(path: str) -> dict:
         raise ResultsError(
             f"{path}: schema_version {version!r} is newer than this pywrkr understands "
             f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
+        )
+    if data.get("mode") == "multi_url" and glob_spec is not None:
+        raise ResultsError(
+            f"baseline glob {glob_spec!r} matched a --url-file result {path}; "
+            "narrow the glob or move it out"
         )
     if data.get("mode") == "multi_url":
         endpoints = data.get("endpoints")
@@ -431,17 +436,30 @@ def load_baseline(spec: str) -> tuple[dict, list[str]]:
     Raises:
         ResultsError: The glob matches nothing, or a file is unreadable.
     """
+    glob_spec: "str | None" = None
     if any(ch in spec for ch in "*?[") and not os.path.isfile(spec):
         paths = sorted(glob.glob(spec))
         if not paths:
             raise ResultsError(f"Baseline pattern matched no files: {spec}")
+        glob_spec = spec
     else:
         paths = [spec]
 
-    runs = [_read_one(path) for path in paths]
+    runs = [_read_one(path, glob_spec) for path in paths]
     if len(runs) == 1:
         return runs[0], paths
-    return average_results(runs), paths
+    merged = average_results(runs)
+    # Averaging runs that were not the same test produces a number that describes
+    # neither, so the files' configs are checked against each other, the first
+    # file being the reference.
+    differing = [
+        f"baseline files {paths[0]} and {path} differ -- {name}: {before!r} vs {after!r}"
+        for path, run in zip(paths[1:], runs[1:])
+        for name, before, after in _config_field_differences(runs[0], run)
+    ]
+    if differing:
+        merged["baseline_config_warnings"] = differing
+    return merged, paths
 
 
 #: Top-level keys whose numeric leaves are averaged across baseline runs.
@@ -462,7 +480,13 @@ _AVERAGED_KEYS = (
 
 
 def _average_node(nodes: Sequence[Any]) -> Any:
-    """Average matching numeric leaves, walking nested dicts in step."""
+    """Average matching numeric leaves, walking nested dicts in step.
+
+    The keys of a dict are the union over every node, in order of first
+    appearance, and each leaf is averaged over the nodes that have it. Taking
+    them from the first node alone made the file order decide which steps and
+    percentiles a baseline had (#414).
+    """
     first = nodes[0]
     if isinstance(first, bool):
         return first
@@ -470,28 +494,76 @@ def _average_node(nodes: Sequence[Any]) -> Any:
         numbers = [n for n in nodes if isinstance(n, (int, float)) and not isinstance(n, bool)]
         return sum(numbers) / len(numbers) if numbers else first
     if isinstance(first, dict):
-        out = {}
-        for key in first:
-            present = [n[key] for n in nodes if isinstance(n, dict) and key in n]
-            out[key] = _average_node(present) if present else first[key]
-        return out
+        dicts = [n for n in nodes if isinstance(n, dict)]
+        keys = list(dict.fromkeys(key for node in dicts for key in node))
+        return {key: _average_node([node[key] for node in dicts if key in node]) for key in keys}
     return first
+
+
+def _step_attempts(block: dict) -> int:
+    """Attempts behind one step block: ``count``, which older files hold as samples.
+
+    A failed HTTP request has a latency sample, so for those files the larger of
+    count and errors is the attempts, as in :func:`step_metric_value`.
+    """
+    count = block.get("count")
+    errors = block.get("errors")
+    count = count if isinstance(count, (int, float)) and not isinstance(count, bool) else 0
+    errors = errors if isinstance(errors, (int, float)) and not isinstance(errors, bool) else 0
+    return int(max(count, errors))
+
+
+def _average_step_stats(runs: Sequence[dict]) -> dict:
+    """Average ``step_stats`` over the union of steps, noting who contributed.
+
+    ``count``, ``errors`` and ``requests_per_sec`` are means per contributing
+    run. ``error_rate`` is pooled (total errors over total attempts) rather than
+    a mean of per-run rates, which would let a run with 10 attempts weigh as
+    much as one with 10,000. Each step records ``baseline_runs``, the number of
+    runs it was averaged over.
+    """
+    per_run = [
+        {k: v for k, v in blocks.items() if isinstance(v, dict)}
+        for run in runs
+        if isinstance(blocks := run.get("step_stats"), dict)
+    ]
+    if not per_run:
+        return {}
+    averaged = _average_node(per_run)
+    for name, block in averaged.items():
+        blocks = [b[name] for b in per_run if name in b]
+        attempts = sum(_step_attempts(b) for b in blocks)
+        if attempts > 0:
+            errors = sum(int(b.get("errors") or 0) for b in blocks)
+            block["error_rate"] = round(errors / attempts * 100, 8)
+        else:
+            block.pop("error_rate", None)
+        block["baseline_runs"] = len(blocks)
+    return averaged
 
 
 def average_results(runs: Sequence[dict]) -> dict:
     """Average several result docs into one synthetic baseline.
 
-    Only the numeric metrics comparison can address are averaged; everything
-    else (timeline, status codes, config snapshot) is taken from the first run,
-    which is enough to describe what the baseline was.
+    Only the numeric metrics comparison can address are averaged, over the union
+    of the keys the runs recorded: a step or percentile that only some runs have
+    is averaged over those runs. Everything else (timeline, status codes, config
+    snapshot) is taken from the first run, which is enough to describe what the
+    baseline was.
     """
     if not runs:
         raise ResultsError("Cannot average an empty set of baseline runs")
     merged = dict(runs[0])
     for key in _AVERAGED_KEYS:
         present = [run[key] for run in runs if key in run]
-        if present:
-            merged[key] = _average_node(present)
+        if not present:
+            continue
+        if key == "step_stats":
+            step_stats = _average_step_stats(runs)
+            if step_stats:
+                merged[key] = step_stats
+            continue
+        merged[key] = _average_node(present)
     merged["baseline_runs"] = len(runs)
     return merged
 
@@ -521,13 +593,8 @@ _CONFIG_FIELDS = (
 )
 
 
-def config_differences(baseline: dict, current: dict) -> list[str]:
-    """Describe how the two runs' configurations differ.
-
-    Comparing a 10-user run against a 1000-user baseline produces arithmetic
-    that is perfectly correct and completely meaningless, so the difference is
-    surfaced rather than left for the reader to notice.
-    """
+def _config_field_differences(baseline: dict, current: dict) -> "list[tuple[str, Any, Any]]":
+    """The comparable config fields whose values differ, as (name, before, after)."""
     base_cfg = baseline.get("config")
     cur_cfg = current.get("config")
     if not isinstance(base_cfg, dict) or not isinstance(cur_cfg, dict):
@@ -545,8 +612,21 @@ def config_differences(baseline: dict, current: dict) -> list[str]:
         if name == "threads" and (before is None or after is None):
             continue
         if before != after:
-            differences.append(f"{name}: baseline {before!r} vs current {after!r}")
+            differences.append((name, before, after))
     return differences
+
+
+def config_differences(baseline: dict, current: dict) -> list[str]:
+    """Describe how the two runs' configurations differ.
+
+    Comparing a 10-user run against a 1000-user baseline produces arithmetic
+    that is perfectly correct and completely meaningless, so the difference is
+    surfaced rather than left for the reader to notice.
+    """
+    return [
+        f"{name}: baseline {before!r} vs current {after!r}"
+        for name, before, after in _config_field_differences(baseline, current)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +686,9 @@ class ComparisonReport:
     metrics: list[MetricDelta] = field(default_factory=list)
     verdicts: list[Verdict] = field(default_factory=list)
     config_warnings: list[str] = field(default_factory=list)
+    #: Caveats about the baseline that do not make it incomparable, so they never
+    #: trip ``--strict-config``: steps averaged over fewer runs than the glob matched.
+    baseline_notes: list[str] = field(default_factory=list)
     baseline_sources: list[str] = field(default_factory=list)
     baseline_runs: int = 1
 
@@ -683,6 +766,17 @@ def _evaluate(
     return Verdict(rule, delta, regressed, f"{rendered} {verb} {rule.describe()}")
 
 
+def _partial_steps(baseline: dict) -> "dict[str, tuple[int, int]]":
+    """Steps of an averaged baseline that fewer runs than the glob matched recorded."""
+    total = int(baseline.get("baseline_runs", 1) or 1)
+    partial: dict[str, tuple[int, int]] = {}
+    for name, block in (baseline.get("step_stats") or {}).items():
+        used = block.get("baseline_runs") if isinstance(block, dict) else None
+        if isinstance(used, int) and not isinstance(used, bool) and used < total:
+            partial[name] = (used, total)
+    return partial
+
+
 def compare_results(
     baseline: dict,
     current: dict,
@@ -691,20 +785,35 @@ def compare_results(
 ) -> ComparisonReport:
     """Diff two result docs and evaluate the regression rules against it."""
     names = list(dict.fromkeys(known_metrics(baseline) + known_metrics(current)))
+    extra = baseline.get("baseline_config_warnings")
+    partial = _partial_steps(baseline)
     report = ComparisonReport(
         metrics=[_build_delta(baseline, current, name) for name in names],
-        config_warnings=config_differences(baseline, current),
+        config_warnings=config_differences(baseline, current)
+        + ([w for w in extra if isinstance(w, str)] if isinstance(extra, list) else []),
+        baseline_notes=(
+            [
+                "steps averaged over fewer baseline runs than the "
+                f"{int(baseline.get('baseline_runs', 1) or 1)} matched: "
+                + ", ".join(f"{name} ({n} of {total})" for name, (n, total) in partial.items())
+            ]
+            if partial
+            else []
+        ),
         baseline_sources=list(baseline_sources or []),
         baseline_runs=int(baseline.get("baseline_runs", 1) or 1),
     )
     for rule in rules or []:
-        report.verdicts.append(
-            _evaluate(
-                rule,
-                _build_delta(baseline, current, rule.metric),
-                {"baseline": baseline, "current": current},
-            )
+        verdict = _evaluate(
+            rule,
+            _build_delta(baseline, current, rule.metric),
+            {"baseline": baseline, "current": current},
         )
+        split = _split_step_metric(verdict.rule.metric)
+        if split is not None and split[0] in partial:
+            n, total = partial[split[0]]
+            verdict.reason += f" (baseline from {n} of {total} runs)"
+        report.verdicts.append(verdict)
     return report
 
 
@@ -773,6 +882,8 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
         print(f"  Baseline: {label}", file=file)
     for warning in report.config_warnings:
         print(f"  WARNING: config differs -- {warning}", file=file)
+    for note in report.baseline_notes:
+        print(f"  NOTE: {note}", file=file)
     print(file=file)
 
     header_line = "  " + "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
@@ -811,6 +922,8 @@ def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
         print(f"Baseline: {label}\n", file=file)
     for warning in report.config_warnings:
         print(f"> **Warning:** config differs — {warning}\n", file=file)
+    for note in report.baseline_notes:
+        print(f"> **Note:** {note}\n", file=file)
 
     print("| Metric | Baseline | Current | Delta | Change |", file=file)
     print("| --- | ---: | ---: | ---: | ---: |", file=file)
@@ -847,6 +960,7 @@ def _render_json(report: ComparisonReport, file: TextIO) -> None:
         "baseline_sources": report.baseline_sources,
         "baseline_runs": report.baseline_runs,
         "config_warnings": report.config_warnings,
+        "baseline_notes": report.baseline_notes,
         "metrics": [
             {
                 "metric": d.metric,

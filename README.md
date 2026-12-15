@@ -995,6 +995,15 @@ pywrkr compare 'baselines/*.json' current.json --fail-on "p95 > +10%"
 A recommended recipe: run 3–5 repetitions, discard the first as warm-up, and keep the rest as the
 baseline set.
 
+The baseline holds every step and metric that any of the files recorded. Each value is a per-run
+mean, percentiles included: the baseline p95 is the mean of the runs' p95 values, not a p95 pooled
+over all their requests. A step's `error_rate` is the exception and is pooled (total errors divided
+by total attempts), so a short run does not weigh as much as a long one. A step that only some of
+the runs have is averaged over the runs that have it, `step_stats.<step>.baseline_runs` records
+how many, and the output notes it (a `--fail-on` rule on such a step says "baseline from 2 of 3
+runs"). The files' configs are also compared with each other: a difference is reported and fails
+with `--strict-config`. A `--url-file` result in the glob is an error.
+
 #### GitHub Action
 
 ```yaml
