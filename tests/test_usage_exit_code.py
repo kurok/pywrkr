@@ -252,6 +252,15 @@ def test_malformed_existing_baseline_that_will_be_overwritten_is_accepted(server
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_url_file_result_as_baseline_exits_64(server, tmp_path):
+    multi = tmp_path / "multi.json"
+    multi.write_text(json.dumps({"mode": "multi_url", "endpoint_count": 1, "endpoints": [{}]}))
+    proc = cli(server, "-n", "1", "--baseline", str(multi))
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert "--url-file result" in proc.stderr
+    assert "Requests per second" not in proc.stdout
+
+
 def test_baseline_glob_with_a_malformed_match_exits_64(server, tmp_path):
     (tmp_path / "a.json").write_text("garbage")
     proc = cli(server, "-n", "1", "--baseline", str(tmp_path / "*.json"))

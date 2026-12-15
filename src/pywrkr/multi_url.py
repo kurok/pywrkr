@@ -98,6 +98,8 @@ class MultiUrlResult:
     export_errors: list[dict[str, str]] = field(default_factory=list)
     #: A signal cut this endpoint short, so its numbers are partial.
     interrupted: bool = False
+    #: The config this endpoint ran with; ``None`` for hand-built results.
+    config: BenchmarkConfig | None = None
 
 
 async def run_multi_url(
@@ -180,6 +182,7 @@ async def _run_multi_url(
                 started_at=started_at,
                 export_errors=list(getattr(config, "_export_errors", None) or []),
                 interrupted=interrupt.interrupted.is_set(),
+                config=config,
             )
         )
 
@@ -195,7 +198,7 @@ async def _run_multi_url(
 
     # JSON output
     if base_config.json_output:
-        data = build_multi_url_json(results, interrupted=interrupted)
+        data = build_multi_url_json(results, interrupted=interrupted, config=base_config)
         try:
             write_json_output(base_config.json_output, data)
         except OSError as exc:

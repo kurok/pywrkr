@@ -6,6 +6,7 @@ import io
 import json
 import socket
 import sys
+from dataclasses import replace
 from datetime import datetime
 from unittest.mock import patch
 
@@ -100,6 +101,61 @@ class TestJson:
         endpoint = build_multi_url_json([result])["endpoints"][0]
         assert endpoint["started_at"] == "2026-12-13T10:00:00+02:00"
         assert "SECRET" not in json.dumps(endpoint)
+
+    def test_url_file_endpoints_record_connections_and_config(self):
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import _config_snapshot, build_multi_url_json
+
+        base = BenchmarkConfig(url="", connections=7, duration=5.0, threads=3, timeout_sec=9.0)
+        ep = replace(base, url=SECRET_URL, method="GET")
+        result = MultiUrlResult(
+            url=SECRET_URL,
+            method="GET",
+            stats=_stats(),
+            duration=1.0,
+            exit_code=0,
+            config=ep,
+        )
+        data = build_multi_url_json([result], config=base)
+        endpoint = data["endpoints"][0]
+        assert endpoint["connections"] == 7
+        assert endpoint["config"] == _config_snapshot(ep, 7)
+        assert endpoint["config"]["threads"] == 3
+        assert "SECRET" not in json.dumps(data)
+        assert "url" not in data["config"]
+        assert "url_host" not in data["config"]
+        assert data["config"]["connections"] == 7
+        assert data["config"]["timeout_sec"] == 9.0
+
+    def test_url_file_endpoints_in_users_mode_record_users(self):
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        base = BenchmarkConfig(url="", connections=7, users=4, duration=5.0)
+        result = MultiUrlResult(
+            url="http://h/a",
+            method="GET",
+            stats=_stats(),
+            duration=1.0,
+            exit_code=0,
+            config=replace(base, url="http://h/a"),
+        )
+        data = build_multi_url_json([result], config=base)
+        assert data["endpoints"][0]["connections"] == 4
+        assert data["endpoints"][0]["config"]["users"] == 4
+        assert data["config"]["connections"] == 4
+
+    def test_url_file_result_without_config_still_builds(self):
+        from pywrkr.multi_url import MultiUrlResult
+        from pywrkr.reporting import build_multi_url_json
+
+        result = MultiUrlResult(
+            url="http://h/a", method="GET", stats=_stats(), duration=1.0, exit_code=0
+        )
+        data = build_multi_url_json([result])
+        assert data["endpoints"][0]["connections"] == 0
+        assert "config" not in data["endpoints"][0]
+        assert "config" not in data
 
 
 class TestRealRuns:

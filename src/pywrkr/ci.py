@@ -266,6 +266,13 @@ def load_results(path: str) -> dict:
         data: Any = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
+    if data.get("mode") == "multi_url":
+        endpoints = data.get("endpoints")
+        count = len(endpoints) if isinstance(endpoints, list) else data.get("endpoint_count", "?")
+        raise ValueError(
+            f"{path}: is a --url-file result ({count} endpoints); summary takes a "
+            f"single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}"
+        )
     return data
 
 

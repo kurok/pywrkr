@@ -478,6 +478,17 @@ class TestSummaryCommand(unittest.TestCase):
     def parse(self, *argv):
         return _build_summary_parser().parse_args([self.results, *argv])
 
+    def test_a_url_file_result_exits_64(self):
+        with open(self.results, "w", encoding="utf-8") as handle:
+            json.dump({"mode": "multi_url", "endpoint_count": 2, "endpoints": [{}, {}]}, handle)
+        with (
+            patch("sys.stderr", new_callable=StringIO) as err,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            _run_summary(self.parse())
+        self.assertEqual(ctx.exception.code, 64)
+        self.assertIn("--url-file result (2 endpoints)", err.getvalue())
+
     def test_a_passing_run_exits_zero_and_prints_the_report(self):
         with patch("sys.stdout", new_callable=StringIO) as out:
             _run_summary(self.parse("--threshold", "p95 < 500ms"))

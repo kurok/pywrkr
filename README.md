@@ -545,6 +545,13 @@ modes, which ignore it, and `compare` does not compare a `null`. The autofind JS
 `pywrkr_version` and `started_at`. The
 example shows the new keys with the existing ones abridged.
 
+A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
+entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
+block it ran with. The top level carries the shared `config` (without `url` and `url_host`, which
+differ per endpoint) and summed `total_requests` and `total_errors`. `compare`, `summary` and
+`--baseline` take a single-run file and refuse this one (exit `64`); see
+[Multi-URL Mode](#multi-url-mode) to extract an endpoint.
+
 `interrupted` is always present: `true` when SIGINT/SIGTERM cut the run short (the numbers are
 partial, the exit code is `130`), `false` otherwise, including a run that simply reached its
 `-d` deadline. In a `--url-file` file it is also set on each endpoint (true only for the one in
@@ -581,7 +588,7 @@ before a key existed simply lack it (`pywrkr compare` leaves such fields out of 
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
-| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
+| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`/`summary`/`--baseline`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`). The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
@@ -1944,6 +1951,15 @@ pywrkr --url-file urls.txt -c 50 -d 30
 | `--url-file` | Path to file containing URLs to test, one `[METHOD] URL` per line. A space in a URL must be written as `%20`; any other text after the URL is an error |
 
 Requests are distributed across all URLs. Results include per-URL breakdowns alongside aggregate statistics.
+
+The `--json` file lists each endpoint under `endpoints`. `compare`, `summary` and `--baseline` take
+a single-run file, so they refuse a `--url-file` result (exit `64`). Extract one endpoint with
+`jq` and use that file instead:
+
+```bash
+jq '.endpoints[1]' multi.json > users.json
+pywrkr compare baseline-users.json users.json
+```
 
 ### Distributed Mode
 

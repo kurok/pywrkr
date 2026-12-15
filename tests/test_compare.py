@@ -469,6 +469,59 @@ class TestLoading(unittest.TestCase):
         self.assertAlmostEqual(merged["requests_per_sec"], 1500.0)
 
 
+MULTI_URL = {
+    "mode": "multi_url",
+    "interrupted": False,
+    "endpoint_count": 2,
+    "total_requests": 20,
+    "total_errors": 0,
+    "export_errors": [],
+    "endpoints": [dict(BASE, index=1), dict(BASE, index=2)],
+}
+
+
+class TestMultiUrlRefused(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.multi = write_json(MULTI_URL, self.tmp.name)
+        self.single = write_json(BASE, self.tmp.name)
+
+    def _run(self, argv):
+        args = _build_compare_parser().parse_args(argv)
+        err = StringIO()
+        with (
+            self.assertRaises(SystemExit) as ctx,
+            patch("sys.stdout", StringIO()),
+            patch("sys.stderr", err),
+        ):
+            _run_compare(args)
+        return ctx.exception.code, err.getvalue()
+
+    def test_load_results_names_the_file_and_the_workaround(self):
+        with self.assertRaises(ResultsError) as ctx:
+            load_results(self.multi)
+        message = str(ctx.exception)
+        self.assertIn(self.multi, message)
+        self.assertIn("2 endpoints", message)
+        self.assertIn("jq '.endpoints[0]'", message)
+
+    def test_multi_url_as_baseline_exits_64(self):
+        code, err = self._run([self.multi, self.single])
+        self.assertEqual(code, 64)
+        self.assertIn("--url-file result", err)
+
+    def test_multi_url_as_current_exits_64(self):
+        code, err = self._run([self.single, self.multi])
+        self.assertEqual(code, 64)
+        self.assertIn("--url-file result", err)
+
+    def test_baseline_glob_including_one_is_rejected(self):
+        with self.assertRaises(ResultsError) as ctx:
+            load_baseline(os.path.join(self.tmp.name, "*.json"))
+        self.assertIn("--url-file result", str(ctx.exception))
+
+
 class TestConfigDifferences(unittest.TestCase):
     def test_identical_configs(self):
         self.assertEqual(config_differences(BASE, BASE), [])

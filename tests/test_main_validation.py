@@ -29,6 +29,16 @@ from pywrkr.main import (
 )
 
 
+def test_main_baseline_url_file_result_exits_64_before_the_run(tmp_path, capsys):
+    multi = tmp_path / "multi.json"
+    multi.write_text(json.dumps({"mode": "multi_url", "endpoint_count": 1, "endpoints": [{}]}))
+    argv = ["pywrkr", "-n", "1", "http://127.0.0.1:9/", "--baseline", str(multi)]
+    with patch.object(sys, "argv", argv), pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 64
+    assert "--url-file result" in capsys.readouterr().err
+
+
 def _parse(cli_args: list[str]):
     """Helper: parse CLI args and run validation, returning (config, args)."""
     parser = _build_parser()
