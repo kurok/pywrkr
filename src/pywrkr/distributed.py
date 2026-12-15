@@ -672,6 +672,8 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "content_length_errors": stats.content_length_errors,
         "extract_failures": stats.extract_failures,
         "template_errors": stats.template_errors,
+        # Additive: absent from older workers, whose crashes then stay unknown (0).
+        "crashed_workers": stats.crashed_workers,
         "latencies": list(stats.latencies),
         "latencies_total_seen": getattr(stats.latencies, "total_seen", len(stats.latencies)),
         "error_types": dict(stats.error_types),
@@ -728,6 +730,9 @@ def _field_number(data: dict, key: str, default: float = 0) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number, got {type(value).__name__}")
+    if isinstance(value, float) and not math.isfinite(value):
+        # int(inf) is an OverflowError, which the caller does not expect.
+        raise ValueError(f"{key} must be a finite number, got {value}")
     return value
 
 
@@ -753,6 +758,10 @@ def _deserialize_stats(data: dict) -> WorkerStats:
     ws.content_length_errors = int(_field_number(data, "content_length_errors"))
     ws.extract_failures = int(_field_number(data, "extract_failures"))
     ws.template_errors = int(_field_number(data, "template_errors"))
+    ws.crashed_workers = int(_field_number(data, "crashed_workers"))
+    if ws.crashed_workers < 0:
+        # It would cancel out another worker's crash in the merged total.
+        raise ValueError(f"crashed_workers must not be negative, got {ws.crashed_workers}")
     lat_items = _field_sequence(data, "latencies")
     lat_seen = int(_field_number(data, "latencies_total_seen", len(lat_items)))
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
@@ -1936,6 +1945,16 @@ async def run_master(
             "Master: every request failed (%d/%d); exiting non-zero.",
             merged.errors,
             merged.total_requests,
+        )
+        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
+
+    # As in a single run: a crashed connection or virtual user on any node means
+    # load was silently dropped.
+    if merged.crashed_workers:
+        logger.error(
+            "Master: %d connection(s) or virtual user(s) crashed on the workers; "
+            "see the workers' logs.",
+            merged.crashed_workers,
         )
         exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
 

@@ -986,6 +986,9 @@ def build_results_dict(
         # on the key; 0 for non-scenario runs).
         "extract_failures": stats.extract_failures,
         "template_errors": stats.template_errors,
+        # Connections or virtual users that died of an unexpected exception, so
+        # part of the load was never sent. Always present; 0 on a healthy run.
+        "crashed_workers": stats.crashed_workers,
         "status_codes": dict(stats.status_codes),
         # Negotiated protocol per response. With --http2 this is what shows a
         # server that only offered HTTP/1.1, rather than the run silently

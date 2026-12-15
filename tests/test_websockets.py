@@ -666,6 +666,27 @@ class TestWebSocketBenchmark(WsServerCase):
         self.assertLess(reported[0], 0.9, f"teardown leaked into the duration: {reported[0]}")
         self.assertGreater(reported[0], 0.4)
 
+    async def test_a_crashed_socket_fails_the_run_and_is_counted(self):
+        from pywrkr import websockets as ws_mod
+
+        real = ws_mod._run_one_connection
+        calls = {"n": 0}
+
+        async def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return await real(*args, **kwargs)
+
+        config = self.config("/echo", connections=3, ws_messages=["hi"], ws_message_interval=0.01)
+        with patch("pywrkr.websockets._run_one_connection", flaky):
+            with self.assertLogs("pywrkr.websockets", level="ERROR"):
+                stats, exit_code = await run_websocket_benchmark(
+                    config, install_signal_handlers=False
+                )
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(stats.crashed_workers, 1)
+
     async def test_a_threshold_on_round_trip_latency_gates_the_run(self):
         from pywrkr.reporting import parse_threshold
 

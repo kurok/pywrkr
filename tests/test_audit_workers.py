@@ -150,6 +150,8 @@ class TestFinalizeRunSurfacesCrashes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("crashed" in m for m in log_ctx.output))
         # And surfaced via a non-zero exit code (was silently 0 before).
         self.assertNotEqual(exit_code, 0)
+        # The count travels with the merged stats, so the results can show it.
+        self.assertEqual(merged.crashed_workers, 1)
 
 
 # ---------------------------------------------------------------------------

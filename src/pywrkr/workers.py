@@ -1586,7 +1586,7 @@ async def _finalize_run(
     numbers this run reported with, so a library caller can build the same
     result the CLI prints rather than re-deriving the duration.
     """
-    worker_crashed = False
+    crashed_workers = 0
     interrupted = False
     try:
         results = await _await_workers(tasks, stop_event, config.timeout_sec, force_event)
@@ -1606,7 +1606,7 @@ async def _finalize_run(
         # load as a clean, successful run.
         for i, r in enumerate(results):
             if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                worker_crashed = True
+                crashed_workers += 1
                 logger.error("Worker %d crashed: %s: %s", i, type(r).__name__, r)
 
         # Signal all workers to stop before accessing shared stats to avoid
@@ -1636,6 +1636,7 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
+    merged.crashed_workers = crashed_workers
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
     )
@@ -1731,7 +1732,7 @@ async def _finalize_run(
         codes.append(EXIT_FAILED)
 
     # A crashed worker means load/data was silently dropped.
-    if worker_crashed:
+    if merged.crashed_workers:
         codes.append(EXIT_FAILED)
 
     # An unwritable --json/--csv/--html-report was reported by print_results;

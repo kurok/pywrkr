@@ -614,6 +614,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.content_length_errors += ws.content_length_errors
         merged.extract_failures += ws.extract_failures
         merged.template_errors += ws.template_errors
+        merged.crashed_workers += ws.crashed_workers
         merged.rps_timeline.extend(normalize_timeline(ws.rps_timeline))
         for k, v in ws.error_types.items():
             merged.error_types[k] += v
@@ -820,6 +821,9 @@ class WorkerStats:
     # and ${var} placeholders that referenced an unbound variable.
     extract_failures: int = 0
     template_errors: int = 0
+    # Connections or virtual users that died of an unexpected exception. Set by the
+    # runner when it reaps its workers, summed over nodes by a distributed master.
+    crashed_workers: int = 0
     step_latencies: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     # Errors attributed to a named scenario step, so the per-step table can show
     # which step is failing rather than only which is slow.
