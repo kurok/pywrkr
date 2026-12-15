@@ -708,9 +708,10 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
     async def _many_timeouts(self, url: str):
         # 50 workers on one pooled connection time out repeatedly; far more
         # than the 100 streams an h2 connection allows, so a leaked stream per
-        # timeout would show up as LocalProtocolError.
+        # timeout would show up as LocalProtocolError. A slow CI runner (macOS)
+        # managed only 100 at 3 s / 0.3 s, so the margin is now about 10x.
         config = self._config(
-            url=url, connections=50, duration=3.0, timeout_sec=0.3, latency_breakdown=False
+            url=url, connections=50, duration=4.0, timeout_sec=0.2, latency_breakdown=False
         )
         with patch("sys.stdout", new_callable=StringIO):
             stats, code = await pywrkr.run_benchmark(config)

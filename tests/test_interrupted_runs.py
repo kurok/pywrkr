@@ -112,6 +112,32 @@ def spawn(*args: str) -> subprocess.Popen:
     )
 
 
+def start_master(*args: str) -> subprocess.Popen:
+    """Start a ``--master`` on a free port and wait until it listens.
+
+    ``free_port`` only reserves the port until its socket closes, so under
+    parallel tests another process can take it before the master binds. Retry
+    on a new port when the master exits with "address already in use".
+    """
+    for _ in range(5):
+        port = free_port()
+        proc = spawn("--master", "--bind", "127.0.0.1", "--port", str(port), *args)
+        deadline = time.monotonic() + 20
+        while proc.poll() is None:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            except OSError:
+                assert time.monotonic() < deadline, "master did not listen"
+                time.sleep(0.05)
+                continue
+            if proc.poll() is None:  # the listener is this master, not a stranger
+                return proc
+        _, err = proc.communicate()
+        if "address already in use" not in err.lower():
+            pytest.fail(f"master exited before listening\n{err}")
+    pytest.fail("no free port for the master after 5 tries")
+
+
 def finish(
     proc: subprocess.Popen, *signals: int, timeout: float = 30.0
 ) -> tuple[int, str, str, float]:
@@ -282,27 +308,8 @@ def test_autofind_signal_is_inconclusive(target: Target, tmp_path) -> None:
 @posix_only
 @pytest.mark.parametrize("count", [1, 2], ids=["first-signal", "second-signal"])
 def test_master_signal_while_waiting_for_workers(count: int) -> None:
-    port = free_port()
-    proc = spawn(
-        "--master",
-        "--bind",
-        "127.0.0.1",
-        "--port",
-        str(port),
-        "--expect-workers",
-        "2",
-        "http://127.0.0.1:9/",
-        "-d",
-        "5",
-    )
-    deadline = time.monotonic() + 20
-    while True:  # listening, so the handlers are installed too
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            break
-        except OSError:
-            assert time.monotonic() < deadline and proc.poll() is None, "master did not listen"
-            time.sleep(0.05)
+    # Listening, so the handlers are installed too.
+    proc = start_master("--expect-workers", "2", "http://127.0.0.1:9/", "-d", "5")
     time.sleep(0.3)
     rc, _, err, took = finish(proc, *[signal.SIGINT] * count, timeout=20)
     assert rc == 130, err
@@ -487,29 +494,9 @@ def test_run_restores_the_previous_signal_handler_inside_the_loop(sig: int) -> N
 @posix_only
 def test_master_interrupted_with_no_workers_writes_the_report(tmp_path) -> None:
     out_json = tmp_path / "m.json"
-    port = free_port()
-    proc = spawn(
-        "--master",
-        "--bind",
-        "127.0.0.1",
-        "--port",
-        str(port),
-        "--expect-workers",
-        "2",
-        "http://127.0.0.1:9/",
-        "-d",
-        "5",
-        "--json",
-        str(out_json),
+    proc = start_master(
+        "--expect-workers", "2", "http://127.0.0.1:9/", "-d", "5", "--json", str(out_json)
     )
-    deadline = time.monotonic() + 20
-    while True:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            break
-        except OSError:
-            assert time.monotonic() < deadline and proc.poll() is None, "master did not listen"
-            time.sleep(0.05)
     time.sleep(0.3)
     rc, _, err, took = finish(proc, signal.SIGINT, timeout=20)
     assert rc == 130, err
