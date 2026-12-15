@@ -13,7 +13,7 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
-import pywrkr.distributed as _dist
+from pywrkr import distributed as _dist
 from pywrkr.config import (
     BenchmarkConfig,
     Interrupt,

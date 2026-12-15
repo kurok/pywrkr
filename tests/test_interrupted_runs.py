@@ -140,7 +140,7 @@ def start_master(*args: str) -> tuple[subprocess.Popen, int]:
         _, err = proc.communicate()
         if "address already in use" not in err.lower():
             pytest.fail(f"master exited before listening\n{err}")
-    pytest.fail("no free port for the master after 5 tries")
+    raise AssertionError("no free port for the master after 5 tries")
 
 
 def finish(
