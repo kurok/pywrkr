@@ -2118,7 +2118,10 @@ async def _run_master_with_signals(
     ``run_master``). A second one exits at once: no report, no traceback.
     """
     interrupt = Interrupt()
-    uninstall = interrupt.install()
+    # The uninstall callback is dropped on purpose: this process exits right after
+    # the master returns, and putting the default SIGINT handler back would let a
+    # late second Ctrl-C kill it with a traceback (exit -2) instead of 130.
+    interrupt.install()
 
     async def _exit_on_second_signal() -> None:
         await interrupt.force.wait()
@@ -2141,10 +2144,6 @@ async def _run_master_with_signals(
         )
     finally:
         watcher.cancel()
-        # The handlers are left in place: this process exits right after the
-        # master returns, and putting the default SIGINT handler back would let
-        # a late second Ctrl-C kill it with a traceback (exit -2) instead of 130.
-        del uninstall
 
 
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:

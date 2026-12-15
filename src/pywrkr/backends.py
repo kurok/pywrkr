@@ -767,7 +767,6 @@ class HttpxSession(BackendSession):
                     max(deadline - time.monotonic(), 0) + _TOTAL_TIMEOUT_MARGIN
                 ):
                     response = await self._send_with_deadline(request, deadline, collect)
-                break
             except self._httpx.TimeoutException as exc:
                 # Name every timeout TimeoutError, as on aiohttp.
                 raise TimeoutError(f"{type(exc).__name__}: {exc}") from exc
@@ -818,10 +817,12 @@ class HttpxSession(BackendSession):
                     await asyncio.shield(self._backend.retire_cut_off_setups(close=False))
                     await asyncio.shield(self._backend.evict_connections(generation, close=False))
                 raise
-        if self._drop_cookies:
-            # No DummyCookieJar equivalent in httpx, so emulate one.
-            self._client.cookies.clear()
-        return response
+            else:
+                if self._drop_cookies:
+                    # No DummyCookieJar equivalent in httpx, so emulate one.
+                    self._client.cookies.clear()
+                return response
+        raise AssertionError("unreachable: the second attempt returns or raises")
 
     async def _send_with_deadline(
         self, request, deadline: float, collect_phases: bool

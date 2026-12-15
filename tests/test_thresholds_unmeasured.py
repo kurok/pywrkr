@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import unittest
+import unittest.mock
 
 from pywrkr.api import build_result
 from pywrkr.ci import evaluate_from_results
@@ -466,7 +467,6 @@ class TestVerdictsInJson(unittest.TestCase):
         import json
         import os
         import tempfile
-        from unittest import mock
 
         from pywrkr import reporting
 
@@ -476,7 +476,7 @@ class TestVerdictsInJson(unittest.TestCase):
             config = self.config("p95 < 500ms")
             config.json_output = path
             gate = evaluate_thresholds(config.thresholds, stats, 10.0)
-            with mock.patch.object(
+            with unittest.mock.patch.object(
                 reporting, "evaluate_thresholds", side_effect=AssertionError("re-evaluated")
             ):
                 reporting.print_results(
