@@ -373,11 +373,14 @@ class TestScenarioValidation:
             ("broken.yml", "steps: \x00", ("YAML",)),
             ("notes.txt", "steps: [\n", ("JSON", "line 1", "YAML", "line 2")),
             ("plain.txt", "just notes", ("JSON/YAML object", "str")),
+            ("date.yaml", "steps: 2024-13-45\n", ("YAML", "month")),
+            ("binary.json", b"\xff\xfe\x00", ("not UTF-8 text",)),
+            ("binary.txt", b"\xff\xfe\x00", ("not UTF-8 text",)),
         ],
     )
     def test_invalid_scenario_file(self, tmp_path, capsys, filename, content, details):
         path = tmp_path / filename
-        path.write_text(content, encoding="utf-8")
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
         with pytest.raises(SystemExit) as exc:
             _parse(["--scenario", str(path)])
 
@@ -402,6 +405,31 @@ class TestScenarioValidation:
         assert str(path) in err
         assert "JSON" in err
         assert "pywrkr[yaml]" in err
+
+    def test_yaml_scenario_without_pyyaml(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setitem(sys.modules, "yaml", None)
+        path = tmp_path / "scenario.yaml"
+        path.write_text("steps: []\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        assert "pywrkr[yaml]" in capsys.readouterr().err
+
+    def test_unreadable_scenario_file(self, tmp_path, capsys):
+        path = tmp_path / "scenario.json"
+        path.write_text("{}", encoding="utf-8")
+        # Patched, not chmod: root can read a mode-000 file.
+        with patch(
+            "builtins.open", side_effect=PermissionError(13, "Permission denied", str(path))
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        err = capsys.readouterr().err
+        assert "Invalid --scenario" in err
+        assert str(path) in err
 
     def test_scenario_file_not_found(self):
         """Line 685-688: missing scenario file."""

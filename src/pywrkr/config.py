@@ -1362,6 +1362,9 @@ def _parse_scenario_content(content: str, ext: str) -> object:
         location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
         problem = getattr(exc, "problem", None) or getattr(exc, "reason", "invalid input")
         raise ScenarioParseError(f"{json_failure}YAML{location}: {problem}") from None
+    except ValueError as exc:
+        # An implicit type that does not convert, such as the date 2024-13-45.
+        raise ScenarioParseError(f"{json_failure}YAML: {exc}") from None
 
 
 def load_scenario(path: str) -> Scenario:
@@ -1370,8 +1373,11 @@ def load_scenario(path: str) -> Scenario:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Scenario file not found: {path}")
 
-    with open(path, "r", encoding="utf-8") as f:
-        content = f.read()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except UnicodeDecodeError as exc:
+        raise ScenarioParseError(f"not UTF-8 text: {exc}") from None
 
     data = _parse_scenario_content(content, os.path.splitext(path)[1].lower())
     if not isinstance(data, dict):
