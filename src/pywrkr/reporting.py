@@ -498,6 +498,10 @@ def evaluate_thresholds(
             actual = _get_step_metric_value(th, stats, duration)
         else:
             actual = _get_metric_value(th.metric, stats, duration, pct_map)
+        if actual is not None and not math.isfinite(actual):
+            # A NaN/inf latency is not a measurement; it must not satisfy a
+            # threshold (NaN compares false, -inf < x compares true).
+            actual = None
         passed = actual is not None and compare_threshold(actual, th.operator, th.value)
         results.append((th, actual, passed))
     return results
@@ -916,8 +920,10 @@ def threshold_json(th: "Threshold", actual: "float | None", passed: bool) -> dic
         entry["step"] = th.step
     entry["operator"] = th.operator
     entry["value"] = th.value
-    entry["actual"] = actual if actual is not None and math.isfinite(actual) else None
-    entry["passed"] = passed
+    measured = actual is not None and math.isfinite(actual)
+    entry["actual"] = actual if measured else None
+    # An unmeasured metric fails, whatever the caller passed.
+    entry["passed"] = passed and measured
     return entry
 
 
@@ -931,6 +937,7 @@ def build_results_dict(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
     threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
+    include_thresholds: bool = False,
 ) -> dict:
     """Build a structured results dict for JSON/HTML/programmatic use.
 
@@ -1006,7 +1013,12 @@ def build_results_dict(
             result["traffic_profile"] = config.traffic_profile.describe()
         if rate_limiter is not None:
             result["rate_limit_waits"] = rate_limiter.waits
-    if threshold_results is None and config is not None and config.thresholds:
+    if (
+        threshold_results is None
+        and include_thresholds
+        and config is not None
+        and config.thresholds
+    ):
         threshold_results = evaluate_thresholds(config.thresholds, stats, duration)
     if threshold_results is not None and (config is None or config.thresholds):
         result["thresholds"] = [
@@ -2537,6 +2549,7 @@ def _write_output_files(
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
 ) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
 
@@ -2573,6 +2586,8 @@ def _write_output_files(
             started_at=started_at,
             export_errors=export_errors,
             interrupted=interrupted,
+            threshold_results=threshold_results,
+            include_thresholds=True,
         )
         if write_output(
             "JSON results",
@@ -2622,8 +2637,12 @@ def print_results(
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
 ) -> bool:
     """Print full benchmark results to stdout and write any configured output files.
+
+    *threshold_results* are the gate's already-evaluated verdicts, recorded in
+    the ``--json`` file; left out, the JSON writer evaluates them itself.
 
     *export_errors* (from :func:`run_observability_exports`) is printed as a
     warning in the footer and recorded in the ``--json`` file. *interrupted*
@@ -2656,6 +2675,7 @@ def print_results(
         started_at,
         export_errors,
         interrupted,
+        threshold_results,
     )
 
 
@@ -2784,12 +2804,15 @@ def print_multi_url_summary(
     )
     if with_slo:
         breached = [i for i, r in enumerate(results, 1) if _slo_cell(r) == "FAIL"]
+        noun = "endpoint" if len(results) == 1 else "endpoints"
         if breached:
             marks = ", ".join(f"#{i}" for i in breached)
             print(
-                f"  Thresholds: {len(breached)} of {len(results)} endpoints breached ({marks})",
+                f"  Thresholds: {len(breached)} of {len(results)} {noun} breached ({marks})",
                 file=out,
             )
+        elif len(results) == 1:
+            print("  Thresholds: the endpoint passed", file=out)
         else:
             print(f"  Thresholds: all {len(results)} endpoints passed", file=out)
     if interrupted:

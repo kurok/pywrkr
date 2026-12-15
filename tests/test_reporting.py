@@ -486,7 +486,7 @@ class TestPrintMultiUrlSummary(unittest.TestCase):
         print_multi_url_summary([result], file=buf)
         output = buf.getvalue()
         self.assertIn("FAIL", output)
-        self.assertIn("Thresholds: 1 of 1 endpoints breached (#1)", output)
+        self.assertIn("Thresholds: 1 of 1 endpoint breached (#1)", output)
 
 
 class TestExportMetrics(unittest.TestCase):

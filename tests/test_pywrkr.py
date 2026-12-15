@@ -5211,7 +5211,7 @@ class TestMultiUrlSummaryPrint(unittest.TestCase):
         results = TestMultiUrlJson._threshold_results()[:1]
         buf = StringIO()
         pywrkr.print_multi_url_summary(results, file=buf)
-        self.assertIn("Thresholds: all 1 endpoints passed", buf.getvalue())
+        self.assertIn("Thresholds: the endpoint passed", buf.getvalue())
 
 
 class TestMultiUrlIntegration(AioHTTPTestCase):

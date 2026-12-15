@@ -624,6 +624,9 @@ async def run_websocket_benchmark(
     )
     config._export_errors = export_errors  # type: ignore[attr-defined]
 
+    th_results = (
+        evaluate_thresholds(config.thresholds, merged, duration) if config.thresholds else None
+    )
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
@@ -635,11 +638,11 @@ async def run_websocket_benchmark(
             started_at=started_at,
             export_errors=export_errors,
             interrupted=interrupted,
+            threshold_results=th_results,
         )
 
     codes: list[int] = []
-    if config.thresholds:
-        th_results = evaluate_thresholds(config.thresholds, merged, duration)
+    if th_results is not None:
         if not quiet:
             print_threshold_results(th_results, file=sys.stdout)
         if any(not passed for _, _, passed in th_results):

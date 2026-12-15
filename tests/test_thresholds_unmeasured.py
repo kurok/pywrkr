@@ -423,7 +423,7 @@ class TestVerdictsInJson(unittest.TestCase):
     def test_verdicts_match_the_gate_including_unmeasured(self):
         config = self.config("p95 < 500ms", "error_rate < 1%")
         stats = stats_with(latencies=[0.9] * 10, total=10)
-        data = build_results_dict(stats, 10.0, 1, config)
+        data = build_results_dict(stats, 10.0, 1, config, include_thresholds=True)
         gate = evaluate_thresholds(config.thresholds, stats, 10.0)
         self.assertEqual(
             [(t["expression"], t["actual"], t["passed"]) for t in data["thresholds"]],
@@ -435,9 +435,55 @@ class TestVerdictsInJson(unittest.TestCase):
         self.assertFalse(first["passed"])
 
     def test_unmeasured_metric_is_null_and_failed(self):
-        data = build_results_dict(stats_with(), 10.0, 1, self.config("p95 < 500ms"))
+        data = build_results_dict(
+            stats_with(), 10.0, 1, self.config("p95 < 500ms"), include_thresholds=True
+        )
         self.assertIsNone(data["thresholds"][0]["actual"])
         self.assertFalse(data["thresholds"][0]["passed"])
+
+    def test_non_finite_latency_is_unmeasured_not_a_pass(self):
+        for bad in (float("nan"), float("-inf")):
+            with self.subTest(bad=bad):
+                stats = stats_with(latencies=[bad], total=1)
+                config = self.config("min_latency < 500ms")
+                _, actual, passed = evaluate_thresholds(config.thresholds, stats, 10.0)[0]
+                self.assertIsNone(actual)
+                self.assertFalse(passed)
+                entry = build_results_dict(stats, 10.0, 1, config, include_thresholds=True)[
+                    "thresholds"
+                ][0]
+                self.assertIsNone(entry["actual"])
+                self.assertFalse(entry["passed"])
+
+    def test_dict_evaluates_only_when_asked(self):
+        config = self.config("p95 < 500ms")
+        stats = stats_with(latencies=[0.1] * 5, total=5)
+        self.assertNotIn("thresholds", build_results_dict(stats, 10.0, 1, config))
+        data = build_results_dict(stats, 10.0, 1, config, include_thresholds=True)
+        self.assertTrue(data["thresholds"][0]["passed"])
+
+    def test_json_writer_reuses_the_gates_verdicts(self):
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from pywrkr import reporting
+
+        stats = stats_with(latencies=[0.9] * 10, total=10)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "o.json")
+            config = self.config("p95 < 500ms")
+            config.json_output = path
+            gate = evaluate_thresholds(config.thresholds, stats, 10.0)
+            with mock.patch.object(
+                reporting, "evaluate_thresholds", side_effect=AssertionError("re-evaluated")
+            ):
+                reporting.print_results(
+                    stats, 10.0, 1, 0.0, config, file=io.StringIO(), threshold_results=gate
+                )
+            with open(path) as f:
+                self.assertFalse(json.load(f)["thresholds"][0]["passed"])
 
     def test_key_absent_without_thresholds(self):
         data = build_results_dict(stats_with(total=1), 10.0, 1, BenchmarkConfig(url="http://x/"))
