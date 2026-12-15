@@ -78,20 +78,25 @@ class TestUrlEntry(unittest.TestCase):
         self.assertEqual(entry.method, "POST")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRunMultiUrlRejectsBaselines(unittest.IsolatedAsyncioTestCase):
     """A baseline file holds one run, so run_multi_url refuses one (#412)."""
 
     async def test_save_baseline_and_baseline_raise_value_error(self):
+        import tempfile
+
         from pywrkr.config import BenchmarkConfig
         from pywrkr.multi_url import run_multi_url
 
         entries = [UrlEntry(url="http://127.0.0.1:9/a"), UrlEntry(url="http://127.0.0.1:9/b")]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "base.json")
         for field in ("save_baseline", "baseline"):
             with self.subTest(field=field):
-                config = BenchmarkConfig(url="http://127.0.0.1:9/", **{field: "base.json"})
+                config = BenchmarkConfig(url="http://127.0.0.1:9/", **{field: path})
                 with self.assertRaisesRegex(ValueError, "cannot be combined with --url-file"):
                     await run_multi_url(entries, config)
+
+
+if __name__ == "__main__":
+    unittest.main()

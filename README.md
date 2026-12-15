@@ -2000,7 +2000,7 @@ measured counts as `FAIL`) and a line such as `Thresholds: 1 of 2 endpoints brea
 `Thresholds: all 2 endpoints passed` (`the endpoint passed` for a single one). The same endpoints are listed in the JSON as
 `thresholds_failed_endpoints`.
 
-`--baseline` and `--save-baseline` cannot be combined with `--url-file`. To gate one endpoint, extract it with `jq '.endpoints[i]'` or run it on its own.
+`--baseline` and `--save-baseline` cannot be combined with `--url-file`. To gate one endpoint, extract it with `jq '.endpoints[0]'` or run it on its own.
 
 ### Distributed Mode
 

@@ -683,6 +683,6 @@ def test_url_file_with_baseline_flags_exits_64_and_sends_nothing(counting_server
     assert proc.returncode == 64, proc.stdout + proc.stderr
     if "--save-baseline" in extra or "--baseline" in extra:
         assert "cannot be combined with --url-file" in proc.stderr
-        assert "jq '.endpoints[i]'" in proc.stderr
+        assert "jq '.endpoints[0]'" in proc.stderr
     assert handler.hits == 0
     assert not (tmp_path / "base.json").exists()

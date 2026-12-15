@@ -109,7 +109,7 @@ class MultiUrlResult:
 MULTI_URL_BASELINE_MESSAGE = (
     "--save-baseline and --baseline cannot be combined with --url-file (the gate compares "
     "one run, not one per endpoint); save the run with --json, extract an endpoint with "
-    "jq '.endpoints[i]', or benchmark each endpoint on its own"
+    "jq '.endpoints[0]', or benchmark each endpoint on its own"
 )
 
 
