@@ -1717,6 +1717,7 @@ async def _finalize_run(
             rate_limiter,
             started_at=started_at,
             interrupted=interrupted,
+            failure=None if outputs_ok else "an output file could not be written",
         )
     )
 

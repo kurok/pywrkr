@@ -7,6 +7,7 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import re
 import statistics
 import sys
@@ -2067,6 +2068,47 @@ def export_to_prometheus(
         return False
 
 
+def check_baseline_paths(baseline: "str | None", save_baseline: "str | None") -> None:
+    """Refuse ``--baseline`` and ``--save-baseline`` that name one file.
+
+    Compared by real path, so a symlink or ``./x`` is the same file as its target.
+
+    Raises:
+        ValueError: Both are set and name the same file.
+    """
+    if baseline and save_baseline and os.path.realpath(baseline) == os.path.realpath(save_baseline):
+        raise ValueError(
+            "--baseline and --save-baseline name the same file; the run would overwrite "
+            "the baseline it is compared with. Save to a different file"
+        )
+
+
+def failed_run_reason(stats: WorkerStats) -> "str | None":
+    """Why this run's numbers must not become a baseline, or ``None`` when they may.
+
+    Shared by the single-run and the ``--url-file`` gate. A breached threshold is
+    not a reason: those numbers are complete.
+    """
+    if all_requests_failed(stats):
+        return "every request failed"
+    if stats.crashed_workers:
+        return "a worker crashed"
+    return None
+
+
+def write_baseline(path: str, document: dict) -> None:
+    """Write *document* to *path* like ``--json`` does: a plain open and write.
+
+    The text is built first, so a non-finite number (``allow_nan=False``) raises
+    before the file is touched and an existing baseline stays as it was. The
+    path is opened as given, so a symlink, ``/dev/stdout`` or a file in a
+    directory that cannot take new files behaves as it does for ``--json``.
+    """
+    text = json.dumps(document, indent=2, allow_nan=False)
+    with open(path, "w") as handle:
+        handle.write(text)
+
+
 def run_baseline_gate(
     stats: WorkerStats,
     duration: float,
@@ -2076,11 +2118,17 @@ def run_baseline_gate(
     file: TextIO | None = None,
     started_at: str | None = None,
     interrupted: bool = False,
+    failure: "str | None" = None,
 ) -> int:
-    """Write ``--save-baseline`` and apply ``--baseline`` in one pass.
+    """Apply ``--baseline``, then write ``--save-baseline``.
 
-    Folding the comparison into the run turns a three-step CI recipe (run,
-    dump JSON, diff it) into one command.
+    The baseline is read before anything is written, so a ``--baseline`` glob that
+    also matches the save path averages the earlier run and never this one.
+
+    A baseline file is only replaced by a run that completed: not when it was
+    *interrupted*, not when every request failed or a worker crashed, and not when
+    the caller passes *failure*, its own reason why the run ends 1. A breached
+    threshold or a regression still saves, because the numbers are complete.
 
     Sub-runs are skipped: a distributed worker and an autofind step each see
     only part of the picture, and gating (or worse, overwriting the baseline
@@ -2091,8 +2139,10 @@ def run_baseline_gate(
         An exit code: 0 when there is nothing to do or nothing regressed,
         ``EXIT_REGRESSION`` when a ``--fail-on`` rule fired or could not be
         evaluated, ``EXIT_FAILED`` when the baseline could not be read or
-        written after the run, or the configs differ under ``--strict-config``. The baseline is also
-        validated up front (``EXIT_USAGE``) so that is the rare case.
+        written after the run, or the configs differ under ``--strict-config``.
+        A skipped save does not change it: the caller already fails such a run.
+        The baseline is also validated up front (``EXIT_USAGE``), so a malformed
+        file is the rare case here.
     """
     if not config.save_baseline and not config.baseline:
         return 0
@@ -2109,18 +2159,25 @@ def run_baseline_gate(
         started_at=started_at,
         interrupted=interrupted,
     )
+    code = _compare_with_baseline(results, config, out) if config.baseline else 0
 
-    if config.save_baseline:
-        try:
-            write_json_output(config.save_baseline, results)
-        except OSError as exc:
-            print(f"\n  ERROR: could not write baseline: {exc}", file=sys.stderr)
-            return EXIT_FAILED
-        print(f"\n  Baseline written to: {config.save_baseline}", file=out)
+    if not config.save_baseline:
+        return code
+    reason = "the run was interrupted" if interrupted else failed_run_reason(stats) or failure
+    if reason is not None:
+        print(f"\n  Baseline not saved to {config.save_baseline}: {reason}", file=sys.stderr)
+        return code
+    try:
+        write_baseline(config.save_baseline, results)
+    except (OSError, ValueError) as exc:
+        print(f"\n  ERROR: could not write baseline: {exc}", file=sys.stderr)
+        return combine_exit_codes(code, EXIT_FAILED)
+    print(f"\n  Baseline written to: {config.save_baseline}", file=out)
+    return code
 
-    if not config.baseline:
-        return 0
 
+def _compare_with_baseline(results: dict, config: BenchmarkConfig, out: TextIO) -> int:
+    """Compare *results* with ``config.baseline``, print the report, return the code."""
     try:
         baseline, sources = load_baseline(config.baseline)
     except ResultsError as exc:

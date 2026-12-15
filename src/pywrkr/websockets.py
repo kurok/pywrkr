@@ -649,7 +649,14 @@ async def run_websocket_benchmark(
 
     codes.append(
         run_baseline_gate(
-            merged, duration, count, config, None, started_at=started_at, interrupted=interrupted
+            merged,
+            duration,
+            count,
+            config,
+            None,
+            started_at=started_at,
+            interrupted=interrupted,
+            failure=None if outputs_ok else "an output file could not be written",
         )
     )
 

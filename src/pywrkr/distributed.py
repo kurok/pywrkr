@@ -1881,6 +1881,7 @@ async def run_master(
     )
 
     exit_code = 0
+    failure = None if outputs_ok else "an output file could not be written"
 
     # A worker that refused the run, timed out, or sent something unusable was
     # only ever logged. As long as one node reported, the master merged the
@@ -1916,6 +1917,7 @@ async def run_master(
                 expect_workers,
             )
             exit_code = 1
+            failure = f"only {reported} of {expect_workers} workers returned results"
 
     # Evaluate SLO thresholds
     if config.thresholds:
@@ -1937,6 +1939,7 @@ async def run_master(
         report_config,
         started_at=started_at,
         interrupted=interrupted,
+        failure=failure,
     )
     exit_code = combine_exit_codes(exit_code, baseline_code)
 

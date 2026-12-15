@@ -32,7 +32,12 @@ from pywrkr.compare import (
 from pywrkr.config import BenchmarkConfig, loggable_url
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_REGRESSION, combine_exit_codes
 from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
-from pywrkr.reporting import all_requests_failed, build_multi_url_json
+from pywrkr.reporting import (
+    build_multi_url_json,
+    check_baseline_paths,
+    failed_run_reason,
+    write_baseline,
+)
 
 _GLOB_CHARS = "*?["
 
@@ -72,11 +77,7 @@ def check_multi_url_baseline(
             f"--baseline {baseline!r} is a glob; with --url-file it must name one file "
             "saved by a --url-file run (averaging several runs per endpoint is not supported)"
         )
-    if baseline and save_baseline and os.path.realpath(baseline) == os.path.realpath(save_baseline):
-        raise ValueError(
-            "--baseline and --save-baseline name the same file; the run would overwrite "
-            "the baseline it is compared with. Save to a different file"
-        )
+    check_baseline_paths(baseline, save_baseline)
     seen: dict[str, int] = {}
     for number, key in enumerate(_entry_keys(entries), 1):
         if key in seen:
@@ -356,22 +357,9 @@ def _save_skip_reason(results: list[MultiUrlResult], interrupted: bool) -> "str 
     if interrupted or any(r.interrupted for r in results):
         return "the run was interrupted"
     for index, r in enumerate(results, 1):
-        if all_requests_failed(r.stats) or r.exit_code == EXIT_FAILED:
+        if failed_run_reason(r.stats) is not None or r.exit_code == EXIT_FAILED:
             return f"endpoint #{index} failed"
     return None
-
-
-def _write_baseline(path: str, document: dict) -> None:
-    """Write *document* to *path* like ``--json`` does: a plain open and write.
-
-    The text is built first, so a non-finite number (``allow_nan=False``) raises
-    before the file is touched and an existing baseline stays as it was. The
-    path is opened as given, so a symlink, ``/dev/stdout`` or a file in a
-    directory that cannot take new files behaves as it does for a single run.
-    """
-    text = json.dumps(document, indent=2, allow_nan=False)
-    with open(path, "w") as handle:
-        handle.write(text)
 
 
 def _fail(results: list[MultiUrlResult], everything: bool) -> None:
@@ -431,7 +419,7 @@ def run_multi_baseline_gate(
         return
     document = build_multi_url_json(results, interrupted=interrupted, config=config)
     try:
-        _write_baseline(config.save_baseline, document)
+        write_baseline(config.save_baseline, document)
     except (OSError, ValueError) as exc:
         print(f"\n  ERROR: could not write baseline: {exc}", file=sys.stderr)
         _fail(results, everything=False)
