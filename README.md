@@ -1781,13 +1781,26 @@ pywrkr \
 - `p50`, `p75`, `p90`, `p95`, `p99` — latency percentiles
 - `p99.9`, `p99.99` — tail latency percentiles, recorded only for runs with at least 1,000 and 10,000
   latency samples; with fewer, the threshold fails as `not measured` (also as `step:<name> p99.9 < 1s`)
-- `avg_latency`, `max_latency`, `min_latency` — latency aggregates
+- `avg_latency`, `max_latency`, `min_latency`, `median_latency`, `stdev_latency` — latency aggregates
 - `error_rate` — error percentage (e.g., `error_rate < 1%` or `error_rate < 1`)
 - `rps` — requests per second
+- `total_requests`, `total_errors` — request and error counts
+- `total_bytes` — bytes received; `transfer_rate` — bytes received per second
+- `duration` — run time in seconds
+- Aliases: `mean_latency` (`avg_latency`), `p50_latency` (`p50`), `requests_per_sec` (`rps`)
 
-**Operators:** `<`, `>`, `<=`, `>=`
+These are the same names `--fail-on` accepts, and `summary --threshold` takes the same list. A
+rejected expression prints the valid metrics, aliases and operators.
 
-**Time units:** `ms` (milliseconds), `s` (seconds), `us` (microseconds). Default is seconds if no unit.
+**Operators:** `<`, `<=`, `>`, `>=`, `==`. `==` applies to the counts (`total_requests`,
+`total_errors`, `total_bytes`) and `error_rate`; use `<=` or `>=` for anything else.
+
+**Units:** latency metrics, `duration` and `stdev_latency` take `ms` (milliseconds), `s` (seconds)
+or `us` (microseconds); the default is seconds if no unit, with a warning. `error_rate` takes an
+optional `%`. `rps`, the counts, `total_bytes` and `transfer_rate` take a bare number only (bytes
+for the two byte metrics); `ms`, `s`, `us` and `%` are rejected on them. The `step:<name>` form
+keeps its own, shorter list: percentiles, `avg_latency`, `max_latency`, `min_latency`,
+`error_rate` and `rps`.
 
 **Example output:**
 ```

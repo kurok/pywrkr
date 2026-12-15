@@ -425,7 +425,8 @@ class TestReportingEdgeCases:
         assert compare_threshold(10.0, "<=", 10.0) is True
         assert compare_threshold(11.0, "<=", 10.0) is False
         # Unknown operator returns False
-        assert compare_threshold(10.0, "==", 10.0) is False
+        assert compare_threshold(10.0, "!=", 10.0) is False
+        assert compare_threshold(10.0, "==", 10.0) is True
 
     def test_print_percentiles_empty(self):
         """Line 284: empty latencies produce no output."""

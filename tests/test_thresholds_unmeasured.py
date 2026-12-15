@@ -188,6 +188,58 @@ class TestBothPathsAgree(unittest.TestCase):
                 self.assertEqual(live[2], from_file.passed, expr)
                 self.assertTrue(live[2], expr)
 
+    def test_they_agree_on_the_shared_vocabulary_on_an_empty_run(self):
+        for expr in (
+            "median_latency < 1s",
+            "stdev_latency < 1s",
+            "total_requests < 5",
+            "total_errors < 5",
+            "total_errors == 0",
+            "total_bytes < 5",
+            "transfer_rate > 1",
+            "duration < 100s",
+            "duration > 1s",
+        ):
+            with self.subTest(expr=expr):
+                live, from_file = self.check(expr, stats_with(), 10.0)
+                self.assertEqual(live[1], from_file.actual, expr)
+                self.assertEqual(live[2], from_file.passed, expr)
+
+    def test_they_agree_on_the_shared_vocabulary_on_a_measured_run(self):
+        stats = stats_with(
+            latencies=[0.05, 0.1, 0.15, 0.2, 0.25] * 4, errors=2, total=20, total_bytes=51200
+        )
+        for expr in (
+            "median_latency < 1s",
+            "median_latency > 1s",
+            "stdev_latency < 1s",
+            "stdev_latency > 1s",
+            "total_requests == 20",
+            "total_requests > 20",
+            "total_errors == 2",
+            "total_errors < 2",
+            "total_bytes == 51200",
+            "total_bytes < 100",
+            "transfer_rate > 1000",
+            "transfer_rate < 1000",
+            "duration < 100s",
+            "duration > 100s",
+            "mean_latency < 1s",
+            "p50_latency < 1s",
+            "requests_per_sec > 1",
+        ):
+            with self.subTest(expr=expr):
+                live, from_file = self.check(expr, stats, 10.0)
+                self.assertIsNotNone(live[1], expr)
+                self.assertAlmostEqual(live[1], from_file.actual, places=4, msg=expr)
+                self.assertEqual(live[2], from_file.passed, expr)
+
+    def test_a_single_sample_has_zero_stdev_on_both_paths(self):
+        live, from_file = self.check("stdev_latency <= 0s", stats_with([0.1], total=1), 10.0)
+        self.assertEqual(live[1], 0.0)
+        self.assertEqual(from_file.actual, 0)
+        self.assertTrue(live[2] and from_file.passed)
+
     def test_they_agree_on_tail_percentiles(self):
         for n, measured in ((100, False), (1000, True), (10000, True)):
             for expr in ("p99.9 < 500ms", "p99.99 < 500ms"):

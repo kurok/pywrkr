@@ -164,6 +164,84 @@ class TestParseThreshold(unittest.TestCase):
         self.assertEqual(th.metric, "avg_latency")
         self.assertAlmostEqual(th.value, 0.1)
 
+    def test_every_fail_on_metric_parses(self):
+        for name, expected in (
+            ("median_latency < 200ms", 0.2),
+            ("stdev_latency < 50ms", 0.05),
+            ("duration > 30s", 30.0),
+            ("total_requests >= 1000", 1000.0),
+            ("total_errors <= 5", 5.0),
+            ("total_bytes > 1024", 1024.0),
+            ("transfer_rate > 5000", 5000.0),
+        ):
+            with self.subTest(expr=name):
+                th = parse_threshold(name)
+                self.assertAlmostEqual(th.value, expected)
+                self.assertEqual(th.raw_expr, name)
+
+    def test_aliases_store_the_canonical_name(self):
+        for alias, canonical in (
+            ("mean_latency", "avg_latency"),
+            ("p50_latency", "p50"),
+            ("requests_per_sec", "rps"),
+        ):
+            with self.subTest(alias=alias):
+                unit = "ms" if canonical != "rps" else ""
+                th = parse_threshold(f"{alias} < 5{unit}")
+                self.assertEqual(th.metric, canonical)
+                self.assertEqual(th.raw_expr, f"{alias} < 5{unit}")
+
+    def test_unit_rules_for_non_latency_metrics(self):
+        for expr in (
+            "total_requests < 5ms",
+            "total_errors < 5s",
+            "total_bytes < 5%",
+            "transfer_rate < 5us",
+            "rps > 5%",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(ValueError) as ctx:
+                parse_threshold(expr)
+            self.assertIn("Invalid unit", str(ctx.exception))
+
+    def test_percent_is_optional_for_error_rate(self):
+        self.assertEqual(parse_threshold("error_rate < 1").value, 1.0)
+        self.assertEqual(parse_threshold("error_rate < 1%").value, 1.0)
+
+    def test_equality_for_counts_and_error_rate(self):
+        for expr in ("total_requests == 100", "total_errors == 0", "total_bytes == 0"):
+            with self.subTest(expr=expr):
+                self.assertEqual(parse_threshold(expr).operator, "==")
+        self.assertEqual(parse_threshold("error_rate == 0%").operator, "==")
+
+    def test_equality_is_rejected_elsewhere(self):
+        for expr in ("p95 == 300ms", "rps == 10", "duration == 30s", "transfer_rate == 5"):
+            with self.subTest(expr=expr), self.assertRaises(ValueError) as ctx:
+                parse_threshold(expr)
+            self.assertIn("'==' applies to counts and error_rate; use <= or >=", str(ctx.exception))
+
+    def test_unknown_metric_lists_names_aliases_and_operators(self):
+        with self.assertRaises(ValueError) as ctx:
+            parse_threshold("foo < 1")
+        msg = str(ctx.exception)
+        self.assertIn("Unknown metric 'foo' in --threshold 'foo < 1'", msg)
+        for name in (
+            "median_latency",
+            "transfer_rate",
+            "p99.99",
+            "mean_latency",
+            "requests_per_sec",
+        ):
+            self.assertIn(name, msg)
+        self.assertIn("Operators: <, <=, >, >=, ==", msg)
+        self.assertIn("step:<name> <metric> <op> <value>", msg)
+
+    def test_malformed_expression_says_what_is_expected(self):
+        with self.assertRaises(ValueError) as ctx:
+            parse_threshold("invalid threshold")
+        msg = str(ctx.exception)
+        self.assertIn("Invalid threshold expression: 'invalid threshold'", msg)
+        self.assertIn("Expected '<metric> <op> <value>[unit]'", msg)
+
 
 class TestParseThresholdUnitlessWarning(unittest.TestCase):
     """#174: a unitless latency threshold is still parsed as seconds, but must warn."""

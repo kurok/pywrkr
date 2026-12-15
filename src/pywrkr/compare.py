@@ -322,7 +322,8 @@ def parse_fail_on(expr: str) -> FailOn:
     if not is_known_metric(metric):
         raise ValueError(
             f"Unknown metric {match.group('metric')!r} in --fail-on {expr!r}. "
-            f"Known metrics: {', '.join(sorted(_METRICS))}, or step:<name>.<field>"
+            f"Known metrics: {', '.join(sorted(_METRICS))}; aliases: {', '.join(_ALIASES)}, "
+            "or step:<name>.<field>"
         )
 
     amount = float(match.group("value"))

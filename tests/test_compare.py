@@ -137,6 +137,8 @@ class TestParseFailOn(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             parse_fail_on("cpu_usage > +10%")
         self.assertIn("Unknown metric", str(ctx.exception))
+        for alias in ("mean_latency", "p50_latency", "requests_per_sec"):
+            self.assertIn(alias, str(ctx.exception))
 
     def test_time_unit_on_a_non_latency_metric(self):
         with self.assertRaises(ValueError) as ctx:
