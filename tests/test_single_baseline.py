@@ -44,6 +44,7 @@ from pywrkr.config import (
     WorkerStats,
 )
 from pywrkr.distributed import _recv_msg, _send_msg, _serialize_stats, run_master
+from pywrkr.main import main
 from pywrkr.multi_baseline import _save_skip_reason
 from pywrkr.multi_types import MultiUrlResult
 from pywrkr.reporting import (
@@ -260,8 +261,7 @@ def write_results(path: Path, p95: float, requests: int = 10) -> Path:
 
     The tests judge a regression against these, not against two measured runs, so
     the outcome does not depend on how fast the machine is: 1 microsecond is
-    slower than nothing a loopback run can match, 1000 seconds is slower than any
-    run can be.
+    faster than any loopback run, and 1000 seconds is slower than any.
     """
     stats = WorkerStats()
     stats.total_requests = requests
@@ -878,10 +878,52 @@ def test_baseline_glob_matching_an_existing_json_file_uses_its_earlier_content(
     assert p95_of(out_json) > 1e-5
 
 
+def _deny_reading(path: Path):
+    """Make compare.py's open() fail for *path* (chmod would not stop root)."""
+
+    def deny(name, *args, **kwargs):
+        if str(name) == str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return open(name, *args, **kwargs)
+
+    return patch("pywrkr.compare.open", deny, create=True)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_baseline_that_cannot_be_read_still_writes_json(mode, target, tmp_path, capsys):
+    path = write_results(tmp_path / "b.json", SLOW)
+    out_json = tmp_path / "out.json"
+    with _deny_reading(path):
+        _, code = _mode_run(
+            mode, target, tmp_path / "saved.json", baseline=str(path), json_output=str(out_json)
+        )
+    assert code == exit_codes.EXIT_FAILED
+    assert "b.json: cannot be read: Permission denied" in capsys.readouterr().err
+    assert json.loads(out_json.read_text())["total_requests"] > 0
+
+
+def test_unreadable_file_is_a_usage_error_in_compare(tmp_path, capsys):
+    path = write_results(tmp_path / "b.json", SLOW)
+    with (
+        _deny_reading(path),
+        patch.object(sys, "argv", ["pywrkr", "compare", str(path), str(path)]),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main()
+    assert exc.value.code == exit_codes.EXIT_USAGE
+    assert "cannot be read: Permission denied" in capsys.readouterr().err
+
+
+@posix_only
+def test_two_flags_may_share_a_device_or_pipe(tmp_path):
+    pipe = str(tmp_path / "pipe")
+    os.mkfifo(pipe)
+    for path in ("/dev/null", pipe):
+        check_baseline_paths(None, path, path)
+
+
 @pytest.mark.parametrize("mode", ["requests", "websocket"])
-def test_unreadable_baseline_keeps_its_code_and_json_is_still_written(
-    mode, target, tmp_path, capsys
-):
+def test_missing_baseline_keeps_its_code_and_json_is_still_written(mode, target, tmp_path, capsys):
     out_json = tmp_path / "out.json"
     _, code = _mode_run(
         mode,

@@ -917,7 +917,7 @@ because its numbers are complete. A file that did not exist is not created.
 
 **One file for two of these flags is refused.** The baseline is read before anything is written
 (including the `--json`, `--csv` and `--html-report` files), and `--baseline`, `--save-baseline`
-and `--json` must name three different files. The same file (also through `./`, a symlink or a
+and `--json` must name three different files (`/dev/null` and other devices may repeat). The same file (also through `./`, a symlink or a
 hard link) for any two exits `64` before any request is sent: the run would replace the baseline
 it is compared with, so the next run would pass, or `--json` would overwrite a baseline that
 `--save-baseline` decided to keep. To keep one file up to date, save to a new file and move it
@@ -1085,7 +1085,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
-| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
+| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. It must not be the same file as `results-file` (exit `64`). With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |

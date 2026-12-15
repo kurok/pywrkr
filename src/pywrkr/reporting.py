@@ -2073,8 +2073,12 @@ def _same_file(first: str, second: str) -> bool:
 
     The inode check (``os.path.samefile``) also sees a hard link and, on a
     case-insensitive filesystem, a name that differs only in case. It needs both
-    files to exist; before that, only the real paths are compared.
+    files to exist; before that, only the real paths are compared. A device or
+    pipe (``/dev/null``, a terminal) holds no earlier file that a write could
+    replace, so two flags may share it.
     """
+    if os.path.exists(first) and not os.path.isfile(first):
+        return False
     if os.path.realpath(first) == os.path.realpath(second):
         return True
     try:
