@@ -7,12 +7,16 @@ import hmac
 import json
 import os
 import socket
+import struct
+import tempfile
 import unittest
 from io import StringIO
 from unittest.mock import patch
 
+from pywrkr import distributed as _dist
 from pywrkr.config import (
     BenchmarkConfig,
+    Interrupt,
     LatencyBreakdown,
     Scenario,
     ScenarioStep,
@@ -24,6 +28,7 @@ from pywrkr.distributed import (
     _deserialize_config,
     _deserialize_stats,
     _recv_msg,
+    _send_flushed,
     _send_msg,
     _serialize_config,
     _serialize_stats,
@@ -906,3 +911,391 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# #423: an interrupt stops the workers; an interrupted worker marks the run
+# ---------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _result_msg(requests: int = 5, **extra) -> dict:
+    stats = WorkerStats()
+    stats.total_requests = requests
+    return {"type": "result", "stats": _serialize_stats(stats), "duration": 1.0, **extra}
+
+
+def _reset(writer: asyncio.StreamWriter) -> None:
+    """Close *writer* with an RST rather than a FIN."""
+    sock = writer.get_extra_info("socket")
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    writer.transport.abort()
+
+
+class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
+    """Master and worker halves of the stop protocol, against fake peers."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out_json = os.path.join(self.tmp.name, "m.json")
+        # Read when the master starts collecting, so it is patched for the whole test.
+        grace = patch("pywrkr.distributed.WORKER_STOP_GRACE_SECONDS", 0.5)
+        grace.start()
+        self.addCleanup(grace.stop)
+
+    async def _master(self, expect: int = 1, interrupt: Interrupt | None = None, **config_kw):
+        port = _free_port()
+        ready = asyncio.Event()
+        config = BenchmarkConfig(
+            url="http://127.0.0.1:9/", duration=30, json_output=self.out_json, **config_kw
+        )
+        task = asyncio.create_task(
+            run_master(config, "127.0.0.1", port, expect, ready=ready, interrupt=interrupt)
+        )
+        self.addAsyncCleanup(self._reap, task)
+        await asyncio.wait_for(ready.wait(), timeout=10)
+        return task, port
+
+    @staticmethod
+    async def _reap(task):
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
+    async def _finish(self, task, timeout: float = 15):
+        with patch("sys.stdout", new_callable=StringIO):
+            return await asyncio.wait_for(task, timeout=timeout)
+
+    # --- master side: the flag in a result -------------------------------------
+
+    async def test_result_without_interrupted_is_accepted(self):
+        task, port = await self._master()
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await _recv_msg(reader)
+        await _send_msg(writer, _result_msg(5))
+        stats, code = await self._finish(task)
+        writer.close()
+        self.assertEqual(stats.total_requests, 5)
+        self.assertNotEqual(code, 130)
+        with open(self.out_json) as f:
+            self.assertFalse(json.load(f)["interrupted"])
+
+    async def test_non_bool_interrupted_is_false(self):
+        for value in ("yes", 1, "true", None, [True]):
+            with self.subTest(value=value):
+                task, port = await self._master()
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                await _recv_msg(reader)
+                await _send_msg(writer, _result_msg(5, interrupted=value))
+                _, code = await self._finish(task)
+                writer.close()
+                self.assertNotEqual(code, 130)
+                with open(self.out_json) as f:
+                    self.assertFalse(json.load(f)["interrupted"])
+
+    async def test_an_interrupted_worker_marks_the_run_and_the_others_finish(self):
+        task, port = await self._master(expect=2)
+        conns = [await asyncio.open_connection("127.0.0.1", port) for _ in range(2)]
+        for reader, _ in conns:
+            await _recv_msg(reader)
+        await _send_msg(conns[0][1], _result_msg(3, interrupted=True))
+        await _send_msg(conns[1][1], _result_msg(4, interrupted=False))
+        stats, code = await self._finish(task)
+        for _, w in conns:
+            w.close()
+        self.assertEqual(code, 130)
+        self.assertEqual(stats.total_requests, 7)
+        with open(self.out_json) as f:
+            data = json.load(f)
+        self.assertTrue(data["interrupted"])
+        self.assertEqual(data["tags"]["workers_reported"], "2")
+
+    # --- master side: the stop --------------------------------------------------
+
+    async def test_stop_is_sent_and_late_partial_result_is_merged(self):
+        interrupt = Interrupt()
+        task, port = await self._master(interrupt=interrupt)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await _recv_msg(reader)
+        interrupt.interrupted.set()
+        # The worker answers only after it has read the stop.
+        stop = await asyncio.wait_for(_recv_msg(reader), timeout=5)
+        self.assertEqual(stop, {"type": "stop"})
+        await _send_msg(writer, _result_msg(42, interrupted=True))
+        stats, code = await self._finish(task)
+        writer.close()
+        self.assertEqual(code, 130)
+        self.assertEqual(stats.total_requests, 42)
+        with open(self.out_json) as f:
+            self.assertTrue(json.load(f)["interrupted"])
+
+    async def test_silent_worker_is_dropped_after_the_grace(self):
+        interrupt = Interrupt()
+        task, port = await self._master(interrupt=interrupt)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await _recv_msg(reader)
+        interrupt.interrupted.set()
+        with self.assertLogs("pywrkr.distributed", level="WARNING") as logs:
+            _, code = await self._finish(task)
+        writer.close()
+        self.assertEqual(code, 130)
+        self.assertTrue(any("did not stop" in line for line in logs.output), logs.output)
+
+    async def test_interrupt_before_config_sends_no_stop(self):
+        interrupt = Interrupt()
+        task, port = await self._master(expect=2, interrupt=interrupt)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.sleep(0)  # let the master admit it
+        interrupt.interrupted.set()
+        _, code = await self._finish(task)
+        self.assertEqual(code, 130)
+        # Nothing was sent: the connection just ends.
+        self.assertEqual(await asyncio.wait_for(reader.read(), timeout=5), b"")
+        writer.close()
+
+    async def test_interrupt_during_config_distribution(self):
+        interrupt = Interrupt()
+        real = _dist._shard_config_load
+
+        def _interrupting(*args, **kwargs):
+            interrupt.interrupted.set()  # lands as the first config is built and sent
+            return real(*args, **kwargs)
+
+        # Patched before the workers connect, so the master cannot start sooner.
+        shard = patch("pywrkr.distributed._shard_config_load", _interrupting)
+        shard.start()
+        self.addCleanup(shard.stop)
+        task, port = await self._master(expect=2, interrupt=interrupt)
+        conns = [await asyncio.open_connection("127.0.0.1", port) for _ in range(2)]
+        (first, _), (second, _) = conns
+        _, code = await self._finish(task)
+        # Only the worker that was sent a config gets the stop; the other just sees EOF.
+        self.assertEqual((await _recv_msg(first))["type"], "config")
+        self.assertEqual(await _recv_msg(first), {"type": "stop"})
+        self.assertEqual(await asyncio.wait_for(second.read(), timeout=5), b"")
+        self.assertEqual(code, 130)
+
+    async def test_worker_lost_before_config_does_not_crash_the_master(self):
+        task, port = await self._master()
+        sock = socket.create_connection(("127.0.0.1", port))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()  # RST
+        result = await self._finish(task)
+        self.assertIsNone(result)  # no results: the CLI exits 1
+
+    async def _interrupt_mid_result(self, **extra):
+        """Signal the master while a worker's result is half delivered."""
+        interrupt = Interrupt()
+        task, port = await self._master(interrupt=interrupt)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await _recv_msg(reader)
+        payload = json.dumps(_result_msg(5, **extra)).encode()
+        frame = len(payload).to_bytes(4, "big") + payload
+        writer.write(frame[: len(frame) // 2])
+        await writer.drain()
+        interrupt.interrupted.set()
+        self.assertEqual((await _recv_msg(reader))["type"], "stop")
+        writer.write(frame[len(frame) // 2 :])
+        await writer.drain()
+        stats, code = await self._finish(task)
+        writer.close()
+        self.assertEqual(stats.total_requests, 5)
+        with open(self.out_json) as f:
+            return code, json.load(f)["interrupted"]
+
+    async def test_signal_after_every_run_completed_is_not_an_interrupted_run(self):
+        code, interrupted = await self._interrupt_mid_result(interrupted=False)
+        self.assertNotEqual(code, 130)
+        self.assertFalse(interrupted)
+
+    async def test_signal_with_an_old_worker_still_counts_as_interrupted(self):
+        """An old worker's result does not say whether it was cut, so assume it was."""
+        self.assertEqual(await self._interrupt_mid_result(), (130, True))
+
+    # --- worker side ------------------------------------------------------------
+
+    async def test_send_flushed_waits_for_the_last_byte(self):
+        """A tail under drain()'s 64 KB mark must not be left to the bounded close."""
+        start_reading = asyncio.Event()
+
+        async def _peer(reader, writer):
+            writer.transport.pause_reading()
+            await start_reading.wait()
+            writer.transport.resume_reading()
+            while await reader.read(65536):
+                pass
+            writer.close()
+
+        port = await self._fake_master(_peer)
+        self.addCleanup(start_reading.set)  # a failure must not leave the peer waiting
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        self.addCleanup(writer.transport.abort)
+        settled = 0
+        while settled < 10:  # until the kernel takes no more; Linux may after a moment
+            if writer.transport.get_write_buffer_size():
+                settled += 1
+                await asyncio.sleep(0.02)
+            else:
+                settled = 0
+                writer.write(b"x" * 4096)
+                await asyncio.sleep(0)
+        self.assertLess(writer.transport.get_write_buffer_size(), 64 * 1024)
+        await asyncio.wait_for(writer.drain(), timeout=5)  # returns with a tail left
+        send = asyncio.create_task(_send_flushed(writer, {"type": "result"}))
+        done, _ = await asyncio.wait({send}, timeout=0.3)
+        self.assertFalse(done)
+        start_reading.set()
+        await asyncio.wait_for(send, timeout=10)
+        self.assertEqual(writer.transport.get_write_buffer_size(), 0)
+        writer.close()
+
+    async def test_interrupted_worker_does_not_hang_on_a_master_that_stops_reading(self):
+        config = self._worker_config()
+        release = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            await _send_msg(writer, {"type": "stop"})
+            writer.transport.pause_reading()
+            await release.wait()
+            writer.transport.abort()
+
+        port = await self._fake_master(_master)
+        self.addCleanup(release.set)  # a failure must not leave the peer waiting
+        with (
+            patch("sys.stdout", new_callable=StringIO),
+            patch("pywrkr.distributed._INTERRUPTED_SEND_TIMEOUT_SECONDS", 0.5),
+            patch("pywrkr.distributed._serialize_stats", return_value={"pad": "x" * 30_000_000}),
+            self.assertLogs("pywrkr.distributed", level="ERROR") as logs,
+        ):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
+        self.assertEqual(code, 130)
+        self.assertIn("could not send results to the master: it stopped reading", logs.output[-1])
+
+    async def _fake_master(self, handler):
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        self.addAsyncCleanup(self._close_server, server)
+        return server.sockets[0].getsockname()[1]
+
+    @staticmethod
+    async def _close_server(server):
+        server.close()
+        with contextlib.suppress(Exception):
+            await server.wait_closed()
+
+    @staticmethod
+    def _worker_config(**kw) -> BenchmarkConfig:
+        return BenchmarkConfig(url="http://127.0.0.1:9/", duration=30, timeout_sec=1, **kw)
+
+    async def test_worker_reset_mid_run_returns_1(self):
+        config = self._worker_config()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            _reset(writer)
+
+        port = await self._fake_master(_master)
+        with patch("sys.stdout", new_callable=StringIO):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
+        self.assertEqual(code, 1)
+
+    async def test_worker_ignores_unknown_messages(self):
+        config = self._worker_config()
+        config.duration = 1
+        received: list[dict] = []
+        got = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            await _send_msg(writer, {"type": "from-the-future", "x": 1})
+            await _send_msg(writer, [1, 2, 3])  # valid JSON, not an object
+            received.append(await _recv_msg(reader))
+            got.set()
+            writer.close()
+
+        port = await self._fake_master(_master)
+        with patch("sys.stdout", new_callable=StringIO):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
+        await asyncio.wait_for(got.wait(), timeout=5)
+        self.assertEqual(code, 0)
+        self.assertEqual(received[0]["type"], "result")
+        self.assertIs(received[0]["interrupted"], False)
+
+    async def test_worker_stops_on_stop_and_reports_interrupted(self):
+        config = self._worker_config()
+        received: list[dict] = []
+        got = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            await _send_msg(writer, {"type": "stop"})
+            received.append(await _recv_msg(reader))
+            got.set()
+            writer.close()
+
+        port = await self._fake_master(_master)
+        with patch("sys.stdout", new_callable=StringIO):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
+        await asyncio.wait_for(got.wait(), timeout=5)
+        self.assertEqual(code, 130)
+        self.assertIs(received[0]["interrupted"], True)
+        # The measured run, not the wall clock including teardown.
+        self.assertLess(received[0]["duration"], 10)
+
+    async def test_stop_with_progress_keeps_frames_intact(self):
+        config = self._worker_config()
+        frames: list[dict] = []
+        got = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(
+                writer,
+                {"type": "config", "config": _serialize_config(config), "progress_interval": 0.05},
+            )
+            stop_sent = False
+            while True:
+                msg = await _recv_msg(reader)  # raises on a corrupt frame
+                frames.append(msg)
+                if msg["type"] == "progress" and not stop_sent:
+                    await _send_msg(writer, {"type": "stop"})
+                    stop_sent = True
+                if msg["type"] == "result":
+                    break
+            got.set()
+            writer.close()
+
+        port = await self._fake_master(_master)
+        with patch("sys.stdout", new_callable=StringIO):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=20)
+        await asyncio.wait_for(got.wait(), timeout=5)
+        self.assertEqual(code, 130)
+        self.assertEqual(frames[-1]["type"], "result")
+        self.assertTrue(all(f["type"] in ("progress", "result") for f in frames))
+
+    async def test_local_interrupt_marks_the_result_and_exits_130(self):
+        config = self._worker_config()
+        interrupt = Interrupt()
+        received: list[dict] = []
+        got = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            interrupt.interrupted.set()  # as a SIGINT on the worker would
+            received.append(await _recv_msg(reader))
+            got.set()
+            writer.close()
+
+        port = await self._fake_master(_master)
+        with patch("sys.stdout", new_callable=StringIO):
+            code = await asyncio.wait_for(
+                run_worker_node("127.0.0.1", port, interrupt=interrupt), timeout=15
+            )
+        await asyncio.wait_for(got.wait(), timeout=5)
+        self.assertEqual(code, 130)
+        self.assertIs(received[0]["interrupted"], True)
