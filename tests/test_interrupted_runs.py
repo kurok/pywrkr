@@ -558,3 +558,17 @@ def test_run_in_a_worker_thread_installs_no_handlers() -> None:
     t.join(30)
     assert not errors, errors
     assert result and result[0][1] == 0
+
+
+def test_csv_without_latencies_is_not_a_write_failure(tmp_path):
+    """An empty run writes no CSV, but that must not count as a failed output."""
+    from io import StringIO
+
+    from pywrkr.config import BenchmarkConfig, WorkerStats
+    from pywrkr.reporting import _write_output_files
+
+    config = BenchmarkConfig(url="http://127.0.0.1:1/", csv_output=str(tmp_path / "out.csv"))
+    out = StringIO()
+    ok = _write_output_files(WorkerStats(), 1.0, 1, 0.0, config, file=out)
+    assert ok is True
+    assert "CSV percentile data written" not in out.getvalue()

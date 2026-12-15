@@ -2567,15 +2567,16 @@ def _write_output_files(
     ok = True
 
     if config.csv_output:
-        if write_output(
+        if not write_output(
             "CSV percentile data",
             config.csv_output,
             lambda: write_csv_output(config.csv_output, stats),
-        ) and any(math.isfinite(x) for x in stats.latencies):
-            # write_csv_output writes nothing without latency samples.
-            print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
-        else:
+        ):
             ok = False
+        elif any(math.isfinite(x) for x in stats.latencies):
+            # write_csv_output writes nothing without latency samples, so only
+            # report a file that exists; an empty run is not a write failure.
+            print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
 
     if config.json_output:
         results = build_results_dict(
