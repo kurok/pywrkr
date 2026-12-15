@@ -537,3 +537,24 @@ def test_setup_failure_leaves_no_relay_task(users: int | None) -> None:
 
     with Target() as target:
         assert asyncio.run(go()) == []
+
+
+def test_run_in_a_worker_thread_installs_no_handlers() -> None:
+    """add_signal_handler raises RuntimeError off the main thread; the run must still work."""
+    result: list[tuple] = []
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            with Target() as target:
+                result.append(
+                    asyncio.run(pywrkr.workers.run_benchmark(_config(target, duration=1)))
+                )
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(30)
+    assert not errors, errors
+    assert result and result[0][1] == 0

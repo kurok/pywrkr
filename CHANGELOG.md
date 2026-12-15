@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A run no longer drops the caller's signal handlers: after `run_benchmark`/`run_user_simulation` installs its SIGINT/SIGTERM handlers and removes them, the previous ones are restored (they used to be reset to `default_int_handler` and `SIG_DFL`, which lost a library caller's own SIGTERM handler and `asyncio.Runner`'s Ctrl-C handler). Follow-up to #397. (#389)
-- A distributed master interrupted before any worker finished now writes the zero-request report and the `--json`/`--csv`/`--html-report` files with `interrupted: true` before exiting 130, as the README says; it used to write nothing. (#389)
+- A distributed master interrupted before any worker finished now writes the zero-request report and the `--json`/`--html-report` files with `interrupted: true` before exiting 130, as the README says; it used to write nothing. (#389)
 - A failure while setting up a run (for example in backend creation) no longer leaves the interrupt relay task running. (#389)
 - `--url-file` JSON now records the real `connections` (or `-u` users) on each endpoint, which was always `0`, and a `config` block per endpoint plus a shared top-level `config` without `url` and `url_host`. `schema_version` stays 1. (#399)
 - **Breaking:** `compare` and `--baseline` (including `summary --baseline` and `summary --fail-on`) now reject a `--url-file` result with exit 64 and a message naming `jq '.endpoints[i]'`, instead of comparing the summed totals as if they were one run. Extract the endpoint to compare. Plain `summary` still accepts such a file, so the GitHub Action is unaffected unless its `baseline` or `fail-on` inputs are set together with `--url-file`. (#399)

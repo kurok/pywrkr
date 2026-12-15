@@ -2571,7 +2571,8 @@ def _write_output_files(
             "CSV percentile data",
             config.csv_output,
             lambda: write_csv_output(config.csv_output, stats),
-        ):
+        ) and any(math.isfinite(x) for x in stats.latencies):
+            # write_csv_output writes nothing without latency samples.
             print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
         else:
             ok = False

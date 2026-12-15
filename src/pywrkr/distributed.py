@@ -1226,9 +1226,10 @@ async def _report_interrupted_without_results(
 ) -> tuple[WorkerStats, int]:
     """Report an interrupted master that has no worker results.
 
-    Writes the zero-request report and the ``--json``/``--csv``/``--html-report``
-    files with ``interrupted: true``, then returns exit code 130, so the outputs
-    exist exactly as they do when some workers had finished.
+    Writes the zero-request report and the ``--json``/``--html-report`` files
+    with ``interrupted: true``, then returns exit code 130, so the outputs exist
+    as they do when some workers had finished. ``--csv`` needs latency samples,
+    so none is written.
     """
     stats = WorkerStats()
     report_config = replace(
@@ -1579,7 +1580,9 @@ async def run_master(
 
     if not all_stats:
         if interrupted:
-            logger.warning("Master: interrupted before any worker finished; nothing to report.")
+            logger.warning(
+                "Master: interrupted before any worker finished; reporting an empty run."
+            )
             return await _report_interrupted_without_results(config, expect_workers)
         logger.error("Master: no results received from workers.")
         return None

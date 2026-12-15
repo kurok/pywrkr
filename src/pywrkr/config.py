@@ -1444,10 +1444,14 @@ class Interrupt:
             with contextlib.suppress(Exception):
                 previous[sig] = signal.getsignal(sig)
             # NotImplementedError: no signal support on this loop (Windows).
-            with contextlib.suppress(NotImplementedError):
+            # RuntimeError: not the main thread (a library run in a worker
+            # thread); signals cannot be handled there, so none are installed.
+            with contextlib.suppress(NotImplementedError, RuntimeError):
                 loop.add_signal_handler(sig, self.handle_signal)
 
         def _uninstall() -> None:
+            if threading.current_thread() is not threading.main_thread():
+                return
             for sig in signums:
                 with contextlib.suppress(Exception):
                     loop.remove_signal_handler(sig)

@@ -2136,7 +2136,10 @@ async def _run_master_with_signals(
         )
     finally:
         watcher.cancel()
-        uninstall()
+        # The handlers are left in place: this process exits right after the
+        # master returns, and putting the default SIGINT handler back would let
+        # a late second Ctrl-C kill it with a traceback (exit -2) instead of 130.
+        del uninstall
 
 
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
