@@ -153,11 +153,14 @@ runs:
       env:
         PYWRKR_URL: ${{ inputs.url }}
         PYWRKR_ARGS: ${{ inputs.args }}
+        BASELINE: ${{ inputs.baseline }}
         RESULTS_FILE: ${{ inputs.results-file }}
         SAVE_BASELINE: ${{ inputs.save-baseline }}
         HTML_REPORT: ${{ inputs.html-report }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        "$PYWRKR_PY" "$ACTION_PATH/action/check_baseline.py"
         CMD=("$PYWRKR_BIN")
         if [ -n "$PYWRKR_URL" ]; then CMD+=("$PYWRKR_URL"); fi
         # shlex, not the shell: `args` must never be re-parsed as code.

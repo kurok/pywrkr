@@ -148,4 +148,27 @@ jobs:
         run: |
           set -euo pipefail
           test "$OUTCOME" = "failure"
+
+      # 5. Same file for baseline and save-baseline must fail before any request.
+      - name: Refuse identical baseline and save-baseline paths
+        id: self_compare
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:8123/
+          args: -d 2 -c 4
+          version: local
+          baseline: baseline.json
+          save-baseline: baseline.json
+          results-file: self-compare.json
+          summary-file: self-compare.md
+          job-summary: "false"
+
+      - name: Check self-compare was refused without overwriting baseline
+        env:
+          OUTCOME: ${{ steps.self_compare.outcome }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "failure"
+          test ! -e self-compare.json
           test "$VERDICT" = "threshold"
