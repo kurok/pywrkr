@@ -1276,6 +1276,13 @@ class TestAveragedBaselineUnion(unittest.TestCase):
                     code, _, _ = self._run_compare([pattern, path, "--strict-config"])
                     self.assertEqual(code, EXIT_FAILED)
 
+    def test_field_recorded_only_in_the_third_file_is_compared(self):
+        docs = [variant(), variant(), variant(**{"config.keep_alive": True})]
+        self.assertEqual(
+            self._warnings(docs, variant(**{"config.keep_alive": False})),
+            ["keep_alive: baseline True vs current False"],
+        )
+
     def test_null_threads_is_not_a_baseline_value(self):
         none_doc = variant(**{"config.threads": None})
         four_doc = variant(**{"config.threads": 4})
