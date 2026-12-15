@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from pywrkr.compare import EXIT_USAGE
 from pywrkr.main import (
     _build_compare_parser,
     _build_har_import_parser,
@@ -364,16 +365,71 @@ class TestScenarioValidation:
         finally:
             os.unlink(path)
 
-    def test_invalid_scenario_file(self):
-        """Line 687-688: invalid scenario JSON."""
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            f.write("not json")
-            path = f.name
-        try:
-            with pytest.raises(SystemExit):
-                _parse(["--scenario", path])
-        finally:
-            os.unlink(path)
+    @pytest.mark.parametrize(
+        "filename, content, details",
+        [
+            ("broken.json", '{"steps": [', ("line 1", "column 12")),
+            ("broken.yaml", "steps: [\n", ("YAML", "line 2", "column 1")),
+            ("broken.yml", "steps: \x00", ("YAML",)),
+            ("notes.txt", "steps: [\n", ("JSON", "line 1", "YAML", "line 2")),
+            ("plain.txt", "just notes", ("JSON/YAML object", "str")),
+            ("date.yaml", "steps: 2024-13-45\n", ("YAML", "month")),
+            ("binary.json", b"\xff\xfe\x00", ("not UTF-8 text",)),
+            ("binary.txt", b"\xff\xfe\x00", ("not UTF-8 text",)),
+        ],
+    )
+    def test_invalid_scenario_file(self, tmp_path, capsys, filename, content, details):
+        path = tmp_path / filename
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        with pytest.raises(SystemExit) as exc:
+            _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        err = capsys.readouterr().err
+        assert "Traceback" not in err
+        assert len(err.splitlines()) == 1
+        assert str(path) in err
+        for detail in details:
+            assert detail in err
+
+    def test_scenario_fallback_without_pyyaml(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setitem(sys.modules, "yaml", None)
+        path = tmp_path / "scenario.conf"
+        path.write_text("steps: [\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        err = capsys.readouterr().err
+        assert len(err.splitlines()) == 1
+        assert str(path) in err
+        assert "JSON" in err
+        assert "pywrkr[yaml]" in err
+
+    def test_yaml_scenario_without_pyyaml(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setitem(sys.modules, "yaml", None)
+        path = tmp_path / "scenario.yaml"
+        path.write_text("steps: []\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        assert "pywrkr[yaml]" in capsys.readouterr().err
+
+    def test_unreadable_scenario_file(self, tmp_path, capsys):
+        path = tmp_path / "scenario.json"
+        path.write_text("{}", encoding="utf-8")
+        # Patched, not chmod: root can read a mode-000 file.
+        with patch(
+            "builtins.open", side_effect=PermissionError(13, "Permission denied", str(path))
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _parse(["--scenario", str(path)])
+
+        assert exc.value.code == EXIT_USAGE
+        err = capsys.readouterr().err
+        assert "Invalid --scenario" in err
+        assert str(path) in err
 
     def test_scenario_file_not_found(self):
         """Line 685-688: missing scenario file."""
