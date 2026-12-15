@@ -199,7 +199,7 @@ def render_markdown(
         if comparison.verdicts:
             lines.append("")
             for verdict in comparison.verdicts:
-                mark = "❌" if verdict.regressed else "✅"
+                mark = {"pass": "✅", "fail": "❌", "unknown": "⚠️"}[verdict.status]
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
     for err in results.get("export_errors") or ():
@@ -228,6 +228,12 @@ def _verdict_line(
     if breached:
         return f"**Failed:** {len(breached)} threshold(s) breached."
     if regressed:
+        unknown = comparison.unevaluated if comparison is not None else 0
+        if unknown:
+            return (
+                f"**Failed:** {unknown} baseline rule(s) could not be evaluated "
+                "(metric missing from a run)."
+            )
         return "**Failed:** performance regressed against the baseline."
     if outcomes or comparison is not None:
         return "**Passed:** all checks green."

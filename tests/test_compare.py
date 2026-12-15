@@ -259,18 +259,64 @@ class TestCompareMath(unittest.TestCase):
         )
         self.assertTrue(report.regressed)
 
-    def test_zero_baseline_skips_relative_rule(self):
+    def test_zero_to_nonzero_fires_a_relative_rule_in_its_direction(self):
         base = variant(total_errors=0)
         report = compare_results(
             base, variant(total_errors=5), [parse_fail_on("error_rate > +10%")]
         )
-        self.assertFalse(report.regressed)
-        self.assertIn("undefined", report.verdicts[0].reason)
+        verdict = report.verdicts[0]
+        self.assertTrue(verdict.evaluated)
+        self.assertTrue(verdict.regressed)
+        self.assertEqual(verdict.status, "fail")
+        self.assertIn("+inf%", verdict.reason)
 
-    def test_missing_metric_skips_rule(self):
-        report = compare_results(BASE, BASE, [parse_fail_on("p99.9 > +10%")])
+    def test_zero_to_nonzero_in_the_other_direction_passes(self):
+        base = variant(total_errors=0)
+        report = compare_results(
+            base, variant(total_errors=5), [parse_fail_on("error_rate < -10%")]
+        )
+        self.assertTrue(report.verdicts[0].evaluated)
         self.assertFalse(report.regressed)
-        self.assertIn("missing", report.verdicts[0].reason)
+
+    def test_zero_to_zero_is_no_change(self):
+        base = variant(total_errors=0)
+        report = compare_results(base, base, [parse_fail_on("error_rate > +10%")])
+        verdict = report.verdicts[0]
+        self.assertTrue(verdict.evaluated)
+        self.assertFalse(verdict.regressed)
+        self.assertIn("+0.00%", verdict.reason)
+
+    def test_missing_metric_fails_the_rule(self):
+        report = compare_results(BASE, BASE, [parse_fail_on("p99.9 > +10%")])
+        verdict = report.verdicts[0]
+        self.assertTrue(report.regressed)
+        self.assertEqual(report.exit_code, EXIT_REGRESSION)
+        self.assertFalse(verdict.evaluated)
+        self.assertEqual(verdict.status, "unknown")
+        self.assertIn("not evaluated", verdict.reason)
+        self.assertIn("missing from the baseline run", verdict.reason)
+
+    def test_metric_missing_from_the_current_run(self):
+        current = json.loads(json.dumps(BASE))
+        del current["percentiles"]["p95"]
+        report = compare_results(BASE, current, [parse_fail_on("p95 > +10%")])
+        self.assertTrue(report.regressed)
+        self.assertIn("missing from the current run", report.verdicts[0].reason)
+
+    def test_missing_step_names_the_steps_the_run_has(self):
+        current = variant()
+        current["step_stats"] = {"login": {"count": 5, "mean": 0.01}}
+        report = compare_results(BASE, current, [parse_fail_on("step:checkout.mean > +20ms")])
+        verdict = report.verdicts[0]
+        self.assertFalse(verdict.evaluated)
+        self.assertIn("missing from the current run", verdict.reason)
+        self.assertIn("login", verdict.reason)
+
+    def test_run_without_steps_says_none(self):
+        current = variant()
+        del current["step_stats"]
+        report = compare_results(BASE, current, [parse_fail_on("step:checkout.mean > +20ms")])
+        self.assertIn("steps in that run: none", report.verdicts[0].reason)
 
     def test_identical_runs_produce_zero_deltas(self):
         report = compare_results(BASE, json.loads(json.dumps(BASE)), [parse_fail_on("p95 > +0.1%")])
@@ -486,8 +532,41 @@ class TestRendering(unittest.TestCase):
 
     def test_json_is_valid_with_missing_metrics(self):
         payload = json.loads(self._render("json", rules=("p99.9 > +10%",)))
-        self.assertFalse(payload["regressed"])
+        self.assertTrue(payload["regressed"])
+        self.assertEqual(payload["exit_code"], EXIT_REGRESSION)
+        self.assertEqual(payload["rules"][0]["status"], "unknown")
         self.assertIn("missing", payload["rules"][0]["reason"])
+        self.assertEqual(payload["schema_version"], SCHEMA_VERSION)
+
+    def test_json_status_for_pass_and_fail(self):
+        failed = json.loads(self._render("json"))
+        self.assertEqual(failed["rules"][0]["status"], "fail")
+        passed = json.loads(self._render("json", current=json.loads(json.dumps(BASE))))
+        self.assertEqual(passed["rules"][0]["status"], "pass")
+
+    def test_json_zero_baseline_stays_valid(self):
+        report = compare_results(
+            variant(total_errors=0), variant(total_errors=5), [parse_fail_on("error_rate > +10%")]
+        )
+        out = StringIO()
+        render_report(report, "json", file=out)
+        self.assertEqual(json.loads(out.getvalue())["rules"][0]["status"], "fail")
+
+    def test_table_marks_an_unevaluated_rule(self):
+        text = self._render("table", rules=("p99.9 > +10%",))
+        self.assertIn("[UNKNOWN] p99.9 > +10%", text)
+        self.assertIn("REGRESSION: 1 of 1 rule(s) could not be evaluated", text)
+        self.assertNotIn("OK:", text)
+
+    def test_table_counts_fired_and_unevaluated_rules(self):
+        text = self._render("table", rules=("p95 > +10%", "p99.9 > +10%"))
+        self.assertIn("REGRESSION: 1 of 2 rule(s) fired, 1 could not be evaluated", text)
+
+    def test_markdown_marks_an_unevaluated_rule(self):
+        text = self._render("markdown", rules=("p99.9 > +10%",))
+        self.assertIn("⚠️ `p99.9 > +10%`", text)
+        self.assertIn("1 rule(s) could not be evaluated", text)
+        self.assertNotIn("No regression", text)
 
 
 class TestFormatValue(unittest.TestCase):
@@ -544,6 +623,34 @@ class TestCompareSubcommand(unittest.TestCase):
         code, out, _ = self._run([self.base_path, current, "--fail-on", "p95 > +10%"])
         self.assertEqual(code, 0)
         self.assertIn("OK:", out)
+
+    def test_step_rule_against_runs_without_steps_exits_3(self):
+        bare = variant()
+        del bare["step_stats"]
+        base = write_json(bare, self.tmp.name)
+        current = write_json(bare, self.tmp.name)
+        code, out, _ = self._run([base, current, "--fail-on", "step:checkout.mean > +20ms"])
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("[UNKNOWN]", out)
+        self.assertIn("could not be evaluated", out)
+        self.assertNotIn("OK:", out)
+
+    def test_metric_missing_from_current_exits_3(self):
+        bare = variant()
+        del bare["percentiles"]["p95"]
+        current = write_json(bare, self.tmp.name)
+        code, out, _ = self._run([self.base_path, current, "--fail-on", "p95 > +10%"])
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("missing from the current run", out)
+
+    def test_a_passing_rule_does_not_hide_an_unevaluated_one(self):
+        current = write_json(BASE, self.tmp.name)
+        code, out, _ = self._run(
+            [self.base_path, current, "--fail-on", "p95 > +10%", "--fail-on", "p99.9 > +10%"]
+        )
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("[PASS] p95", out)
+        self.assertIn("[UNKNOWN] p99.9", out)
 
     def test_no_rules_exits_0(self):
         current = write_json(variant(**{"percentiles.p95": 1.0}), self.tmp.name)
@@ -808,6 +915,24 @@ class TestBaselineGateIntegration(AioHTTPTestCase):
         self.assertEqual(code, 0)
         self.assertIn("OK:", out.getvalue())
         self.assertIn("OK:", out.getvalue())
+
+    async def test_unmeasured_rule_exits_3(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        baseline_path = os.path.join(tmp.name, "baseline.json")
+        self._write_fast_baseline(baseline_path)
+
+        out = StringIO()
+        with patch("sys.stdout", out):
+            _, code = await pywrkr.run_benchmark(
+                self._config(
+                    baseline=baseline_path,
+                    fail_on=[parse_fail_on("step:checkout.mean > +20ms")],
+                )
+            )
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("[UNKNOWN]", out.getvalue())
+        self.assertNotIn("OK:", out.getvalue())
 
     async def test_baseline_vanishing_mid_run_exits_1(self):
         out = StringIO()

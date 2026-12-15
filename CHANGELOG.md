@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** command-line usage errors now exit 64 (sysexits EX_USAGE) instead of 2, so 2 means only a breached `--threshold` or an unsustainable `--autofind`. `compare`, `summary`, `har-import`, `openapi-import` and bad referenced inputs (`--baseline`, `--ca-bundle`, a missing output directory, HAR/OpenAPI files) also move from 1 to 64. To upgrade, treat 64 as "fix the command" in CI scripts that check `$?`. `compare --strict-config` with differing configs, and a `--baseline` that is missing when the run ends, stay 1. The GitHub Action's `verdict` for a `summary` usage error changes from `error` to `usage-error`. (#371)
 
+### Fixed
+
+- **Breaking:** a `--fail-on` rule that cannot be evaluated now fails with exit 3. `pywrkr compare a.json b.json --fail-on 'step:checkout.mean > +20ms'` against runs with no `checkout` step used to print `[PASS] ... skipped` and `OK: all 1 rule(s) passed`, and exit 0; the same happened when a metric such as p95 was missing from a run. It now prints `[UNKNOWN]`, says how many rules could not be evaluated, and exits 3 (for a `step:` rule it lists the steps that run does have). This applies to `compare`, `summary` and the run-time `--baseline`/`--fail-on` gate, and a CI job that was green only because nothing was checked will turn red. It completes what the #213 entry claimed for `--fail-on`; `--threshold` already failed on an unmeasured metric. A relative rule against a baseline of 0 is no longer skipped: 0 to 0 is `+0.00%` and passes, and 0 to a non-zero value is `+inf%` or `-inf%` and fires when it goes in the rule's direction. (#379)
+
+### Added
+
+- `Verdict.evaluated` (default `True`) and `Verdict.status`, and a `status` field (`"pass"`, `"fail"` or `"unknown"`) on each entry of `rules` in `compare --format json`. An unevaluated rule has `evaluated=False`, `regressed=True` and `status` `"unknown"`. `schema_version` stays 1. The Markdown output and the `summary` report mark such a rule with ⚠️. (#379)
+
 ## [3.0.0] - 2026-12-14
 
 ### Fixed

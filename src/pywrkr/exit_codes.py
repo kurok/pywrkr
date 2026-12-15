@@ -13,7 +13,7 @@ Code  Meaning
       crash, an output that became unwritable, ...)
 2     A ``--threshold`` was breached, or ``--autofind`` found no
       sustainable load
-3     A ``--fail-on`` baseline regression fired
+3     A ``--fail-on`` rule fired or could not be evaluated
 4     Only the OTel/Prometheus export failed; the benchmark itself was
       clean
 64    Invalid command line (sysexits ``EX_USAGE``): a bad flag or value,

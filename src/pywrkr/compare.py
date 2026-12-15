@@ -16,6 +16,7 @@ from __future__ import annotations
 import glob
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -531,6 +532,16 @@ class Verdict:
     delta: MetricDelta
     regressed: bool
     reason: str
+    #: False when the rule could not be checked because a run lacks the metric.
+    #: Such a verdict has ``regressed=True`` too: an unchecked gate fails.
+    evaluated: bool = True
+
+    @property
+    def status(self) -> str:
+        """``"pass"``, ``"fail"`` or ``"unknown"`` (could not be evaluated)."""
+        if not self.evaluated:
+            return "unknown"
+        return "fail" if self.regressed else "pass"
 
 
 @dataclass
@@ -546,6 +557,11 @@ class ComparisonReport:
     @property
     def regressed(self) -> bool:
         return any(v.regressed for v in self.verdicts)
+
+    @property
+    def unevaluated(self) -> int:
+        """How many rules could not be evaluated."""
+        return sum(1 for v in self.verdicts if not v.evaluated)
 
     @property
     def exit_code(self) -> int:
@@ -568,22 +584,26 @@ def _build_delta(baseline: dict, current: dict, metric: str) -> MetricDelta:
     )
 
 
-def _evaluate(rule: FailOn, delta: MetricDelta) -> Verdict:
+def _evaluate(
+    rule: FailOn, delta: MetricDelta, side_doc: "dict[str, dict] | None" = None
+) -> Verdict:
     before, after = delta.baseline, delta.current
     if before is None or after is None:
-        missing = "baseline" if before is None else "current"
-        return Verdict(rule, delta, False, f"skipped: {rule.metric} missing from the {missing} run")
+        side = "baseline" if before is None else "current"
+        reason = f"not evaluated: {rule.metric} missing from the {side} run"
+        if _split_step_metric(rule.metric) is not None and side_doc is not None:
+            steps = [m for m in known_metrics(side_doc[side]) if m.startswith(_STEP_PREFIX)]
+            names = sorted({m[len(_STEP_PREFIX) :].rsplit(".", 1)[0] for m in steps})
+            reason += f" (steps in that run: {', '.join(names) if names else 'none'})"
+        return Verdict(rule, delta, True, reason, evaluated=False)
 
     absolute = after - before
     if rule.relative:
         if before == 0:
-            return Verdict(
-                rule,
-                delta,
-                False,
-                f"skipped: baseline {rule.metric} is 0, so a relative change is undefined",
-            )
-        observed = absolute / abs(before) * 100
+            # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
+            observed = 0.0 if absolute == 0 else math.copysign(math.inf, absolute)
+        else:
+            observed = absolute / abs(before) * 100
         rendered = f"{observed:+.2f}%"
     else:
         observed = absolute
@@ -609,7 +629,13 @@ def compare_results(
         baseline_runs=int(baseline.get("baseline_runs", 1) or 1),
     )
     for rule in rules or []:
-        report.verdicts.append(_evaluate(rule, _build_delta(baseline, current, rule.metric)))
+        report.verdicts.append(
+            _evaluate(
+                rule,
+                _build_delta(baseline, current, rule.metric),
+                {"baseline": baseline, "current": current},
+            )
+        )
     return report
 
 
@@ -689,12 +715,20 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
     if report.verdicts:
         print(file=file)
         for verdict in report.verdicts:
-            mark = "FAIL" if verdict.regressed else "PASS"
+            mark = {"pass": "PASS", "fail": "FAIL", "unknown": "UNKNOWN"}[verdict.status]
             print(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}", file=file)
         print(file=file)
         if report.regressed:
-            failed = sum(1 for v in report.verdicts if v.regressed)
-            print(f"  REGRESSION: {failed} of {len(report.verdicts)} rule(s) fired", file=file)
+            total = len(report.verdicts)
+            unknown = report.unevaluated
+            fired = sum(1 for v in report.verdicts if v.regressed) - unknown
+            if fired:
+                summary = f"{fired} of {total} rule(s) fired"
+                if unknown:
+                    summary += f", {unknown} could not be evaluated"
+            else:
+                summary = f"{unknown} of {total} rule(s) could not be evaluated"
+            print(f"  REGRESSION: {summary}", file=file)
         else:
             print(f"  OK: all {len(report.verdicts)} rule(s) passed", file=file)
 
@@ -717,13 +751,19 @@ def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
     if report.verdicts:
         print(file=file)
         for verdict in report.verdicts:
-            mark = "❌" if verdict.regressed else "✅"
+            mark = {"pass": "✅", "fail": "❌", "unknown": "⚠️"}[verdict.status]
             print(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}", file=file)
         print(file=file)
-        print(
-            "**Regression detected.**" if report.regressed else "**No regression detected.**",
-            file=file,
-        )
+        if report.unevaluated:
+            print(
+                f"**Regression detected.** {report.unevaluated} rule(s) could not be evaluated.",
+                file=file,
+            )
+        else:
+            print(
+                "**Regression detected.**" if report.regressed else "**No regression detected.**",
+                file=file,
+            )
 
 
 def _round(value: "float | None") -> "float | None":
@@ -757,6 +797,7 @@ def _render_json(report: ComparisonReport, file: TextIO) -> None:
                 "expression": v.rule.raw,
                 "metric": v.rule.metric,
                 "regressed": v.regressed,
+                "status": v.status,
                 "reason": v.reason,
             }
             for v in report.verdicts
