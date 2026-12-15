@@ -8,7 +8,7 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
-from pywrkr import workers
+import pywrkr.workers as workers
 from pywrkr.api import build_result
 
 
