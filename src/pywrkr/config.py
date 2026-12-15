@@ -611,6 +611,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.total_requests += ws.total_requests
         merged.total_bytes += ws.total_bytes
         merged.errors += ws.errors
+        merged.crashed_workers += ws.crashed_workers
         merged.content_length_errors += ws.content_length_errors
         merged.extract_failures += ws.extract_failures
         merged.template_errors += ws.template_errors
@@ -840,6 +841,8 @@ class WorkerStats:
     # every downstream consumer (JSON, HTML, compare, exporters) reaches WS
     # metrics through the same WorkerStats it already handles.
     ws: "WsStats | None" = None
+    # Unexpected HTTP worker task exits, separate from request errors.
+    crashed_workers: int = 0
 
 
 @dataclass

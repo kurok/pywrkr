@@ -225,8 +225,9 @@ expression strings (`"p95 < 300ms"`) as well as parsed objects.
 
 `Result` exposes `total_requests`, `total_errors`, `error_rate`, `requests_per_sec`, `duration`,
 `total_bytes`, `latency`, `percentiles`, `status_codes`, `error_types`, `http_versions`,
-`rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `all_failed`, `exit_code`, and the raw `stats`.
-`passed` covers thresholds only; for the CLI's verdict (which also fails a run where every request failed) use `exit_code`.
+`rps_timeline`, `rps_per_second`, `steps`, `thresholds`, `passed`, `all_failed`, `crashed_workers`, `exit_code`, and the raw `stats`.
+`passed` covers thresholds only; for the runner's overall verdict (which also fails a run where every request failed or a worker crashed) use `exit_code`.
+`crashed_workers` counts unexpected worker task exits separately from HTTP request errors; it is runtime metadata, not a JSON report field.
 
 **`result.to_dict()` is exactly what `--json` writes** — same schema, same `schema_version`, same keys (`started_at`, `pywrkr_version`, `successful_requests`, …) — so a
 result can be fed straight to `pywrkr compare`, a dashboard, or a golden file. `to_json()`
