@@ -16,9 +16,8 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Sequence, TextIO
+from typing import Sequence, TextIO
 
 from pywrkr.compare import (
     SCHEMA_VERSION,
@@ -32,10 +31,8 @@ from pywrkr.compare import (
 )
 from pywrkr.config import BenchmarkConfig, loggable_url
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_REGRESSION, combine_exit_codes
+from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import all_requests_failed, build_multi_url_json
-
-if TYPE_CHECKING:  # multi_url imports this module
-    from pywrkr.multi_url import MultiUrlResult, UrlEntry
 
 _GLOB_CHARS = "*?["
 
@@ -51,12 +48,12 @@ def endpoint_key(method: str, url: str) -> str:
     return f"{method.upper()} {loggable_url(url, keep_query_names=True)}"
 
 
-def _entry_keys(entries: "Sequence[UrlEntry]") -> list[str]:
+def _entry_keys(entries: Sequence[UrlEntry]) -> list[str]:
     return [endpoint_key(e.method, e.url) for e in entries]
 
 
 def check_multi_url_baseline(
-    entries: "Sequence[UrlEntry]",
+    entries: Sequence[UrlEntry],
     baseline: "str | None",
     save_baseline: "str | None",
 ) -> None:
@@ -77,8 +74,8 @@ def check_multi_url_baseline(
         )
     if baseline and save_baseline and os.path.realpath(baseline) == os.path.realpath(save_baseline):
         raise ValueError(
-            "--baseline and --save-baseline name the same file; with --url-file the run "
-            "would be compared with itself. Save to a different file"
+            "--baseline and --save-baseline name the same file; the run would overwrite "
+            "the baseline it is compared with. Save to a different file"
         )
     seen: dict[str, int] = {}
     for number, key in enumerate(_entry_keys(entries), 1):
@@ -117,6 +114,17 @@ def load_multi_baseline(path: str) -> dict:
             raise ResultsError(
                 f"{path}: endpoint #{number} lacks 'method', 'url' or 'total_requests'; "
                 "it does not look like pywrkr --url-file output"
+            )
+        if entry["method"].upper() not in HTTP_METHODS:
+            # The value is not echoed: a hand-edited file must not print arbitrary text.
+            raise ResultsError(f"{path}: endpoint #{number} has an unknown HTTP method")
+        steps = entry.get("step_stats")
+        runs = entry.get("baseline_runs")
+        if (steps is not None and not isinstance(steps, dict)) or (
+            runs is not None and (isinstance(runs, bool) or not isinstance(runs, (int, float)))
+        ):
+            raise ResultsError(
+                f"{path}: endpoint #{number} has a malformed 'step_stats' or 'baseline_runs'"
             )
         version = entry.get("schema_version", SCHEMA_VERSION)
         if not isinstance(version, int) or version > SCHEMA_VERSION:
@@ -309,9 +317,19 @@ def render_multi_report(
         # A raw "<redacted>" would be read as an HTML tag in markdown.
         return f"`{key}`" if markdown else key
 
+    new_note = (
+        "(no baseline, fails --strict-config)"
+        if comparison.strict
+        else ("(no baseline, not gated)")
+    )
+    removed_note = (
+        "(in the baseline only, fails --strict-config)"
+        if comparison.strict
+        else ("(in the baseline only)")
+    )
     lines = (
-        [("NEW", "(no baseline, not gated)", key) for _, key in comparison.new]
-        + [("REMOVED", "(in the baseline only)", key) for key in comparison.removed]
+        [("NEW", new_note, key) for _, key in comparison.new]
+        + [("REMOVED", removed_note, key) for key in comparison.removed]
         + [("NOT RUN", "(interrupted)", key) for _, key in comparison.not_run]
     )
     closing = _closing_line(comparison)
@@ -326,7 +344,7 @@ def render_multi_report(
         print(f"  BASELINE: {closing}", file=out)
 
 
-def _save_skip_reason(results: "list[MultiUrlResult]", interrupted: bool) -> "str | None":
+def _save_skip_reason(results: list[MultiUrlResult], interrupted: bool) -> "str | None":
     """Why this run must not replace a baseline file, or ``None`` when it may.
 
     Judged on the runs' own codes, before the gate adds its own: a regression
@@ -341,42 +359,27 @@ def _save_skip_reason(results: "list[MultiUrlResult]", interrupted: bool) -> "st
 
 
 def _write_baseline(path: str, document: dict) -> None:
-    """Replace *path* with *document* completely or not at all.
+    """Write *document* to *path* like ``--json`` does: a plain open and write.
 
-    The file is built in the same directory and renamed over the target, so an
-    error while writing (disk full, a non-finite number) leaves an existing
-    baseline byte-identical.
+    The text is built first, so a non-finite number (``allow_nan=False``) raises
+    before the file is touched and an existing baseline stays as it was. The
+    path is opened as given, so a symlink, ``/dev/stdout`` or a file in a
+    directory that cannot take new files behaves as it does for a single run.
     """
     text = json.dumps(document, indent=2, allow_nan=False)
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".pywrkr-baseline-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(text)
-        try:
-            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
-        except FileNotFoundError:
-            umask = os.umask(0)
-            os.umask(umask)
-            os.chmod(tmp, 0o666 & ~umask)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    with open(path, "w") as handle:
+        handle.write(text)
 
 
-def _fail(results: "list[MultiUrlResult]", everything: bool) -> None:
+def _fail(results: list[MultiUrlResult], everything: bool) -> None:
     targets = results if everything else results[-1:]
     for r in targets:
         r.exit_code = combine_exit_codes(r.exit_code, EXIT_FAILED)
 
 
 def run_multi_baseline_gate(
-    results: "list[MultiUrlResult]",
-    entries: "Sequence[UrlEntry]",
+    results: list[MultiUrlResult],
+    entries: Sequence[UrlEntry],
     config: BenchmarkConfig,
     interrupted: bool,
     file: "TextIO | None" = None,

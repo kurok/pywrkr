@@ -3,11 +3,12 @@
 import logging
 import os
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
 from pywrkr.multi_baseline import check_multi_url_baseline, run_multi_baseline_gate
+from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import (
     OutputWriteError,
     _reported_write_failures,
@@ -22,15 +23,13 @@ from pywrkr.workers import run_benchmark, run_user_simulation
 
 logger = logging.getLogger(__name__)
 
-HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
-
-
-@dataclass
-class UrlEntry:
-    """A single entry from a URL file."""
-
-    url: str
-    method: str = "GET"
+__all__ = [
+    "HTTP_METHODS",
+    "MultiUrlResult",
+    "UrlEntry",
+    "load_url_file",
+    "run_multi_url",
+]
 
 
 _TRAILING_TEXT = (
@@ -84,31 +83,6 @@ def load_url_file(path: str) -> list[UrlEntry]:
     if not entries:
         raise ValueError(f"URL file is empty: {path}")
     return entries
-
-
-@dataclass
-class MultiUrlResult:
-    """Result for a single URL in multi-URL mode."""
-
-    url: str
-    method: str
-    stats: WorkerStats
-    duration: float
-    exit_code: int
-    started_at: str | None = None
-    #: Failed observability exports for this endpoint (redacted).
-    export_errors: list[dict[str, str]] = field(default_factory=list)
-    #: A signal cut this endpoint short, so its numbers are partial.
-    interrupted: bool = False
-    #: The config this endpoint ran with; ``None`` for hand-built results.
-    config: BenchmarkConfig | None = None
-    #: The ``(Threshold, actual, passed)`` triples the endpoint's gate saw;
-    #: ``None`` when no thresholds were configured (or for hand-built results).
-    thresholds: list[tuple] | None = None
-    #: The duration the benchmark itself measured (what its threshold verdicts
-    #: and a single run use), without reporting and exports. ``None`` for
-    #: hand-built results; ``duration`` is then used for rates.
-    measured_duration: float | None = None
 
 
 async def run_multi_url(

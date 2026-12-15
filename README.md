@@ -1045,7 +1045,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
-| `save-baseline` | `""` | Also write this run's results here, to commit or cache. With `--url-file` in `args` it holds every endpoint. |
+| `save-baseline` | `""` | Also write this run's results here, to commit or cache. With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |
@@ -2034,8 +2034,9 @@ the comparison is one object with an entry per endpoint in `endpoints`, plus `ne
 
 **Matching.** An endpoint is its method plus its redacted URL, `GET http://host/path?id=<redacted>`.
 Reordering the URL file changes nothing. A rotated token or other query value still matches, and no
-credential, token or query value reaches the key, the saved file or any output. The limits that
-follow from this:
+credential reaches the key, the saved file or any output as far as pywrkr's redaction goes: userinfo,
+query values, `;params` and fragments are kept out. **A secret in a path segment (`/key/SECRET`) is
+not redacted**, here or in any other output. The limits that follow from this:
 
 - Two entries with the same key (the same URL twice, or URLs that differ only in query values,
   userinfo, `;params` or fragment) are rejected with exit `64` before any request, for both flags.
@@ -2046,7 +2047,7 @@ follow from this:
   for a single run. `compare`, `summary` and the GitHub Action's `baseline` input still take
   single-run files and refuse a `--url-file` result.
 
-**Endpoints that are new or removed are reported, not gated.** A typo, or a changed host, drops an
+**Endpoints that are new or removed are reported, not gated (unless you use `--strict-config`).** A typo, or a changed host, drops an
 endpoint from the gate: it shows up as `NEW` (in the run, not in the baseline) and the old one as
 `REMOVED`, and the exit code does not change. Read these lines, or use `--strict-config`, which makes
 them fail with exit `1`. They are printed in every `--compare-format` (as bullets in `markdown`, as
@@ -2054,10 +2055,10 @@ them fail with exit `1`. They are printed in every `--compare-format` (as bullet
 
 | Case | Default | `--strict-config` |
 |------|---------|-------------------|
-| Endpoint not in the baseline (`NEW`) | Reported, not gated, exit `0` | Exit `1` |
+| Endpoint not in the baseline (`NEW`) | Reported, not gated, exit `0` | Exit `1`, and the line says so |
 | Baseline endpoint not in the URL file (`REMOVED`) | Reported, exit `0` | Exit `1` |
 | No endpoint matches and `--fail-on` is set | Exit `3` (nothing was evaluated) | Exit `1` |
-| Config differs (for example `-c`) | Warning | Exit `1` |
+| Config differs (for example `-c`) | Warning | Exit `1`, even if that endpoint also regressed (the gate's own code for it is `1`, not `3`) |
 | Run interrupted before an endpoint ran | Listed as `NOT RUN`, never as `REMOVED` | Exit `130` |
 
 **Exit codes.** A regressed endpoint gives `3`, a missing or unreadable baseline gives `1` (after
@@ -2068,8 +2069,9 @@ carries its own `exit_code` in `--json`, which includes the gate's verdict.
 complete. `--save-baseline` writes nothing, and prints `Baseline not saved to FILE: ...` on stderr,
 when the run was interrupted or when any endpoint failed (every request failed, or its own exit code
 was `1`). A run that ends `2`, `3` or `4` (threshold breach, regression, failed export) is saved,
-because its numbers are complete. The file is written to a temporary file and renamed, so a write
-error leaves the old one as it was. A crashed worker that is hidden behind a threshold breach (`2`)
+because its numbers are complete. The file is written like `--json` and a single run's baseline (a
+plain open and write, so a symlink, `/dev/stdout` or a read-only directory behave the same); the text
+is built first, so a value that cannot be serialised leaves an existing file as it was. A crashed worker that is hidden behind a threshold breach (`2`)
 is not detected. This differs from a single run, which still saves unconditionally.
 
 ### Distributed Mode

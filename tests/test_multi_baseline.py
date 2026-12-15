@@ -7,14 +7,12 @@ import io
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,15 +40,22 @@ from pywrkr.reporting import build_multi_url_json
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
-SLOW = 0.05
-FAST = 0.002
-RULE = "p95 > +100%"
+#: A pass that does not depend on latency: nothing fails, so the error rate stays 0.
+RULE = "error_rate > +1%"
+#: Used with skew_p95: the saved baseline is edited, so the verdict never depends on timing.
+REGRESS_RULE = "p95 > +10%"
+HUGE_P95 = 1000.0
+TINY_P95 = 1e-9
 
 
-def _free_port() -> int:
-    with closing(socket.socket()) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def skew_p95(path: Path, p95_by_path: dict[str, float]) -> None:
+    """Rewrite the saved p95 of the endpoints whose URL path is a key of *p95_by_path*."""
+    doc = json.loads(path.read_text())
+    for endpoint in doc["endpoints"]:
+        for suffix, value in p95_by_path.items():
+            if endpoint["url"].endswith(suffix):
+                endpoint["percentiles"]["p95"] = value
+    path.write_text(json.dumps(doc))
 
 
 class Target:
@@ -58,8 +63,7 @@ class Target:
 
     def __init__(self) -> None:
         self.hits: Counter[str] = Counter()
-        self.delays: dict[str, float] = {}
-        self.port = _free_port()
+        self.port = 0  # bound on port 0; the real port is read back in _serve
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
@@ -74,7 +78,7 @@ class Target:
 
     async def _handle(self, request: web.Request) -> web.Response:
         self.hits[request.path] += 1
-        await asyncio.sleep(self.delays.get(request.path, FAST))
+        await asyncio.sleep(0.002)
         if request.path.startswith("/fail"):
             return web.Response(status=500, text="no")
         return web.Response(text="ok")
@@ -85,7 +89,9 @@ class Target:
         app.router.add_get("/{tail:.*}", self._handle)
         runner = web.AppRunner(app)
         self._loop.run_until_complete(runner.setup())
-        self._loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", self.port).start())
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        self._loop.run_until_complete(site.start())
+        self.port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
         self._ready.set()
         self._loop.run_forever()
         self._loop.run_until_complete(runner.cleanup())
@@ -176,8 +182,8 @@ def test_regression_in_one_of_two_exits_3_and_names_it(target: Target, tmp_path:
     base, out = tmp_path / "base.json", tmp_path / "out.json"
     assert run_multi(urls, "--save-baseline", str(base)).returncode == 0
 
-    target.delays["/b"] = SLOW
-    proc = run_multi(urls, "--baseline", str(base), "--fail-on", RULE, "--json", str(out))
+    skew_p95(base, {"/a": HUGE_P95, "/b": TINY_P95})
+    proc = run_multi(urls, "--baseline", str(base), "--fail-on", REGRESS_RULE, "--json", str(out))
     assert proc.returncode == 3, proc.stdout + proc.stderr
     closing_line = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("BASELINE:")]
     assert len(closing_line) == 1
@@ -193,9 +199,9 @@ def test_reordering_url_file_keeps_verdicts(target: Target, tmp_path: Path) -> N
     base = tmp_path / "base.json"
     assert run_multi(urls_file(tmp_path, lines), "--save-baseline", str(base)).returncode == 0
 
-    target.delays["/b"] = SLOW
+    skew_p95(base, {"/a": HUGE_P95, "/b": TINY_P95})
     reordered = urls_file(tmp_path, list(reversed(lines)), "reordered.txt")
-    proc = run_multi(reordered, "--baseline", str(base), "--fail-on", RULE)
+    proc = run_multi(reordered, "--baseline", str(base), "--fail-on", REGRESS_RULE)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     # /b now runs first, and it is /b that is reported.
     assert f"1 of 2 compared endpoints failed the gate (#1 GET {target.base}/b)" in proc.stdout
@@ -501,19 +507,18 @@ def test_failed_endpoint_keeps_old_baseline(target: Target, tmp_path: Path, save
     proc = run_multi(urls, "--save-baseline", str(existing))
     assert proc.returncode == 1
     assert existing.read_bytes() == before
-    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
 
 
 def test_a_regressed_run_is_still_saved(target: Target, tmp_path: Path, saved) -> None:
     base, lines = saved
-    target.delays["/b"] = SLOW
+    skew_p95(base, {"/a": HUGE_P95, "/b": TINY_P95, "/c": HUGE_P95})
     new = tmp_path / "regressed.json"
     proc = run_multi(
         urls_file(tmp_path, lines),
         "--baseline",
         str(base),
         "--fail-on",
-        RULE,
+        REGRESS_RULE,
         "--save-baseline",
         str(new),
     )
@@ -540,29 +545,56 @@ def test_unwritable_baseline_exits_1(tmp_path: Path) -> None:
         run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
     assert results[0].exit_code == 1
     assert "could not write baseline" in err.getvalue()
-    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
 
 
-@pytest.mark.parametrize("failure", ["rename", "non-finite number"])
-def test_failed_write_leaves_existing_baseline_identical(tmp_path: Path, failure: str) -> None:
+def test_non_finite_number_leaves_existing_baseline_identical(tmp_path: Path) -> None:
     path = tmp_path / "base.json"
     path.write_text('{"keep": "me"}')
     before = path.read_bytes()
     results = [_result("http://h/a")]
     config = BenchmarkConfig(url="http://h/", save_baseline=str(path), duration=1.0)
     err = io.StringIO()
-    if failure == "rename":
-        broken = patch("pywrkr.multi_baseline.os.replace", side_effect=OSError("disk full"))
-    else:
-        broken = patch(
-            "pywrkr.multi_baseline.build_multi_url_json", return_value={"x": float("nan")}
-        )
+    broken = patch("pywrkr.multi_baseline.build_multi_url_json", return_value={"x": float("nan")})
     with broken, patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
         run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
     assert path.read_bytes() == before
     assert results[0].exit_code == 1
     assert "could not write baseline" in err.getvalue()
-    assert not list(tmp_path.glob(".pywrkr-baseline-*"))
+
+
+def _gate_save(path: str, results=None) -> tuple[list[MultiUrlResult], str]:
+    results = results or [_result("http://h/a")]
+    config = BenchmarkConfig(url="http://h/", save_baseline=path, duration=1.0)
+    out = io.StringIO()
+    with patch("sys.stdout", out), patch("sys.stderr", io.StringIO()):
+        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+    return results, out.getvalue()
+
+
+@posix_only
+def test_save_follows_a_symlink_and_keeps_it_a_link(tmp_path: Path) -> None:
+    real = tmp_path / "real.json"
+    real.write_text("old")
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    results, _ = _gate_save(str(link))
+    assert results[0].exit_code == 0
+    assert link.is_symlink() and os.readlink(link) == str(real)
+    assert load_multi_baseline(str(real))["endpoint_count"] == 1
+
+
+@posix_only
+@pytest.mark.parametrize("device", ["/dev/null", "/dev/stdout"])
+def test_save_to_a_device_works(device: str) -> None:
+    results, _ = _gate_save(device)
+    assert results[0].exit_code == 0
+
+
+@posix_only
+def test_save_to_a_device_works_through_the_cli(target: Target, tmp_path: Path) -> None:
+    urls = urls_file(tmp_path, [f"{target.base}/a"])
+    assert run_multi(urls, "--save-baseline", "/dev/null").returncode == 0
+    assert run_multi(urls, "--save-baseline", "/dev/stdout").returncode == 0
 
 
 def test_saved_file_mode_follows_umask_like_other_outputs(tmp_path: Path) -> None:
@@ -672,3 +704,53 @@ def test_load_multi_baseline_rejects_malformed_endpoints(tmp_path: Path) -> None
     path.write_text(json.dumps({"mode": "multi_url", "endpoints": []}))
     with pytest.raises(ResultsError, match="at least one endpoint"):
         load_multi_baseline(str(path))
+
+
+def test_same_file_message_does_not_claim_the_run_is_compared_with_itself() -> None:
+    with pytest.raises(ValueError, match="would overwrite the baseline it is compared with"):
+        check_multi_url_baseline([UrlEntry("http://h/a")], "b.json", "b.json")
+
+
+@pytest.mark.parametrize(
+    "mutation, message",
+    [
+        (lambda e: e.update(method="GE\x1b[31mT"), "unknown HTTP method"),
+        (lambda e: e.update(method=""), "unknown HTTP method"),
+        (lambda e: e.update(step_stats=[1]), "malformed"),
+        (lambda e: e.update(baseline_runs="three"), "malformed"),
+        (lambda e: e.update(baseline_runs=True), "malformed"),
+    ],
+    ids=["escape-in-method", "empty-method", "step-stats-list", "runs-string", "runs-bool"],
+)
+def test_load_multi_baseline_rejects_hand_edited_values(tmp_path: Path, mutation, message) -> None:
+    config = BenchmarkConfig(url="http://h/", duration=1.0)
+    doc = build_multi_url_json([_result("http://h/a")], config=config)
+    mutation(doc["endpoints"][0])
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ResultsError, match=message) as exc:
+        load_multi_baseline(str(path))
+    assert "\x1b" not in str(exc.value)
+
+
+def test_load_multi_baseline_accepts_lowercase_method(tmp_path: Path) -> None:
+    config = BenchmarkConfig(url="http://h/", duration=1.0)
+    doc = build_multi_url_json([_result("http://h/a")], config=config)
+    doc["endpoints"][0]["method"] = "get"
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps(doc))
+    assert load_multi_baseline(str(path))["endpoint_count"] == 1
+
+
+def test_strict_config_lines_do_not_say_not_gated() -> None:
+    config = BenchmarkConfig(url="http://h/", duration=1.0)
+    base = build_multi_url_json([_result("http://h/a"), _result("http://h/d")], config=config)
+    cur = build_multi_url_json([_result("http://h/a"), _result("http://h/c")], config=config)
+    keys = [endpoint_key("GET", f"http://h/{p}") for p in "ac"]
+    comparison = compare_multi_results(base, cur, keys, [], ["b.json"], strict=True)
+    out = io.StringIO()
+    render_multi_report(comparison, "table", out)
+    text = out.getvalue()
+    assert "not gated" not in text
+    assert "NEW (no baseline, fails --strict-config): GET http://h/c" in text
+    assert "REMOVED (in the baseline only, fails --strict-config): GET http://h/d" in text
