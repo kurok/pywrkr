@@ -106,6 +106,13 @@ class MultiUrlResult:
     thresholds: list[tuple] | None = None
 
 
+MULTI_URL_BASELINE_MESSAGE = (
+    "--save-baseline and --baseline cannot be combined with --url-file (the gate compares "
+    "one run, not one per endpoint); save the run with --json, extract an endpoint with "
+    "jq '.endpoints[0]', or benchmark each endpoint on its own"
+)
+
+
 async def run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
@@ -120,9 +127,13 @@ async def run_multi_url(
     combined file.
 
     Raises:
+        ValueError: ``base_config`` sets ``save_baseline`` or ``baseline``. A baseline
+            file holds one run, so it cannot cover one run per endpoint (#412).
         OutputWriteError: The combined ``--json`` file could not be written; the
             results are in its ``result`` attribute.
     """
+    if base_config.save_baseline or base_config.baseline:
+        raise ValueError(MULTI_URL_BASELINE_MESSAGE)
     token = _reported_write_failures.set(set())
     interrupt = Interrupt()
     uninstall = interrupt.install()
