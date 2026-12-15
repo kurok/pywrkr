@@ -21,6 +21,7 @@ from pywrkr.compare import (
     average_results,
     compare_results,
     config_differences,
+    config_value,
     format_value,
     load_baseline,
     load_results,
@@ -1393,10 +1394,6 @@ class TestAveragedBaselineUnion(unittest.TestCase):
         self.assertTrue(any("b (1 of 2)" in n for n in report.baseline_notes))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ---------------------------------------------------------------------------
 # Unusable values in a results file (#434)
 # ---------------------------------------------------------------------------
@@ -1642,3 +1639,110 @@ class TestCredentialsInUrlHost(_CompareCli):
         code, out, _ = self.run_compare(base, self.write(BASE), "--strict-config")
         self.assertEqual(code, 0)
         self.assertNotIn("url_host", out)
+
+
+class TestOverflow(_CompareCli):
+    """Finite inputs whose derived values overflow are not measured or not written (#434)."""
+
+    def _reject(self, name):
+        raise AssertionError(f"{name} in the output")
+
+    def test_a_derived_error_rate_that_overflows_is_unknown(self):
+        docs = {
+            "total": variant(total_requests=1, total_errors=1e307),
+            "step": variant(step_stats={"a": {"count": 1, "errors": -1e307}}),
+        }
+        rules = {"total": "error_rate > +10%", "step": "step:a.error_rate > +10%"}
+        good = {
+            "total": BASE,
+            "step": variant(step_stats={"a": {"count": 1, "errors": 0}}),
+        }
+        for kind, doc in docs.items():
+            for fmt in ("table", "markdown", "json"):
+                with self.subTest(kind=kind, fmt=fmt):
+                    code, out, err = self.run_compare(
+                        self.write(doc),
+                        self.write(good[kind]),
+                        "--fail-on",
+                        rules[kind],
+                        "--format",
+                        fmt,
+                    )
+                    self.assertEqual(code, EXIT_REGRESSION)
+                    self.assertNotIn("Traceback", err)
+                    if fmt == "json":
+                        json.loads(out, parse_constant=self._reject)
+
+    def test_metric_value_returns_none_for_an_overflowing_rate(self):
+        self.assertIsNone(metric_value(variant(total_requests=1, total_errors=1e307), "error_rate"))
+        steps = variant(step_stats={"a": {"count": 1, "errors": -1e307}})
+        self.assertIsNone(metric_value(steps, "step:a.error_rate"))
+
+    def test_json_is_valid_when_the_delta_overflows(self):
+        for base_p95, cur_p95 in ((-1e308, 1e308), (5e-324, 1.0)):
+            with self.subTest(base=base_p95):
+                code, out, err = self.run_compare(
+                    self.write(variant(**{"percentiles.p95": base_p95})),
+                    self.write(variant(**{"percentiles.p95": cur_p95})),
+                    "--fail-on",
+                    "p95 > +10%",
+                    "--format",
+                    "json",
+                )
+                self.assertEqual(code, EXIT_REGRESSION)
+                self.assertNotIn("Traceback", err)
+                payload = json.loads(out, parse_constant=self._reject)
+                row = next(m for m in payload["metrics"] if m["metric"] == "p95")
+                self.assertIsNone(row["delta_pct"] if base_p95 == 5e-324 else row["delta"])
+
+    def test_table_verdict_for_finite_extremes_stays_fail(self):
+        code, out, _ = self.run_compare(
+            self.write(variant(**{"percentiles.p95": -1e308})),
+            self.write(variant(**{"percentiles.p95": 1e308})),
+            "--fail-on",
+            "p95 > +10%",
+        )
+        self.assertEqual(code, EXIT_REGRESSION)
+        self.assertIn("[FAIL]", out)
+
+
+class TestUrlHostCut(unittest.TestCase):
+    def test_only_host_and_port_survive(self):
+        cases = {
+            "api.example.com:8443": "api.example.com:8443",
+            "http://u:PASSWORD@api.example.com:8443/x?t=PASSWORD": "api.example.com:8443",
+            "u:PASSWORD@api.example.com/p;q#f": "api.example.com",
+            "http://u/x:PASSWORD@api.example.com": "api.example.com",
+            "https://api.example.com?token=PASSWORD": "api.example.com",
+        }
+        for raw, shown in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(config_value({"url_host": raw}, "url_host"), shown)
+
+    def test_other_fields_and_non_strings(self):
+        self.assertEqual(config_value({"mode": "x@y"}, "mode"), "x@y")
+        self.assertEqual(config_value({"url_host": 5}, "url_host"), "<redacted>")
+        self.assertIsNone(config_value({"url_host": None}, "url_host"))
+        self.assertNotEqual(
+            config_value({"url_host": "a.example"}, "url_host"),
+            config_value({"url_host": "b.example"}, "url_host"),
+        )
+
+
+class TestNoImportCycle(unittest.TestCase):
+    def test_compare_does_not_import_config(self):
+        """pywrkr.config imports FailOn from compare; the reverse import is a cycle (CodeQL)."""
+        import ast
+        import inspect
+
+        import pywrkr.compare as module
+
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual(node.module, "pywrkr.config")
+            elif isinstance(node, ast.Import):
+                self.assertNotIn("pywrkr.config", [a.name for a in node.names])
+
+
+if __name__ == "__main__":
+    unittest.main()

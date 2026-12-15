@@ -770,17 +770,18 @@ def test_strict_config_lines_do_not_say_not_gated() -> None:
     assert "REMOVED (in the baseline only, fails --strict-config): GET http://h/d" in text
 
 
-def test_nan_p95_in_one_endpoint_fails_only_that_endpoint(target: Target, tmp_path: Path) -> None:
+# RULE (error_rate) is used because no latency noise can change its verdict: nothing fails.
+def test_nan_in_one_endpoint_fails_only_that_endpoint(target: Target, tmp_path: Path) -> None:
     lines = [f"{target.base}/a", f"{target.base}/b"]
     urls = urls_file(tmp_path, lines)
     base = tmp_path / "base.json"
     assert run_multi(urls, "--save-baseline", str(base)).returncode == 0
 
     doc = json.loads(base.read_text())
-    doc["endpoints"][0]["percentiles"]["p95"] = "@@"
+    doc["endpoints"][0]["total_errors"] = "@@"
     base.write_text(json.dumps(doc).replace('"@@"', "NaN"))
     out = tmp_path / "out.json"
-    proc = run_multi(urls, "--baseline", str(base), "--fail-on", REGRESS_RULE, "--json", str(out))
+    proc = run_multi(urls, "--baseline", str(base), "--fail-on", RULE, "--json", str(out))
     assert proc.returncode == 3, proc.stdout + proc.stderr
-    assert "[UNKNOWN] p95" in proc.stdout
+    assert "[UNKNOWN] error_rate" in proc.stdout
     assert [e["exit_code"] for e in json.loads(out.read_text())["endpoints"]] == [3, 0]

@@ -23,7 +23,6 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence, TextIO
 
-from pywrkr.config import loggable_url
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
 from pywrkr.exit_codes import EXIT_USAGE
 
@@ -113,7 +112,7 @@ def _error_rate(results: dict) -> "float | None":
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return errors / total * 100
+    return _num(errors / total * 100)
 
 
 #: metric name -> (accessor, unit, higher_is_better)
@@ -238,7 +237,7 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
-        return (errors / attempts * 100) if attempts else None
+        return _num(errors / attempts * 100) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -518,13 +517,20 @@ def config_value(cfg: dict, name: str) -> Any:
 
     pywrkr 1.6.0 recorded ``url_host`` with the target's ``user:password@``, so
     everything before the last ``@`` is dropped, as later versions do on writing.
+    The value is cut to ``host[:port]`` here rather than with ``loggable_url``,
+    which would make this module and ``pywrkr.config`` import each other.
     """
     value = cfg.get(name)
     if name != "url_host" or value is None:
         return value
     if not isinstance(value, str):
         return "<redacted>"
-    return loggable_url(value.rpartition("@")[2])
+    host = value.rpartition("@")[2]
+    scheme, sep, rest = host.partition("://")
+    if sep and scheme.isalpha():
+        host = rest
+    # url_host is host[:port]: whatever follows is a path, query or parameter.
+    return re.split(r"[/?#;]", host, maxsplit=1)[0]
 
 
 def _differ_prefix(name: str) -> str:
@@ -1105,7 +1111,9 @@ def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
 
 
 def _round(value: "float | None") -> "float | None":
-    return None if value is None else round(value, 9)
+    # A finite pair can still overflow when subtracted or divided; JSON has no
+    # Infinity, so an overflowed value is written as null, like a zero baseline's %.
+    return None if value is None or not math.isfinite(value) else round(value, 9)
 
 
 def _json_payload(report: ComparisonReport) -> dict:
@@ -1128,7 +1136,11 @@ def _json_payload(report: ComparisonReport) -> dict:
                 "baseline": _round(d.baseline),
                 "current": _round(d.current),
                 "delta": _round(d.delta),
-                "delta_pct": (None if d.delta_pct is None else round(d.delta_pct, 6)),
+                "delta_pct": (
+                    None
+                    if d.delta_pct is None or not math.isfinite(d.delta_pct)
+                    else round(d.delta_pct, 6)
+                ),
             }
             for d in report.metrics
         ],

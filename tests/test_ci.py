@@ -624,6 +624,17 @@ class TestSummaryCommand(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.code, 2)
 
+    def test_an_overflowing_error_rate_fails_a_threshold(self):
+        path = self._write("big.json", make_results(total_requests=1, total_errors=1e307))
+        with (
+            patch("sys.stdout", new_callable=StringIO),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            _run_summary(
+                _build_summary_parser().parse_args([path, "--threshold", "error_rate > 1"])
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
     def test_a_malformed_step_stats_is_a_usage_error_as_results_and_as_baseline(self):
         bad = self._write("bad.json", make_results(step_stats={"a": 1}))
         for argv in ([bad], [self.results, "--baseline", bad, "--fail-on", "p95 > +10%"]):
