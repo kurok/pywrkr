@@ -91,7 +91,7 @@ from pywrkr.openapi_import import (
     SpecFetchError,
     convert_openapi,
 )
-from pywrkr.reporting import OutputWriteError, parse_threshold
+from pywrkr.reporting import OutputWriteError, check_baseline_paths, parse_threshold
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
@@ -364,9 +364,9 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
         "--save-baseline",
         default=None,
         metavar="FILE",
-        help="Write this run's results to FILE for a later --baseline comparison. With "
-        "--url-file the file holds every endpoint; it is not written when the run was "
-        "interrupted or an endpoint failed",
+        help="Write this run's results to FILE for a later --baseline comparison. FILE is "
+        "left as it was when the run was interrupted or failed. It must not be the "
+        "--baseline or --json file. With --url-file the file holds every endpoint",
     )
     parser.add_argument(
         "--fail-on",
@@ -1444,6 +1444,7 @@ def _validate_url_and_mode(
                     entries,
                     getattr(args, "baseline", None),
                     getattr(args, "save_baseline", None),
+                    getattr(args, "json", None),
                 )
             except ValueError as e:
                 parser.error(str(e))
@@ -1852,20 +1853,28 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     schema) is rejected up front. A baseline that is *missing* is left to the
     post-run check (exit 1): a rolling ``runs/*.json`` glob matches nothing on
     the first run, and another job may create the file while this run is going.
-    A file that this same run overwrites with ``--save-baseline`` is not read,
-    and an autofind run, which never gates on a baseline, skips the check.
+    So is one file for two of ``--baseline``, ``--save-baseline`` and ``--json``
+    (``--json`` would replace the baseline). An autofind run, which never gates on a
+    baseline, skips the check.
     """
     spec = getattr(args, "baseline", None)
-    if not spec or getattr(args, "autofind", False):
+    if getattr(args, "autofind", False):
+        return
+    try:
+        check_baseline_paths(
+            spec, getattr(args, "save_baseline", None), getattr(args, "json", None)
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if not spec:
         return
     if any(ch in spec for ch in "*?[") and not os.path.isfile(spec):
         paths = sorted(glob.glob(spec))
     else:
         paths = [spec]
-    save = getattr(args, "save_baseline", None)
-    save_real = os.path.realpath(save) if save else None
     for path in paths:
-        if not os.path.isfile(path) or os.path.realpath(path) == save_real:
+        if not os.path.isfile(path):
             continue
         try:
             if getattr(args, "url_file", None) is not None:

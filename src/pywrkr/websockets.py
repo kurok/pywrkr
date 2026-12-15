@@ -530,6 +530,7 @@ async def run_websocket_benchmark(
                 uninstall()
     from pywrkr.reporting import (
         evaluate_thresholds,
+        preload_baseline,
         print_results,
         print_threshold_results,
         run_baseline_gate,
@@ -614,6 +615,7 @@ async def run_websocket_benchmark(
     merged_ws = merge_ws_stats(all_ws_stats)
     merged_ws.peak_concurrent = fleet.peak
     merged.ws = merged_ws
+    no_socket_opened = merged_ws.connections_opened == 0 and merged_ws.connections_failed > 0
 
     # Exports first, so a failure shows in the report footer and in --json.
     # Same reason as workers._finalize_run: synchronous HTTP with a 10s
@@ -626,6 +628,8 @@ async def run_websocket_benchmark(
     th_results = (
         evaluate_thresholds(config.thresholds, merged, duration) if config.thresholds else None
     )
+    # Read before print_results writes --json: a baseline glob must not match this run.
+    preloaded = preload_baseline(config)
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
@@ -649,7 +653,18 @@ async def run_websocket_benchmark(
 
     codes.append(
         run_baseline_gate(
-            merged, duration, count, config, None, started_at=started_at, interrupted=interrupted
+            merged,
+            duration,
+            count,
+            config,
+            None,
+            started_at=started_at,
+            interrupted=interrupted,
+            failure=None if outputs_ok else "an output file could not be written",
+            preloaded=preloaded,
+            # The rule that decides the exit code below, not all_requests_failed:
+            # a run where some sockets opened is not a failed run.
+            all_failed=no_socket_opened,
         )
     )
 
@@ -662,7 +677,7 @@ async def run_websocket_benchmark(
 
     # Every socket failing its handshake is a failed run, not a clean one that
     # happens to report zeroes.
-    if merged_ws.connections_opened == 0 and merged_ws.connections_failed > 0:
+    if no_socket_opened:
         codes.append(EXIT_FAILED)
 
     # Weakest signal: only decides the exit code of an otherwise clean run.
