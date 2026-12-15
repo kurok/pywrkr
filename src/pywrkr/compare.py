@@ -215,7 +215,8 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
         # of samples, and a failed HTTP request has one, so errors / count.
         errors = block.get("errors") or 0
         count = block.get("count") or 0
-        return (errors / count * 100) if count else None
+        attempts = max(count, errors)
+        return (errors / attempts * 100) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -259,6 +260,9 @@ def metric_value(results: dict, metric: str) -> "float | None":
     metric = _ALIASES.get(metric, metric)
     step = _split_step_metric(metric)
     if step is not None:
+        if step[1] == "error_rate":
+            # Same fallback for old files as a --threshold on the results file.
+            return step_metric_value(results, step[0], "error_rate")
         return _dig(results, "step_stats", step[0], step[1])
     entry = _METRICS.get(metric)
     return entry[0](results) if entry else None

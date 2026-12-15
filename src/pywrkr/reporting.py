@@ -795,7 +795,7 @@ def step_block(samples: Sequence[float], errors: int, attempts: int, duration: f
         "count": attempts,
         "errors": errors,
         "requests_per_sec": round(attempts / duration, 2) if duration > 0 else 0.0,
-        "error_rate": round(errors / attempts * 100, 4) if attempts > 0 else 0.0,
+        "error_rate": round(errors / attempts * 100, 8) if attempts > 0 else 0.0,
     }
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:

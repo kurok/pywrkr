@@ -277,7 +277,9 @@ class TestStepRequestsPlumbing(unittest.TestCase):
         payload = json.loads(json.dumps(distributed._serialize_stats(make_stats())))
         del payload["step_requests"]
         back = distributed._deserialize_stats(payload)
-        self.assertEqual(dict(back.step_requests), {})
+        # Filled per step from that worker's own samples and errors.
+        self.assertEqual(back.step_requests["ws_failed"], 4)
+        self.assertEqual(back.step_requests["clean"], 10)
         blocks = build_step_stats(back, DURATION)
         # Falls back to the larger of samples and errors for each step.
         self.assertEqual(blocks["clean"]["count"], 10)
@@ -289,3 +291,55 @@ class TestStepRequestsPlumbing(unittest.TestCase):
         payload["step_requests"] = [1]
         with self.assertRaises(ValueError):
             distributed._deserialize_stats(payload)
+
+
+class TestMixedWorkers(unittest.TestCase):
+    def _payload(self, stats):
+        return json.loads(json.dumps(distributed._serialize_stats(stats)))
+
+    def _old(self, stats):
+        payload = self._payload(stats)
+        del payload["step_requests"]
+        return distributed._deserialize_stats(payload)
+
+    def test_old_worker_with_samples_plus_new_worker_with_ws_failures(self):
+        new = WorkerStats()
+        add_step(new, "s", [0.1] * 50, 50, 100)
+        old = WorkerStats()
+        add_step(old, "s", [0.1] * 100, 0, 0)
+        merged = merge_stats([new, self._old(old)])
+        self.assertEqual(build_step_stats(merged, 10.0)["s"]["count"], 200)
+
+    def test_old_worker_with_only_errors_plus_new_worker(self):
+        new = WorkerStats()
+        add_step(new, "s", [0.1] * 100, 0, 100)
+        old = WorkerStats()
+        add_step(old, "s", [], 30, 0)
+        merged = merge_stats([new, self._old(old)])
+        self.assertEqual(build_step_stats(merged, 10.0)["s"]["count"], 130)
+
+
+def test_small_error_rate_is_not_rounded_to_zero() -> None:
+    stats = WorkerStats()
+    add_step(stats, "big", [0.01], 4, 10_000_000)
+    block = build_step_stats(stats, 10.0)["big"]
+    assert block["error_rate"] > 0
+    th = parse_threshold("step:big error_rate == 0")
+    results = {"step_stats": {"big": block}}
+    assert evaluate_thresholds([th], stats, 10.0)[0][2] is False
+    assert evaluate_from_results(results, [th])[0].passed is False
+
+
+def test_old_file_error_rate_fallback_is_capped_at_100() -> None:
+    # 1 ws success and 3 ws failures in a file without error_rate.
+    results = {"step_stats": {"w": {"count": 1, "errors": 3}}}
+    assert step_metric_value(results, "w", "error_rate") == 100.0
+
+
+def test_fail_on_error_rate_uses_the_old_file_fallback() -> None:
+    old = {"step_stats": {"s": {"count": 10, "errors": 2}}}
+    new = {"step_stats": {"s": {"count": 10, "errors": 4, "error_rate": 40.0}}}
+    assert metric_value(old, "step:s.error_rate") == 20.0
+    report = compare_results(old, new, [parse_fail_on("step:s.error_rate > +10%")])
+    assert report.verdicts[0].evaluated
+    assert report.verdicts[0].regressed
