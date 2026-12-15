@@ -2783,7 +2783,8 @@ def print_multi_url_summary(
     )
 
     for i, r in enumerate(results, 1):
-        rps = r.stats.total_requests / r.duration if r.duration > 0 else 0
+        dur = _endpoint_duration(r)
+        rps = r.stats.total_requests / dur if dur > 0 else 0
         shown = loggable_url(r.url, keep_query_names=True)
         url_display = shown if len(shown) <= 40 else shown[:37] + "..."
 
@@ -2836,6 +2837,16 @@ def print_multi_url_summary(
     print(f"{'=' * 90}\n", file=out)
 
 
+def _endpoint_duration(r: "MultiUrlResult") -> float:  # noqa: F821
+    """The duration an endpoint's rates use: the benchmark's measured one.
+
+    ``MultiUrlResult.duration`` is wall time around the whole endpoint run,
+    including reporting and exports. Hand-built results without a measured
+    duration fall back to it.
+    """
+    return r.measured_duration if r.measured_duration is not None else r.duration
+
+
 def _slo_cell(r: "MultiUrlResult") -> str:  # noqa: F821
     """PASS/FAIL for one endpoint; ``-`` when no thresholds were evaluated."""
     if r.thresholds is None:
@@ -2868,7 +2879,7 @@ def build_multi_url_json(
         conc = 0 if ec is None else (ec.users if ec.users is not None else ec.connections)
         entry = build_results_dict(
             r.stats,
-            r.duration,
+            _endpoint_duration(r),
             conc,
             config=ec,
             started_at=r.started_at,

@@ -104,6 +104,10 @@ class MultiUrlResult:
     #: The ``(Threshold, actual, passed)`` triples the endpoint's gate saw;
     #: ``None`` when no thresholds were configured (or for hand-built results).
     thresholds: list[tuple] | None = None
+    #: The duration the benchmark itself measured (what its threshold verdicts
+    #: and a single run use), without reporting and exports. ``None`` for
+    #: hand-built results; ``duration`` is then used for rates.
+    measured_duration: float | None = None
 
 
 MULTI_URL_BASELINE_MESSAGE = (
@@ -201,12 +205,13 @@ async def _run_multi_url(
                 config, interrupt=interrupt, on_complete=_capture
             )
         duration = time.monotonic() - start
+        measured = reported.get("duration")
         verdicts = None
         if config.thresholds:
             verdicts = evaluate_thresholds(
                 config.thresholds,
                 reported.get("stats", stats),
-                float(reported.get("duration", duration)),
+                float(measured if measured is not None else duration),
             )
 
         results.append(
@@ -221,6 +226,7 @@ async def _run_multi_url(
                 interrupted=interrupt.interrupted.is_set(),
                 config=config,
                 thresholds=verdicts,
+                measured_duration=None if measured is None else float(measured),
             )
         )
 
