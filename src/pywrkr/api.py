@@ -342,10 +342,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
 
     # arun never runs the WebSocket runner, so ws:// and wss:// are refused.
     validate_target_url(config.url)
-    if config.scenario is not None:
-        if config.scenario.base_url:
-            validate_target_url(config.scenario.base_url, context=" in scenario base_url")
-        check_scenario_steps(config)
+    # A scenario base_url is not checked: like the CLI, which reads it only when
+    # no target URL is given, the library always has a target URL, so it is unused.
+    check_scenario_steps(config)
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
@@ -382,6 +381,8 @@ async def arun(
 
     Raises:
         TypeError: The target or an option is not usable.
+        ValueError: The target URL is not usable (blank, a scheme other than
+            http or https, no host, or a port outside 1-65535).
     """
     config = _build_config(target, dict(kwargs))
     reported: dict[str, Any] = {}

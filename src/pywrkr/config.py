@@ -246,12 +246,12 @@ def validate_target_url(url: object, *, allow_ws: bool = False, context: str = "
     if not isinstance(url, str) or not url.strip():
         raise ValueError(f"Missing target URL{context}")
     check_url_chars(url, context)
-    check_url_scheme(url, context, WS_SCHEMES if allow_ws else ())
     try:
         parts = urlsplit(url)
         host = parts.hostname
     except ValueError:
         raise ValueError(f"URL{context} is not valid: malformed host") from None
+    check_url_scheme(url, context, WS_SCHEMES if allow_ws else ())
     if not host:
         raise ValueError(f"URL has no host{context}: {loggable_url(url)}")
     try:

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
 import pytest
 
 import pywrkr
+from pywrkr.api import _build_config
 from pywrkr.config import (
     BenchmarkConfig,
     Scenario,
@@ -66,7 +68,19 @@ def test_validator_rejects(url):
 
 @pytest.mark.parametrize(
     "url",
-    ["http://[::1]:8080/", "http://u:p@h/", "http://bücher.de/", "http://localhost/", "https://h"],
+    [
+        "http://[::1]:8080/",
+        "http://u:p@h/",
+        "http://bücher.de/",
+        "http://localhost/",
+        "https://h",
+        "https://[2001:db8::1]/",
+        "http://h:65535/",
+        "http://h./",
+        "https://h/path?q=1#f",
+        "http://127.0.0.1:1/",
+        "http://${HOST}/",
+    ],
 )
 def test_validator_accepts(url):
     validate_target_url(url)
@@ -119,11 +133,20 @@ def _scenario(base_url=None, *paths):
     )
 
 
-@pytest.mark.parametrize("base", ["ftp://h/", "http://", "http://h:abc/", "not-a-url"])
-def test_library_rejects_a_bad_scenario_base_url(base):
+def test_cli_and_library_agree_that_base_url_is_unused_with_a_target(tmp_path):
+    """A templated base_url is not read when a target URL is given (#391)."""
+    base = "http://${host}:${port}"
+    scenario = tmp_path / "s.json"
+    scenario.write_text(json.dumps({"base_url": base, "steps": [{"path": "/a"}], "think_time": 0}))
+    result = _cli("http://127.0.0.1:1/", "--scenario", str(scenario), "-n", "1", "-c", "1")
+    assert result.returncode != 64, result.stderr
     cfg = BenchmarkConfig(url="http://127.0.0.1:1/", scenario=_scenario(base, "/a"))
-    with pytest.raises(ValueError, match="scenario base_url"):
-        pywrkr.run(cfg)
+    _build_config(cfg, {})  # must not raise
+
+
+def test_cli_accepts_ws_urls_at_validation():
+    result = _cli("ws://127.0.0.1:1/", "-d", "1", "-c", "1")
+    assert result.returncode != 64, result.stderr
 
 
 @pytest.mark.parametrize("path", ["/a b", "/a\tb"])
