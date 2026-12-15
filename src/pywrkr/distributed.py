@@ -856,6 +856,11 @@ _STOP_SEND_TIMEOUT_SECONDS = 2.0
 #: with unsent data in the buffer would otherwise block it forever.
 _CLOSE_TIMEOUT_SECONDS = 1.0
 
+#: Bound on sending the result of an interrupted run, so a master that is
+#: connected but no longer reads cannot keep a worker that was told to stop.
+#: Longer than the master's grace: a master that gave up has closed the socket.
+_INTERRUPTED_SEND_TIMEOUT_SECONDS = 30.0
+
 
 def progress_interval_for(config: BenchmarkConfig) -> "float | None":
     """The interval to ask workers to report at, or None to ask for nothing.
@@ -1155,6 +1160,17 @@ async def _send_msg(writer: asyncio.StreamWriter, obj: dict) -> None:
     """Send a length-prefixed JSON message."""
     _queue_msg(writer, obj)
     await writer.drain()
+
+
+async def _send_flushed(writer: asyncio.StreamWriter, obj: dict) -> None:
+    """Send a message and return only once the kernel has all of it.
+
+    ``drain()`` normally returns with up to 64 KB still in the transport's
+    buffer. For the last message of a connection that tail would depend on the
+    close, which is bounded by ``_CLOSE_TIMEOUT_SECONDS`` and may drop it.
+    """
+    writer.transport.set_write_buffer_limits(high=0)
+    await _send_msg(writer, obj)
 
 
 async def _recv_msg(reader: asyncio.StreamReader) -> dict:
@@ -1638,6 +1654,8 @@ async def run_master(
         worker_durations: list[float] = []
         # Workers whose own result says a signal cut their run short.
         interrupted_workers: set[int] = set()
+        # Workers whose own result says their run was complete.
+        complete_workers: set[int] = set()
         if progress_interval:
             aggregator = ProgressAggregator(expect_workers, progress_interval)
             master_exporter = _MasterExporter(config, aggregator, progress_interval, loop.time())
@@ -1681,6 +1699,8 @@ async def run_master(
                         # field existed has none, and anything else is noise.
                         if msg.get("interrupted") is True:
                             interrupted_workers.add(idx)
+                        elif msg.get("interrupted") is False:
+                            complete_workers.add(idx)
                         addr = writer.get_extra_info("peername")
                         logger.info(
                             "  Worker %s:%s finished: %s requests, %s errors",
@@ -1725,14 +1745,17 @@ async def run_master(
         # Set even with no collector left to notice: an interrupt that landed
         # during distribution can leave nothing configured.
         interrupted = interrupted or cut_during_config
+        if interrupted and len(complete_workers) == expect_workers:
+            # The signal landed after every run had ended, while results were
+            # still in transit. Nothing was cut short, so it is not an
+            # interrupted run, as a late signal is not in a single run.
+            interrupted = False
         if interrupted:
             silent = [str(peer_names[i]) for i, c in enumerate(collectors) if c.cancelled()]
             if silent:
                 logger.warning(
-                    "Master: %s worker(s) did not stop within %gs and may still be sending "
-                    "load: %s",
+                    "Master: %s worker(s) did not stop in time and may still be sending load: %s",
                     len(silent),
-                    WORKER_STOP_GRACE_SECONDS,
                     ", ".join(silent),
                 )
     finally:
@@ -2299,18 +2322,21 @@ async def run_worker_node(
             return 1
 
         # Send results back to master, including the measured run duration.
+        result = {
+            "type": "result",
+            "stats": _serialize_stats(stats),
+            "duration": run_duration,
+            "interrupted": cut,
+        }
         try:
-            await _send_msg(
-                writer,
-                {
-                    "type": "result",
-                    "stats": _serialize_stats(stats),
-                    "duration": run_duration,
-                    "interrupted": cut,
-                },
+            await asyncio.wait_for(
+                _send_flushed(writer, result),
+                timeout=_INTERRUPTED_SEND_TIMEOUT_SECONDS if cut else None,
             )
-        except (ConnectionError, OSError) as e:
-            logger.error("Worker: could not send results to the master: %s", e)
+        except (asyncio.TimeoutError, ConnectionError, OSError) as e:
+            logger.error(
+                "Worker: could not send results to the master: %s", e or "it stopped reading"
+            )
             return EXIT_INTERRUPTED if cut else 1
         logger.info("Worker: results sent to master. Done.")
         return EXIT_INTERRUPTED if cut else 0

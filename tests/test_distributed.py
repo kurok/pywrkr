@@ -28,6 +28,7 @@ from pywrkr.distributed import (
     _deserialize_config,
     _deserialize_stats,
     _recv_msg,
+    _send_flushed,
     _send_msg,
     _serialize_config,
     _serialize_stats,
@@ -1088,7 +1089,86 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
         result = await self._finish(task)
         self.assertIsNone(result)  # no results: the CLI exits 1
 
+    async def _interrupt_mid_result(self, **extra):
+        """Signal the master while a worker's result is half delivered."""
+        interrupt = Interrupt()
+        task, port = await self._master(interrupt=interrupt)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await _recv_msg(reader)
+        payload = json.dumps(_result_msg(5, **extra)).encode()
+        frame = len(payload).to_bytes(4, "big") + payload
+        writer.write(frame[: len(frame) // 2])
+        await writer.drain()
+        interrupt.interrupted.set()
+        self.assertEqual((await _recv_msg(reader))["type"], "stop")
+        writer.write(frame[len(frame) // 2 :])
+        await writer.drain()
+        stats, code = await self._finish(task)
+        writer.close()
+        self.assertEqual(stats.total_requests, 5)
+        with open(self.out_json) as f:
+            return code, json.load(f)["interrupted"]
+
+    async def test_signal_after_every_run_completed_is_not_an_interrupted_run(self):
+        code, interrupted = await self._interrupt_mid_result(interrupted=False)
+        self.assertNotEqual(code, 130)
+        self.assertFalse(interrupted)
+
+    async def test_signal_with_an_old_worker_still_counts_as_interrupted(self):
+        """An old worker's result does not say whether it was cut, so assume it was."""
+        self.assertEqual(await self._interrupt_mid_result(), (130, True))
+
     # --- worker side ------------------------------------------------------------
+
+    async def test_send_flushed_waits_for_the_last_byte(self):
+        """A tail under drain()'s 64 KB mark must not be left to the bounded close."""
+        start_reading = asyncio.Event()
+
+        async def _peer(reader, writer):
+            writer.transport.pause_reading()
+            await start_reading.wait()
+            writer.transport.resume_reading()
+            while await reader.read(65536):
+                pass
+            writer.close()
+
+        port = await self._fake_master(_peer)
+        self.addCleanup(start_reading.set)  # a failure must not leave the peer waiting
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        self.addCleanup(writer.transport.abort)
+        while not writer.transport.get_write_buffer_size():
+            writer.write(b"x" * 4096)  # until the kernel takes no more
+            await asyncio.sleep(0)
+        self.assertLess(writer.transport.get_write_buffer_size(), 64 * 1024)
+        await asyncio.wait_for(writer.drain(), timeout=5)  # returns with a tail left
+        send = asyncio.create_task(_send_flushed(writer, {"type": "result"}))
+        done, _ = await asyncio.wait({send}, timeout=0.3)
+        self.assertFalse(done)
+        start_reading.set()
+        await asyncio.wait_for(send, timeout=10)
+        self.assertEqual(writer.transport.get_write_buffer_size(), 0)
+        writer.close()
+
+    async def test_interrupted_worker_does_not_hang_on_a_master_that_stops_reading(self):
+        config = self._worker_config()
+        release = asyncio.Event()
+
+        async def _master(reader, writer):
+            await _send_msg(writer, {"type": "config", "config": _serialize_config(config)})
+            await _send_msg(writer, {"type": "stop"})
+            writer.transport.pause_reading()
+            await release.wait()
+            writer.transport.abort()
+
+        port = await self._fake_master(_master)
+        self.addCleanup(release.set)  # a failure must not leave the peer waiting
+        with (
+            patch("sys.stdout", new_callable=StringIO),
+            patch("pywrkr.distributed._INTERRUPTED_SEND_TIMEOUT_SECONDS", 0.5),
+            patch("pywrkr.distributed._serialize_stats", return_value={"pad": "x" * 30_000_000}),
+        ):
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), timeout=15)
+        self.assertEqual(code, 130)
 
     async def _fake_master(self, handler):
         server = await asyncio.start_server(handler, "127.0.0.1", 0)
