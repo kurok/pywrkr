@@ -36,7 +36,7 @@ from pywrkr.config import (
     Threshold,
     WorkerStats,
     check_basic_auth,
-    check_url_chars,
+    check_scenario_steps,
     check_url_scheme,
     check_verbosity,
     default_step_name,
@@ -45,6 +45,7 @@ from pywrkr.config import (
     merge_stats,
     parse_extract_spec,
     rps_slot_duration,
+    validate_target_url,
 )
 from pywrkr.exit_codes import (
     EXIT_EXPORT_FAILED,
@@ -69,7 +70,6 @@ from pywrkr.reporting import (
 )
 from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
-from pywrkr.websockets import WS_SCHEMES
 from pywrkr.workers import run_benchmark, run_user_simulation
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -271,8 +271,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
             (``CABundleError``) the CA bundle for a verified TLS target cannot
             be loaded on this node.
     """
-    check_url_scheme(config.url, " from master")
-    check_url_chars(config.url, " from master")
+    validate_target_url(config.url, context=" from master")
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
@@ -285,22 +284,13 @@ def check_worker_target(config: BenchmarkConfig) -> None:
         and urlparse(config.url).scheme.lower() in ("https", "wss")
     ):
         validate_ca_bundle(config.ssl_config.ca_bundle, "ca_bundle from master")
+    check_scenario_steps(config, " from master")
     if config.scenario is not None:
         base = urlparse(config.url)
         for i, step in enumerate(config.scenario.steps, 1):
-            if not isinstance(step.path, str):
-                raise ValueError(f"Scenario step {i} path from master is not a string")
             if step.ws is not None:
-                if step.ws != step.path:
-                    raise ValueError(
-                        f"Scenario step {i} from master sets 'ws' and a different 'path'"
-                    )
-                if not step.path.startswith("${"):
-                    # ws_connect also takes http(s), and the scenario loader allows it.
-                    check_url_scheme(step.path, f" in scenario step {i} from master", WS_SCHEMES)
                 _warn_if_link_local(step.path, f"scenario step {i} URL")
             elif "${" not in step.path:
-                check_url_chars(step.path, f" in scenario step {i} path from master")
                 _warn_if_link_local(
                     f"{base.scheme}://{base.netloc}{step.path}", f"scenario step {i} URL"
                 )

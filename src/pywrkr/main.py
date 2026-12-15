@@ -55,12 +55,11 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
-    check_url_chars,
-    check_url_scheme,
     check_verbosity,
     default_step_name,
     load_scenario,
     validate_scenario_templates,
+    validate_target_url,
 )
 from pywrkr.distributed import (
     DEFAULT_WORKER_WAIT_TIMEOUT,
@@ -92,7 +91,7 @@ from pywrkr.openapi_import import (
 from pywrkr.reporting import OutputWriteError, parse_threshold
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.traffic_profiles import parse_traffic_profile
-from pywrkr.websockets import WS_SCHEMES, is_websocket_url, run_websocket_benchmark
+from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
 from pywrkr.workers import run_autofind, run_benchmark, run_user_simulation
 
 logger = logging.getLogger(__name__)
@@ -1205,7 +1204,7 @@ def _require_http_scheme(
     context: str,
     allow_websocket: bool = False,
 ) -> None:
-    """Reject any URL whose scheme is not http(s), or ws(s) where allowed.
+    """Reject a target URL with a bad scheme, no host or a bad port.
 
     ``context`` is woven into the error message so the user knows which input
     was rejected (positional URL, url-file entry, or scenario base_url).
@@ -1214,8 +1213,7 @@ def _require_http_scheme(
     later and less clearly.
     """
     try:
-        check_url_chars(url, context)
-        check_url_scheme(url, context, WS_SCHEMES if allow_websocket else ())
+        validate_target_url(url, allow_ws=allow_websocket, context=context)
     except ValueError as e:
         parser.error(str(e))
 
