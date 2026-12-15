@@ -412,7 +412,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--data` | Attach a CSV/JSON data set as `NAME=FILE` (repeatable), referenced as `${NAME.column}`. Requires `--scenario` |
 | | `--data-strategy` | Row hand-out strategy as `NAME=STRATEGY` (repeatable): `loop`, `sequential`, `random`, `unique` |
 | | `--baseline` | Compare against previous `--json` results (file or glob to average) and apply `--fail-on`. With `--url-file`: one file saved by a `--url-file` run, compared per endpoint (see [Multi-URL Mode](#multi-url-mode)) |
-| | `--save-baseline` | Write this run's results to a file for later `--baseline` comparison. The file is not written when the run was interrupted or failed (see [Regression Testing in CI](#regression-testing-in-ci)). The same file for `--baseline` and `--save-baseline` is refused (exit `64`). With `--url-file` the file holds every endpoint |
+| | `--save-baseline` | Write this run's results to a file for later `--baseline` comparison. The file is not written when the run was interrupted or failed (see [Regression Testing in CI](#regression-testing-in-ci)). The same file for two of `--baseline`, `--save-baseline` and `--json` is refused (exit `64`). With `--url-file` the file holds every endpoint |
 | | `--fail-on` | Regression rule on the baseline delta (repeatable), e.g. `"p95 > +10%"`. Exit code 3 when one fires |
 | | `--strict-config` | Fail instead of warning when the baseline used a different load shape |
 | | `--compare-format` | Baseline comparison format: `table` (default), `markdown`, `json` |
@@ -606,7 +606,7 @@ before a key existed simply lack it (`pywrkr compare` leaves such fields out of 
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
-| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a `--scenario` file, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`, `--baseline` or `summary --baseline`/`--fail-on`, or the same file for `--baseline` and `--save-baseline`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
+| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a `--scenario` file, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`, `--baseline` or `summary --baseline`/`--fail-on`, or the same file for two of `--baseline`, `--save-baseline` and `--json`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`, `--worker`). A `--master` also exits `130` when any worker reports that it was interrupted. A `--worker` exits `130` when its run was cut short by its own signal or by the master's stop request. The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
@@ -906,7 +906,8 @@ pywrkr --baseline baseline.json \
 **When the save is skipped.** An existing baseline file is never replaced by a run that did not
 complete. `--save-baseline` writes nothing, and prints `Baseline not saved to FILE: <reason>` on
 stderr, when the run was interrupted (`the run was interrupted`), every request failed
-(`every request failed`, which includes a WebSocket target that refuses every handshake), a
+(`every request failed`; for a WebSocket run, no socket opened, so a run where some handshakes
+failed and others succeeded is saved), a
 connection or virtual user crashed (`a worker crashed`, even when a breached threshold makes the
 exit code `2`), an output file such as `--json` could not be written
 (`an output file could not be written`), or a distributed master got fewer results than workers
@@ -914,19 +915,25 @@ and `--allow-partial` is not set (`only N of M workers returned results`). The e
 change. A run that ends `2`, `3` or `4` (threshold breach, regression, failed export) is saved,
 because its numbers are complete. A file that did not exist is not created.
 
-**One file for both flags is refused.** The baseline is read before anything is written, and
-`--baseline` and `--save-baseline` must name different files: the same file (also through `./` or a
-symlink) exits `64` before any request is sent, because the run would replace the baseline it is
-compared with and the next run would pass. To keep one file up to date, save to a new file and move
-it into place only when the run passes (create `baseline.json` once with a plain `--save-baseline baseline.json` run):
+**One file for two of these flags is refused.** The baseline is read before anything is written
+(including the `--json`, `--csv` and `--html-report` files), and `--baseline`, `--save-baseline`
+and `--json` must name three different files. The same file (also through `./`, a symlink or a
+hard link) for any two exits `64` before any request is sent: the run would replace the baseline
+it is compared with, so the next run would pass, or `--json` would overwrite a baseline that
+`--save-baseline` decided to keep. To keep one file up to date, save to a new file and move it
+into place only when the run passes (create `baseline.json` once with a plain
+`--save-baseline baseline.json` run). Delete `new.json` first: a skipped save leaves an old file
+in place, and `&&` alone would promote it.
 
 ```bash
+rm -f new.json
 pywrkr --baseline baseline.json --fail-on "p95 > +10%" --save-baseline new.json \
        -c 100 -d 30 https://api.example.com/ && mv new.json baseline.json
 ```
 
-A `--baseline` glob is read before the save, so the current run is never part of its own average
-(a glob that matches the save path averages that file's earlier content). A rolling job whose glob
+A `--baseline` glob is read before the save and before `--json` is written, so the current run is
+never part of its own average (a glob that matches the save or `--json` path averages that file's
+earlier content). A rolling job whose glob
 matches nothing on its first run exits `1` with `Baseline pattern matched no files`, and still saves,
 so the next run has something to compare with.
 
@@ -1078,7 +1085,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
-| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed. With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
+| `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |
@@ -2076,7 +2083,7 @@ not redacted**, here or in any other output. The limits that follow from this:
   userinfo, `;params` or fragment) are rejected with exit `64` before any request, for both flags.
   Use separate URL files. Without `--baseline` and `--save-baseline` such a file still runs.
 - `--baseline` must name one file. A glob is rejected (exit `64`); averaging per endpoint is not
-  supported. The same file for `--baseline` and `--save-baseline` is rejected too.
+  supported. The same file for two of `--baseline`, `--save-baseline` and `--json` is rejected too.
 - A single-run baseline is rejected for a `--url-file` run (exit `64`), and a `--url-file` baseline
   for a single run. `compare`, `summary` and the GitHub Action's `baseline` input still take
   single-run files and refuse a `--url-file` result.

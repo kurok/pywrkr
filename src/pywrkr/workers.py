@@ -57,6 +57,7 @@ from pywrkr.reporting import (
     format_bytes,
     format_duration,
     output_write_message,
+    preload_baseline,
     print_autofind_summary,
     print_results,
     print_threshold_results,
@@ -1668,6 +1669,8 @@ async def _finalize_run(
         if config.thresholds
         else None
     )
+    # Read before print_results writes --json: a baseline glob must not match this run.
+    preloaded = preload_baseline(config)
     outputs_ok = True
     if not quiet:
         outputs_ok = print_results(
@@ -1718,6 +1721,7 @@ async def _finalize_run(
             started_at=started_at,
             interrupted=interrupted,
             failure=None if outputs_ok else "an output file could not be written",
+            preloaded=preloaded,
         )
     )
 

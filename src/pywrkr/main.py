@@ -365,8 +365,8 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="FILE",
         help="Write this run's results to FILE for a later --baseline comparison. FILE is "
-        "left as it was when the run was interrupted or failed, and must not be the "
-        "--baseline file. With --url-file the file holds every endpoint",
+        "left as it was when the run was interrupted or failed. It must not be the "
+        "--baseline or --json file. With --url-file the file holds every endpoint",
     )
     parser.add_argument(
         "--fail-on",
@@ -1444,6 +1444,7 @@ def _validate_url_and_mode(
                     entries,
                     getattr(args, "baseline", None),
                     getattr(args, "save_baseline", None),
+                    getattr(args, "json", None),
                 )
             except ValueError as e:
                 parser.error(str(e))
@@ -1852,17 +1853,22 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     schema) is rejected up front. A baseline that is *missing* is left to the
     post-run check (exit 1): a rolling ``runs/*.json`` glob matches nothing on
     the first run, and another job may create the file while this run is going.
-    The same file for ``--baseline`` and ``--save-baseline`` is rejected too. An
-    autofind run, which never gates on a baseline, skips the check.
+    So is one file for two of ``--baseline``, ``--save-baseline`` and ``--json``
+    (``--json`` would replace the baseline). An autofind run, which never gates on a
+    baseline, skips the check.
     """
     spec = getattr(args, "baseline", None)
-    if not spec or getattr(args, "autofind", False):
+    if getattr(args, "autofind", False):
         return
     try:
-        check_baseline_paths(spec, getattr(args, "save_baseline", None))
+        check_baseline_paths(
+            spec, getattr(args, "save_baseline", None), getattr(args, "json", None)
+        )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
+    if not spec:
+        return
     if any(ch in spec for ch in "*?[") and not os.path.isfile(spec):
         paths = sorted(glob.glob(spec))
     else:

@@ -62,6 +62,7 @@ from pywrkr.feeders import (
 from pywrkr.reporting import (
     all_requests_failed,
     evaluate_thresholds,
+    preload_baseline,
     print_results,
     print_threshold_results,
     run_baseline_gate,
@@ -1869,6 +1870,8 @@ async def run_master(
         None,
         extra_tags={"role": "master"},
     )
+    # Read before print_results writes --json: a baseline glob must not match this run.
+    preloaded = preload_baseline(report_config)
     outputs_ok = print_results(
         merged,
         actual_duration,
@@ -1940,6 +1943,7 @@ async def run_master(
         started_at=started_at,
         interrupted=interrupted,
         failure=failure,
+        preloaded=preloaded,
     )
     exit_code = combine_exit_codes(exit_code, baseline_code)
 

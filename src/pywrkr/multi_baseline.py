@@ -61,6 +61,7 @@ def check_multi_url_baseline(
     entries: Sequence[UrlEntry],
     baseline: "str | None",
     save_baseline: "str | None",
+    json_output: "str | None" = None,
 ) -> None:
     """Refuse a ``--url-file`` baseline setup that cannot work, before any request.
 
@@ -68,7 +69,7 @@ def check_multi_url_baseline(
 
     Raises:
         ValueError: ``baseline`` is a glob (averaging per endpoint is not
-            supported), both flags name the same file, or two entries share a key.
+            supported), two of the flags name the same file, or two entries share a key.
     """
     if not baseline and not save_baseline:
         return
@@ -77,7 +78,7 @@ def check_multi_url_baseline(
             f"--baseline {baseline!r} is a glob; with --url-file it must name one file "
             "saved by a --url-file run (averaging several runs per endpoint is not supported)"
         )
-    check_baseline_paths(baseline, save_baseline)
+    check_baseline_paths(baseline, save_baseline, json_output)
     seen: dict[str, int] = {}
     for number, key in enumerate(_entry_keys(entries), 1):
         if key in seen:

@@ -18,9 +18,9 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import signal
 import socket
-import statistics
 import subprocess
 import sys
 import threading
@@ -48,6 +48,7 @@ from pywrkr.multi_baseline import _save_skip_reason
 from pywrkr.multi_types import MultiUrlResult
 from pywrkr.reporting import (
     all_requests_failed,
+    build_results_dict,
     check_baseline_paths,
     failed_run_reason,
     parse_threshold,
@@ -71,9 +72,10 @@ BREACH = parse_threshold("p95 < 1us")
 class Target:
     """An aiohttp server on port 0 in its own thread: HTTP with a fixed status, and ``/ws``."""
 
-    def __init__(self, status: int = 200, delay: float = 0.0) -> None:
+    def __init__(self, status: int = 200, ws_refuse: int = 0) -> None:
         self.status = status
-        self.delay = delay
+        self.ws_refuse = ws_refuse  # refuse the handshake of this many first ws connections
+        self.ws_attempts = 0
         self.hits: Counter[str] = Counter()
         self.port = 0
         self._loop = asyncio.new_event_loop()
@@ -94,12 +96,13 @@ class Target:
 
     async def _http(self, request: web.Request) -> web.Response:
         self.hits[request.path] += 1
-        if self.delay:
-            await asyncio.sleep(self.delay)
         return web.Response(status=self.status, text="x")
 
-    async def _echo(self, request: web.Request) -> web.WebSocketResponse:
+    async def _echo(self, request: web.Request) -> web.StreamResponse:
         self.hits[request.path] += 1
+        self.ws_attempts += 1
+        if self.ws_attempts <= self.ws_refuse:
+            return web.Response(status=403)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         async for msg in ws:
@@ -213,7 +216,8 @@ def run_users(config: BenchmarkConfig) -> tuple[WorkerStats, int]:
 
 def ws_config(url: str, save: Path, **kw) -> BenchmarkConfig:
     kw.setdefault("websocket", WebSocketConfig(messages=["hi"], message_interval=0.01))
-    return BenchmarkConfig(url=url, connections=3, duration=1.0, save_baseline=str(save), **kw)
+    kw.setdefault("connections", 3)
+    return BenchmarkConfig(url=url, duration=1.0, save_baseline=str(save), **kw)
 
 
 def run_ws(config: BenchmarkConfig) -> tuple[WorkerStats, int]:
@@ -251,22 +255,27 @@ def crash_first_socket():
     return patch("pywrkr.websockets._run_one_connection", flaky)
 
 
-def make_run(
-    path: Path, delay: float, requests: int = 10, connections: int = 2, **kw
-) -> BenchmarkConfig:
-    """Run against a server that answers after *delay* and write the results to *path*."""
-    with Target(delay=delay) as srv:
-        config = BenchmarkConfig(
-            url=srv.base + "/",
-            num_requests=requests,
-            connections=connections,
-            duration=None,
-            json_output=str(path),
-            **kw,
-        )
-        with contextlib.redirect_stdout(io.StringIO()):
-            run_http(config)
-    return config
+def write_results(path: Path, p95: float, requests: int = 10) -> Path:
+    """Write a results file by hand whose latencies are all *p95* seconds.
+
+    The tests judge a regression against these, not against two measured runs, so
+    the outcome does not depend on how fast the machine is: 1 microsecond is
+    slower than nothing a loopback run can match, 1000 seconds is slower than any
+    run can be.
+    """
+    stats = WorkerStats()
+    stats.total_requests = requests
+    stats.latencies = [p95] * requests
+    config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=2, num_requests=requests)
+    path.write_text(json.dumps(build_results_dict(stats, 1.0, 2, config)))
+    assert p95_of(path) == pytest.approx(p95, abs=1e-9)
+    return path
+
+
+#: Faster than any real run (so a run against it always regresses) ...
+FAST = 1e-6
+#: ... and slower than any real run (so it never does).
+SLOW = 1000.0
 
 
 # ---------------------------------------------------------------------------
@@ -581,19 +590,14 @@ def test_breached_threshold_still_saves(target, tmp_path):
     assert json.loads(path.read_text())["total_requests"] == 8
 
 
-def test_regression_still_saves(tmp_path):
-    old = tmp_path / "old.json"
-    make_run(old, delay=0.0)
+def test_regression_still_saves(target, tmp_path):
+    old = write_results(tmp_path / "old.json", FAST)
     save = tmp_path / "new.json"
-    with Target(delay=0.05) as slow:
-        _, code = run_http(
-            http_config(
-                slow.base + "/",
-                save,
-                baseline=str(old),
-                fail_on=[parse_fail_on("p95 > +10%")],
-            )
+    _, code = run_http(
+        http_config(
+            target.base + "/", save, baseline=str(old), fail_on=[parse_fail_on("p95 > +10%")]
         )
+    )
     assert code == exit_codes.EXIT_REGRESSION
     assert json.loads(save.read_text())["total_requests"] == 8
 
@@ -691,60 +695,53 @@ def p95_of(path: Path) -> float:
     return float(json.loads(path.read_text())["percentiles"]["p95"])
 
 
-def test_glob_matching_the_save_path_averages_the_earlier_run(tmp_path):
+def compare_payload(text: str) -> dict:
+    """The ``--compare-format json`` document in *text*, which also holds the run summary."""
+    payload, _ = json.JSONDecoder().raw_decode(text, text.index('{\n  "schema_version"'))
+    return payload
+
+
+def baseline_p95(payload: dict) -> float:
+    return next(m for m in payload["metrics"] if m["metric"] == "p95")["baseline"]
+
+
+def test_glob_matching_the_save_path_averages_the_earlier_run(target, tmp_path):
     """The file at the save path holds an earlier run; this run never joins the average."""
     runs = tmp_path / "runs"
     runs.mkdir()
-    a, b = runs / "a.json", runs / "b.json"
-    make_run(a, delay=0.0)
-    make_run(b, delay=0.02)
-    expected = statistics.mean([p95_of(a), p95_of(b)])
-
-    with Target(delay=0.1) as slow:
-        config = http_config(
-            slow.base + "/",
-            a,  # the save path is one of the glob's files
-            baseline=str(runs / "*.json"),
-            fail_on=[parse_fail_on("p95 > +10%")],
-            compare_format="json",
-        )
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            _, code = run_http(config)
+    a = write_results(runs / "a.json", 1e-6)
+    write_results(runs / "b.json", 3e-6)
+    config = http_config(
+        target.base + "/",
+        a,  # the save path is one of the glob's files
+        baseline=str(runs / "*.json"),
+        fail_on=[parse_fail_on("p95 > +10%")],
+        compare_format="json",
+    )
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _, code = run_http(config)
     assert code == exit_codes.EXIT_REGRESSION
-    text = buf.getvalue()
-    payload, _ = json.JSONDecoder().raw_decode(text, text.index('{\n  "schema_version"'))
+    payload = compare_payload(buf.getvalue())
     assert payload["baseline_runs"] == 2
-    p95 = next(m for m in payload["metrics"] if m["metric"] == "p95")
-    assert p95["baseline"] == pytest.approx(expected, abs=1e-8)
-    assert p95["current"] > 0.05
-    assert p95_of(a) > 0.05  # ...and then the file was replaced by this run
+    assert baseline_p95(payload) == pytest.approx(2e-6, abs=1e-9)  # the mean of 1us and 3us
+    assert p95_of(a) > 1e-5  # ...and then the file was replaced by this run
 
 
-def test_glob_matching_the_save_path_through_the_cli(tmp_path):
-    """+500% fires against the earlier files alone; with this run in the average it would not."""
+def test_glob_matching_the_save_path_through_the_cli(target, tmp_path):
+    """+500% fires against the earlier files alone; with this run in the average it cannot."""
     runs = tmp_path / "runs"
     runs.mkdir()
-    a, b = runs / "a.json", runs / "b.json"
-    make_run(a, delay=0.0)
-    make_run(b, delay=0.0)
-    with Target(delay=0.1) as slow:
-        proc = cli(
-            "-n",
-            "10",
-            "-c",
-            "2",
-            slow.base + "/",
-            "--baseline",
-            str(runs / "*.json"),
-            "--save-baseline",
-            str(a),
-            "--fail-on",
-            "p95 > +500%",
-        )
+    a = write_results(runs / "a.json", FAST)
+    write_results(runs / "b.json", FAST)
+    proc = cli(
+        *("-n", "10", "-c", "2", target.base + "/"),
+        *("--baseline", str(runs / "*.json"), "--save-baseline", str(a)),
+        *("--fail-on", "p95 > +500%"),
+    )
     assert proc.returncode == exit_codes.EXIT_REGRESSION, proc.stderr
     assert "mean of 2 runs" in proc.stdout
-    assert p95_of(a) > 0.05
+    assert p95_of(a) > 1e-5
 
 
 def test_first_rolling_run_exits_1_and_still_saves(target, tmp_path):
@@ -763,35 +760,29 @@ def test_first_rolling_run_exits_1_and_still_saves(target, tmp_path):
     assert second.exists()
 
 
-def test_library_run_with_one_file_for_both_compares_with_the_old_content(tmp_path):
+def test_library_run_with_one_file_for_both_compares_with_the_old_content(target, tmp_path):
     """Library callers skip the CLI check; the baseline is still read before the save."""
-    path = tmp_path / "b.json"
-    make_run(path, delay=0.0)
-    old_p95 = p95_of(path)
-    with Target(delay=0.1) as slow:
-        config = http_config(
-            slow.base + "/",
-            path,
-            baseline=str(path),
-            fail_on=[parse_fail_on("p95 > +10%")],
-            _quiet=False,
-        )
-        with contextlib.redirect_stdout(io.StringIO()):
-            _, code = run_http(config)
+    path = write_results(tmp_path / "b.json", FAST)
+    config = http_config(
+        target.base + "/",
+        path,
+        baseline=str(path),
+        fail_on=[parse_fail_on("p95 > +10%")],
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, code = run_http(config)
     assert code == exit_codes.EXIT_REGRESSION
-    assert old_p95 < 0.05 < p95_of(path)
+    assert p95_of(path) > 1e-5
 
 
-def test_regression_with_an_unwritable_save_is_3(tmp_path, capsys):
-    old = tmp_path / "old.json"
-    make_run(old, delay=0.0)
+def test_regression_with_an_unwritable_save_is_3(target, tmp_path, capsys):
+    old = write_results(tmp_path / "old.json", FAST)
     save = tmp_path / "no-such-dir" / "new.json"
-    with Target(delay=0.1) as slow:
-        config = http_config(
-            slow.base + "/", save, baseline=str(old), fail_on=[parse_fail_on("p95 > +10%")]
-        )
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            _, code = run_http(config)
+    config = http_config(
+        target.base + "/", save, baseline=str(old), fail_on=[parse_fail_on("p95 > +10%")]
+    )
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        _, code = run_http(config)
     assert code == exit_codes.EXIT_REGRESSION
     assert "could not write baseline" in capsys.readouterr().err
     assert "p95" in out.getvalue()  # the comparison was shown
@@ -799,8 +790,7 @@ def test_regression_with_an_unwritable_save_is_3(tmp_path, capsys):
 
 def test_gate_compares_before_it_writes(tmp_path):
     """The same check at the gate itself, with the file the run is about to replace."""
-    path = tmp_path / "b.json"
-    make_run(path, delay=0.0)
+    path = write_results(tmp_path / "b.json", FAST)
     stats = WorkerStats()
     stats.total_requests = 10
     stats.latencies = [0.5] * 10
@@ -820,3 +810,236 @@ def test_missing_baseline_still_saves(target, tmp_path):
     _, code = run_http(http_config(target.base + "/", save, baseline=str(tmp_path / "gone.json")))
     assert code == exit_codes.EXIT_FAILED
     assert save.exists()
+
+
+# ---------------------------------------------------------------------------
+# Follow-ups: --json is an output file too
+# ---------------------------------------------------------------------------
+
+
+def _mode_run(mode: str, target: Target, save: Path, **kw) -> "tuple[WorkerStats, int]":
+    if mode == "requests":
+        return run_http(http_config(target.base + "/", save, **kw))
+    if mode == "users":
+        return run_users(users_config(target.base + "/", save, **kw))
+    if mode == "scenario":
+        return run_users(scenario_config(target.base, save, **kw))
+    if mode == "websocket":
+        return run_ws(ws_config(target.ws + "/ws", save, **kw))
+    return run_master_with(master_config(save, **kw), [("result", 10, 0)])
+
+
+MODES = ["requests", "users", "scenario", "websocket", "master"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_baseline_glob_never_averages_in_this_runs_json_file(mode, target, tmp_path, capsys):
+    """--json is written before the gate runs; the baseline is read before either."""
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    write_results(runs / "1.json", SLOW)
+    out_json = runs / "2.json"  # does not exist yet; the glob will match it by the end
+    save = tmp_path / "saved.json"
+    _mode_run(
+        mode,
+        target,
+        save,
+        baseline=str(runs / "*.json"),
+        json_output=str(out_json),
+        compare_format="json",
+    )
+    payload = compare_payload(capsys.readouterr().out)
+    assert payload["baseline_runs"] == 1
+    assert baseline_p95(payload) == pytest.approx(SLOW, abs=1e-6)
+    assert out_json.exists()
+
+
+def test_baseline_glob_matching_an_existing_json_file_uses_its_earlier_content(
+    target, tmp_path, capsys
+):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    write_results(runs / "1.json", 1e-6)
+    out_json = write_results(runs / "2.json", 3e-6)
+    _, code = run_http(
+        http_config(
+            target.base + "/",
+            tmp_path / "saved.json",
+            baseline=str(runs / "*.json"),
+            json_output=str(out_json),
+            fail_on=[parse_fail_on("p95 > +10%")],
+            compare_format="json",
+        )
+    )
+    payload = compare_payload(capsys.readouterr().out)
+    assert code == exit_codes.EXIT_REGRESSION
+    assert payload["baseline_runs"] == 2
+    assert baseline_p95(payload) == pytest.approx(2e-6, abs=1e-9)
+    assert p95_of(out_json) > 1e-5
+
+
+@pytest.mark.parametrize("mode", ["requests", "websocket"])
+def test_unreadable_baseline_keeps_its_code_and_json_is_still_written(
+    mode, target, tmp_path, capsys
+):
+    out_json = tmp_path / "out.json"
+    _, code = _mode_run(
+        mode,
+        target,
+        tmp_path / "saved.json",
+        baseline=str(tmp_path / "gone.json"),
+        json_output=str(out_json),
+    )
+    assert code == exit_codes.EXIT_FAILED
+    assert "Results file not found" in capsys.readouterr().err
+    assert json.loads(out_json.read_text())["total_requests"] > 0
+
+
+def test_json_naming_the_baseline_exits_64_before_any_request(target, tmp_path):
+    path = write_results(tmp_path / "j.json", FAST)
+    before = path.read_text()
+    proc = cli(
+        *("-n", "5", target.base + "/", "--baseline", str(path), "--json", str(path)),
+        *("--fail-on", "p95 > +10%"),
+    )
+    assert proc.returncode == 64, proc.stderr
+    assert "--baseline and --json name the same file" in proc.stderr
+    assert target.requests == 0
+    assert path.read_text() == before
+
+
+def test_json_naming_the_save_path_exits_64_before_any_request(failing, tmp_path):
+    path = good_file(tmp_path, "k.json")
+    proc = cli("-n", "5", failing.base + "/", "--json", str(path), "--save-baseline", str(path))
+    assert proc.returncode == 64, proc.stderr
+    assert "--save-baseline and --json name the same file" in proc.stderr
+    assert failing.requests == 0
+    assert path.read_text() == GOOD
+
+
+def test_json_naming_the_save_path_exits_64_without_a_baseline_and_with_a_glob(target, tmp_path):
+    path = tmp_path / "k.json"
+    proc = cli(
+        *("-n", "5", target.base + "/", "--json", "./k.json", "--save-baseline", "k.json"),
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 64, proc.stderr
+    assert target.requests == 0 and not path.exists()
+
+
+def test_json_and_baseline_glob_matching_it_is_accepted(target, tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    write_results(runs / "1.json", SLOW)
+    proc = cli(
+        *("-n", "5", target.base + "/", "--baseline", str(runs / "*.json")),
+        *("--json", str(runs / "2.json"), "--fail-on", "p95 > +10%"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "mean of" not in proc.stdout
+
+
+def url_file(tmp_path: Path, base: str) -> Path:
+    path = tmp_path / "urls.txt"
+    path.write_text(base + "/a\n" + base + "/b\n")
+    return path
+
+
+@pytest.mark.parametrize("flag", ["--baseline", "--save-baseline"])
+def test_url_file_json_naming_the_baseline_or_save_path_exits_64(target, tmp_path, flag):
+    path = tmp_path / "u.json"
+    path.write_text(GOOD)
+    proc = cli(
+        *("--url-file", str(url_file(tmp_path, target.base)), "-n", "3"),
+        *(flag, str(path), "--json", str(path)),
+    )
+    assert proc.returncode == 64, proc.stderr
+    assert "name the same file" in proc.stderr
+    assert target.requests == 0
+    assert path.read_text() == GOOD
+
+
+def test_check_baseline_paths_covers_json(tmp_path):
+    check_baseline_paths("a.json", "b.json", "c.json")
+    check_baseline_paths(None, None, "c.json")
+    for args in (("a", None, "a"), (None, "a", "a"), ("a", "b", "a"), ("a", "b", "b")):
+        with pytest.raises(ValueError, match="name the same file"):
+            check_baseline_paths(*args)
+
+
+# --- the WebSocket rule: save unless no socket opened --------------------------------------
+
+
+def test_partly_connected_websocket_run_is_saved(tmp_path, capsys):
+    path = good_file(tmp_path)
+    with Target(ws_refuse=6) as srv:
+        stats, code = run_ws(
+            ws_config(srv.ws + "/ws", path, connections=10, websocket=WebSocketConfig())
+        )
+    err = capsys.readouterr().err
+    assert stats.ws.connections_opened > 0
+    assert stats.ws.connections_failed > 0
+    assert all_requests_failed(stats)  # errors >= requests, yet the run is not a failure
+    assert code == 0
+    assert "Baseline not saved" not in err
+    assert path.read_text() != GOOD
+    assert json.loads(path.read_text())["total_errors"] == 6
+
+
+def test_failed_run_reason_takes_the_callers_rule():
+    stats = WorkerStats(total_requests=4, errors=6)
+    assert failed_run_reason(stats) == "every request failed"
+    assert failed_run_reason(stats, all_failed=False) is None
+    assert failed_run_reason(stats, all_failed=True) == "every request failed"
+    assert failed_run_reason(WorkerStats(crashed_workers=1), all_failed=False) == "a worker crashed"
+
+
+# --- same file by inode: hard links and case variants --------------------------------------
+
+
+def test_hard_link_is_the_same_file(tmp_path):
+    first = good_file(tmp_path)
+    link = tmp_path / "hard.json"
+    os.link(first, link)
+    for args in ((str(first), str(link), None), (None, str(first), str(link))):
+        with pytest.raises(ValueError, match="name the same file"):
+            check_baseline_paths(*args)
+
+
+def test_hard_link_exits_64_before_any_request_and_for_url_file(target, tmp_path):
+    first = write_results(tmp_path / "b.json", SLOW)
+    before = first.read_text()
+    link = tmp_path / "hard.json"
+    os.link(first, link)
+    proc = cli("-n", "5", target.base + "/", "--baseline", str(first), "--save-baseline", str(link))
+    assert proc.returncode == 64, proc.stderr
+    assert "name the same file" in proc.stderr
+    proc = cli(
+        *("--url-file", str(url_file(tmp_path, target.base)), "-n", "3"),
+        *("--baseline", str(first), "--save-baseline", str(link)),
+    )
+    assert proc.returncode == 64, proc.stderr
+    assert "name the same file" in proc.stderr
+    assert target.requests == 0
+    assert first.read_text() == before
+
+
+def test_case_variant_is_the_same_file_on_a_case_insensitive_filesystem(tmp_path):
+    first = good_file(tmp_path, "Base.json")
+    variant = tmp_path / "base.json"
+    if not variant.exists():
+        pytest.skip("case-sensitive filesystem")
+    with pytest.raises(ValueError, match="name the same file"):
+        check_baseline_paths(str(first), str(variant))
+
+
+# --- README recipe -----------------------------------------------------------------------------
+
+
+def test_readme_move_recipe_removes_the_stale_file_first():
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    recipe = readme[readme.index("rm -f new.json") :]
+    assert recipe.index("--save-baseline new.json") < recipe.index("&& mv new.json baseline.json")
+    for line in readme.splitlines():
+        if "&& mv " in line:
+            assert "rm -f new.json" in readme[: readme.index(line)]
