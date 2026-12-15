@@ -70,6 +70,27 @@ _COUNT = "count"
 _BYTES = "bytes"
 
 
+def _num(value: Any) -> "float | None":
+    """*value* as a float when it is a finite number, else None.
+
+    Python's ``json`` reads ``NaN``, ``Infinity`` and ``1e999``. Every comparison
+    with NaN is false, so a rule on one would pass without comparing anything:
+    such a value counts as not measured, like a missing one.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too large for a float
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _non_finite(value: Any) -> bool:
+    """Whether *value* is a number that :func:`_num` refuses."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and _num(value) is None
+
+
 def _dig(results: dict, *path: str) -> "float | None":
     """Follow a key path through the results dict, returning None if absent."""
     node: Any = results
@@ -77,7 +98,7 @@ def _dig(results: dict, *path: str) -> "float | None":
         if not isinstance(node, dict) or key not in node:
             return None
         node = node[key]
-    return float(node) if isinstance(node, (int, float)) and not isinstance(node, bool) else None
+    return _num(node)
 
 
 def _error_rate(results: dict) -> "float | None":
@@ -91,7 +112,7 @@ def _error_rate(results: dict) -> "float | None":
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return errors / total * 100
+    return _num(errors / total * 100)
 
 
 #: metric name -> (accessor, unit, higher_is_better)
@@ -208,21 +229,20 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
         return None
 
     if metric == "error_rate":
-        stored = block.get("error_rate")
-        if isinstance(stored, (int, float)) and not isinstance(stored, bool):
-            return float(stored)
+        if "error_rate" in block:
+            return _num(block["error_rate"])
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
-        errors = block.get("errors") or 0
-        count = block.get("count") or 0
+        errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
+        if errors is None or count is None:
+            return None
         attempts = max(count, errors)
-        return (errors / attempts * 100) if attempts else None
+        return _num(errors / attempts * 100) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
         return None
-    value = block.get(field)
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return _num(block.get(field))
 
 
 def _split_step_metric(metric: str) -> "tuple[str, str] | None":
@@ -381,6 +401,23 @@ class ResultsError(Exception):
     """Raised when a results file cannot be read or is the wrong shape."""
 
 
+def malformed_result_field(result: dict) -> "str | None":
+    """The name of a field whose type would crash a comparison, or ``None``.
+
+    ``step_stats`` must be an object of objects, ``baseline_runs`` an integer of at
+    least 1. Absent and ``null`` are fine.
+    """
+    steps = result.get("step_stats")
+    if steps is not None and not (
+        isinstance(steps, dict) and all(isinstance(block, dict) for block in steps.values())
+    ):
+        return "step_stats"
+    runs = result.get("baseline_runs")
+    if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1):
+        return "baseline_runs"
+    return None
+
+
 def _read_document(path: str) -> dict:
     """Read one results file: it exists, is a JSON object, and has a known schema."""
     if not os.path.isfile(path):
@@ -425,6 +462,9 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
         raise ResultsError(
             f"{path}: does not look like pywrkr --json output (no 'total_requests' key)"
         )
+    malformed = malformed_result_field(data)
+    if malformed is not None:
+        raise ResultsError(f"{path}: has a malformed {malformed!r}")
     return data
 
 
@@ -474,6 +514,27 @@ def _recorded(cfg: Any, name: str) -> bool:
     return not (name == "threads" and cfg[name] is None)
 
 
+def config_value(cfg: dict, name: str) -> Any:
+    """The config field *name*, fit to compare and to print.
+
+    pywrkr 1.6.0 recorded ``url_host`` with the target's ``user:password@``, so
+    everything before the last ``@`` is dropped, as later versions do on writing.
+    The value is cut to ``host[:port]`` here rather than with ``loggable_url``,
+    which would make this module and ``pywrkr.config`` import each other.
+    """
+    value = cfg.get(name)
+    if name != "url_host" or value is None:
+        return value
+    if not isinstance(value, str):
+        return "<redacted>"
+    host = value.rpartition("@")[2]
+    scheme, sep, rest = host.partition("://")
+    if sep and scheme.isalpha():
+        host = rest
+    # url_host is host[:port]: whatever follows is a path, query or parameter.
+    return re.split(r"[/?#;]", host, maxsplit=1)[0]
+
+
 def _differ_prefix(name: str) -> str:
     """Start of the line saying the baseline files disagree on *name*."""
     return f"baseline files differ in {name}:"
@@ -507,7 +568,7 @@ def _baseline_config_differences(runs: Sequence[dict], paths: Sequence[str]) -> 
             cfg = run.get("config")
             if not isinstance(cfg, dict) or not _recorded(cfg, name):
                 continue  # unrecorded cannot differ
-            value = cfg[name]
+            value = config_value(cfg, name)
             for seen, files in groups:
                 if seen == value:
                     files.append(path)
@@ -549,20 +610,15 @@ def _average_node(nodes: Sequence[Any]) -> Any:
     if isinstance(first, bool):
         return first
     if isinstance(first, (int, float)):
-        numbers = [n for n in nodes if isinstance(n, (int, float)) and not isinstance(n, bool)]
-        return sum(numbers) / len(numbers) if numbers else first
+        if any(_non_finite(n) for n in nodes):
+            return None  # the mean of a run that was not measured is not measured
+        numbers = [n for n in map(_num, nodes) if n is not None]
+        return sum(numbers) / len(numbers)
     if isinstance(first, dict):
         dicts = [n for n in nodes if isinstance(n, dict)]
         keys = list(dict.fromkeys(key for node in dicts for key in node))
         return {key: _average_node([node[key] for node in dicts if key in node]) for key in keys}
     return first
-
-
-def _num(value: Any) -> "float | None":
-    """*value* as a float when it is a real number, else None."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return None
 
 
 def _step_attempts(block: dict) -> float:
@@ -611,7 +667,9 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
     for name, block in averaged.items():
         blocks = [b[name] for b in per_run if name in b]
         attempts = sum(_step_attempts(b) for b in blocks)
-        if attempts > 0:
+        if any(_non_finite(b.get(k)) for b in blocks for k in ("count", "errors", "error_rate")):
+            block["error_rate"] = None  # not measured: the pool would be wrong
+        elif attempts > 0:
             errors = sum(_step_errors(b) for b in blocks)
             block["error_rate"] = round(errors / attempts * 100, 8)
         else:
@@ -696,7 +754,7 @@ def _config_field_differences(baseline: dict, current: dict) -> "list[tuple[str,
         # the snapshot would make older baselines warn about themselves.
         if not _recorded(base_cfg, name) or not _recorded(cur_cfg, name):
             continue
-        before, after = base_cfg[name], cur_cfg[name]
+        before, after = config_value(base_cfg, name), config_value(cur_cfg, name)
         if before != after:
             differences.append((name, before, after))
     return differences
@@ -723,7 +781,7 @@ def config_differences(baseline: dict, current: dict) -> list[str]:
     for note in notes:
         name = next((n for n in disputed if note.startswith(_differ_prefix(n))), None)
         if name is not None and isinstance(cur_cfg, dict) and _recorded(cur_cfg, name):
-            note += f"; current run has {cur_cfg[name]!r}"
+            note += f"; current run has {config_value(cur_cfg, name)!r}"
         lines.append(note)
     return lines
 
@@ -836,7 +894,9 @@ def _evaluate(
             step_name, field_name = split
             stats = (side_doc[side].get("step_stats") or {}).get(step_name)
             if isinstance(stats, dict):
-                fields = sorted(f for f in stats if f in _STEP_FIELDS)
+                fields = sorted(
+                    f for f in stats if f in _STEP_FIELDS and _num(stats[f]) is not None
+                )
                 reason = (
                     f"not evaluated: step {step_name} has no {field_name} field in the "
                     f"{side} run (fields: {', '.join(fields) if fields else 'none'})"
@@ -1053,7 +1113,9 @@ def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
 
 
 def _round(value: "float | None") -> "float | None":
-    return None if value is None else round(value, 9)
+    # A finite pair can still overflow when subtracted or divided; JSON has no
+    # Infinity, so an overflowed value is written as null, like a zero baseline's %.
+    return None if value is None or not math.isfinite(value) else round(value, 9)
 
 
 def _json_payload(report: ComparisonReport) -> dict:
@@ -1076,7 +1138,11 @@ def _json_payload(report: ComparisonReport) -> dict:
                 "baseline": _round(d.baseline),
                 "current": _round(d.current),
                 "delta": _round(d.delta),
-                "delta_pct": (None if d.delta_pct is None else round(d.delta_pct, 6)),
+                "delta_pct": (
+                    None
+                    if d.delta_pct is None or not math.isfinite(d.delta_pct)
+                    else round(d.delta_pct, 6)
+                ),
             }
             for d in report.metrics
         ],
