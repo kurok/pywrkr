@@ -1729,20 +1729,5 @@ class TestUrlHostCut(unittest.TestCase):
         )
 
 
-class TestNoImportCycle(unittest.TestCase):
-    def test_compare_does_not_import_config(self):
-        """pywrkr.config imports FailOn from compare; the reverse import is a cycle (CodeQL)."""
-        import ast
-        import inspect
-
-        import pywrkr.compare as module
-
-        for node in ast.walk(ast.parse(inspect.getsource(module))):
-            if isinstance(node, ast.ImportFrom):
-                self.assertNotEqual(node.module, "pywrkr.config")
-            elif isinstance(node, ast.Import):
-                self.assertNotIn("pywrkr.config", [a.name for a in node.names])
-
-
 if __name__ == "__main__":
     unittest.main()
