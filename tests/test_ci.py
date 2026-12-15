@@ -478,6 +478,48 @@ class TestSummaryCommand(unittest.TestCase):
     def parse(self, *argv):
         return _build_summary_parser().parse_args([self.results, *argv])
 
+    def _write_multi(self, export_errors=()):
+        doc = make_results()
+        doc.update(
+            mode="multi_url",
+            endpoint_count=2,
+            endpoints=[make_results(), make_results()],
+            export_errors=list(export_errors),
+        )
+        with open(self.results, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+
+    def _exit_of(self, *argv):
+        with (
+            patch("sys.stdout", new_callable=StringIO),
+            patch("sys.stderr", new_callable=StringIO) as err,
+        ):
+            try:
+                _run_summary(self.parse(*argv))
+            except SystemExit as exc:
+                return exc.code, err.getvalue()
+        return 0, err.getvalue()
+
+    def test_a_url_file_result_is_summarised_without_a_baseline(self):
+        self._write_multi()
+        self.assertEqual(self._exit_of()[0], 0)
+
+    def test_a_url_file_result_with_export_errors_exits_4(self):
+        self._write_multi(
+            [{"exporter": "otel", "endpoint": "http://c/", "error": "x", "phase": "final"}]
+        )
+        self.assertEqual(self._exit_of()[0], 4)
+
+    def test_a_url_file_result_with_baseline_or_fail_on_exits_64(self):
+        self._write_multi()
+        baseline = os.path.join(self.dir, "baseline.json")
+        with open(baseline, "w", encoding="utf-8") as handle:
+            json.dump(make_results(), handle)
+        code, err = self._exit_of("--baseline", baseline)
+        self.assertEqual(code, 64)
+        self.assertIn("--url-file result (2 endpoints)", err)
+        self.assertEqual(self._exit_of("--baseline", baseline, "--fail-on", "p95 > +10%")[0], 64)
+
     def test_a_passing_run_exits_zero_and_prints_the_report(self):
         with patch("sys.stdout", new_callable=StringIO) as out:
             _run_summary(self.parse("--threshold", "p95 < 500ms"))

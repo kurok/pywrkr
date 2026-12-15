@@ -2684,8 +2684,15 @@ def print_multi_url_summary(
 def build_multi_url_json(
     results: "list[MultiUrlResult]",  # noqa: F821
     interrupted: "bool | None" = None,
+    config: BenchmarkConfig | None = None,
 ) -> dict:
     """Build a JSON-serializable dict for multi-URL results.
+
+    Each endpoint records the connections (or users) and the ``config`` block it
+    ran with, as a single run does. ``config`` is the shared base config: it
+    becomes the top-level ``config`` block, without ``url`` and ``url_host``
+    since those differ per endpoint. An endpoint built by hand without a config
+    keeps ``connections: 0`` and has no ``config`` block.
 
     ``interrupted`` is true when a signal cut the run short; each endpoint
     carries its own flag too, true only for the one that was in flight. Left as
@@ -2695,10 +2702,13 @@ def build_multi_url_json(
         interrupted = any(r.interrupted for r in results)
     endpoints = []
     for i, r in enumerate(results, 1):
+        ec = r.config
+        conc = 0 if ec is None else (ec.users if ec.users is not None else ec.connections)
         entry = build_results_dict(
             r.stats,
             r.duration,
-            0,
+            conc,
+            config=ec,
             started_at=r.started_at,
             export_errors=r.export_errors,
             interrupted=r.interrupted,
@@ -2708,7 +2718,7 @@ def build_multi_url_json(
         entry["method"] = r.method
         endpoints.append(entry)
 
-    return {
+    data: dict = {
         "mode": "multi_url",
         "interrupted": interrupted,
         "endpoint_count": len(results),
@@ -2721,3 +2731,11 @@ def build_multi_url_json(
         ],
         "endpoints": endpoints,
     }
+    if config is not None:
+        base_conc = config.users if config.users is not None else config.connections
+        shared = _config_snapshot(config, base_conc)
+        # The target differs per endpoint; each endpoint's own config carries it.
+        shared.pop("url", None)
+        shared.pop("url_host", None)
+        data["config"] = shared
+    return data

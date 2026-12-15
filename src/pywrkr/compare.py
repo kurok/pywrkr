@@ -383,6 +383,14 @@ def _read_one(path: str) -> dict:
             f"{path}: schema_version {version!r} is newer than this pywrkr understands "
             f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
         )
+    if data.get("mode") == "multi_url":
+        endpoints = data.get("endpoints")
+        count = len(endpoints) if isinstance(endpoints, list) else data.get("endpoint_count", "?")
+        noun = "endpoint" if count == 1 else "endpoints"
+        raise ResultsError(
+            f"{path}: is a --url-file result ({count} {noun}); compare and --baseline "
+            f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}"
+        )
     if "total_requests" not in data:
         raise ResultsError(
             f"{path}: does not look like pywrkr --json output (no 'total_requests' key)"

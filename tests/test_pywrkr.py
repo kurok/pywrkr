@@ -5258,6 +5258,13 @@ class TestMultiUrlIntegration(AioHTTPTestCase):
             self.assertEqual(data["endpoint_count"], 2)
             self.assertEqual(len(data["endpoints"]), 2)
             self.assertGreater(data["total_requests"], 0)
+            for endpoint in data["endpoints"]:
+                self.assertEqual(endpoint["connections"], 2)
+                self.assertEqual(endpoint["config"]["threads"], 1)
+                self.assertEqual(endpoint["config"]["timeout_sec"], 5)
+            self.assertEqual(data["config"]["threads"], 1)
+            self.assertEqual(data["config"]["timeout_sec"], 5)
+            self.assertNotIn("url", data["config"])
         finally:
             os.unlink(json_path)
 
