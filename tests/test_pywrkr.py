@@ -5106,6 +5106,53 @@ class TestMultiUrlJson(unittest.TestCase):
         self.assertEqual(data["endpoints"][1]["url"], "http://b.com/")
         self.assertEqual(data["endpoints"][1]["method"], "POST")
 
+    @staticmethod
+    def _threshold_results():
+        good = pywrkr.WorkerStats(total_requests=100)
+        good.latencies = [0.1] * 100
+        bad = pywrkr.WorkerStats(total_requests=100)
+        bad.latencies = [0.9] * 100
+        ths = [pywrkr.parse_threshold("p95 < 500ms")]
+        out = []
+        for url, ws, code in (("http://a.com/", good, 0), ("http://b.com/?k=v", bad, 2)):
+            cfg = pywrkr.BenchmarkConfig(url=url, thresholds=ths)
+            out.append(
+                pywrkr.MultiUrlResult(
+                    url=url,
+                    method="GET",
+                    stats=ws,
+                    duration=10.0,
+                    exit_code=code,
+                    config=cfg,
+                    thresholds=pywrkr.evaluate_thresholds(ths, ws, 10.0),
+                )
+            )
+        return out
+
+    def test_threshold_verdicts_and_exit_codes(self):
+        data = pywrkr.build_multi_url_json(self._threshold_results())
+        first, second = data["endpoints"]
+        self.assertEqual(first["thresholds"][0]["expression"], "p95 < 500ms")
+        self.assertEqual(first["thresholds"][0]["value"], 0.5)
+        self.assertTrue(first["thresholds"][0]["passed"])
+        self.assertFalse(second["thresholds"][0]["passed"])
+        self.assertAlmostEqual(second["thresholds"][0]["actual"], 0.9)
+        self.assertEqual((first["exit_code"], second["exit_code"]), (0, 2))
+        self.assertEqual(data["exit_code"], 2)
+        self.assertEqual(data["thresholds_failed_endpoints"], [2])
+        self.assertNotIn("b.com/?k=v", json.dumps(data["thresholds_failed_endpoints"]))
+
+    def test_no_threshold_keys_without_thresholds(self):
+        ws = pywrkr.WorkerStats(total_requests=1)
+        r = pywrkr.MultiUrlResult(
+            url="http://a.com/", method="GET", stats=ws, duration=1.0, exit_code=0
+        )
+        data = pywrkr.build_multi_url_json([r])
+        self.assertNotIn("thresholds_failed_endpoints", data)
+        self.assertNotIn("thresholds", data["endpoints"][0])
+        self.assertEqual(data["exit_code"], 0)
+        self.assertEqual(data["endpoints"][0]["exit_code"], 0)
+
 
 class TestMultiUrlSummaryPrint(unittest.TestCase):
     """Test print_multi_url_summary output."""
@@ -5147,6 +5194,24 @@ class TestMultiUrlSummaryPrint(unittest.TestCase):
         self.assertIn("POST", output)
         self.assertIn("2 endpoints", output)
         self.assertIn("300", output)  # total requests
+        self.assertNotIn("SLO", output)
+        self.assertNotIn("Thresholds:", output)
+
+    def test_slo_column_and_breach_line(self):
+        results = TestMultiUrlJson._threshold_results()
+        buf = StringIO()
+        pywrkr.print_multi_url_summary(results, file=buf)
+        output = buf.getvalue()
+        self.assertIn("SLO", output)
+        self.assertIn("PASS", output)
+        self.assertIn("FAIL", output)
+        self.assertIn("Thresholds: 1 of 2 endpoints breached (#2)", output)
+
+    def test_all_passed_line(self):
+        results = TestMultiUrlJson._threshold_results()[:1]
+        buf = StringIO()
+        pywrkr.print_multi_url_summary(results, file=buf)
+        self.assertIn("Thresholds: all 1 endpoints passed", buf.getvalue())
 
 
 class TestMultiUrlIntegration(AioHTTPTestCase):
@@ -5154,6 +5219,7 @@ class TestMultiUrlIntegration(AioHTTPTestCase):
 
     async def get_application(self):
         app = web.Application()
+        app.router.add_get("/missing", self._handle_missing)
         app.router.add_get("/", self._handle_root)
         app.router.add_get("/api", self._handle_api)
         app.router.add_post("/data", self._handle_data)
@@ -5161,6 +5227,9 @@ class TestMultiUrlIntegration(AioHTTPTestCase):
 
     async def _handle_root(self, request):
         return web.Response(text="OK")
+
+    async def _handle_missing(self, request):
+        return web.Response(status=404, text="nope")
 
     async def _handle_api(self, request):
         return web.Response(text='{"status":"ok"}', content_type="application/json")
@@ -5200,6 +5269,40 @@ class TestMultiUrlIntegration(AioHTTPTestCase):
 
         output = buf.getvalue()
         self.assertIn("MULTI-URL COMPARISON SUMMARY", output)
+
+    async def test_multi_url_threshold_breach_is_attributed(self):
+        """A 404 endpoint breaches error_rate; the JSON and summary name it."""
+        entries = [
+            pywrkr.UrlEntry(url=self._url("/"), method="GET"),
+            pywrkr.UrlEntry(url=self._url("/missing"), method="GET"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            json_path = os.path.join(tmp, "out.json")
+            base_config = pywrkr.BenchmarkConfig(
+                url="",
+                connections=2,
+                duration=None,
+                num_requests=10,
+                threads=1,
+                timeout_sec=5,
+                json_output=json_path,
+                thresholds=[pywrkr.parse_threshold("error_rate < 1%")],
+            )
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                results = await pywrkr.run_multi_url(entries, base_config)
+            with open(json_path) as f:
+                data = json.load(f)
+
+        self.assertEqual(data["thresholds_failed_endpoints"], [2])
+        self.assertEqual(data["exit_code"], 2)
+        self.assertEqual([e["exit_code"] for e in data["endpoints"]], [0, 2])
+        self.assertTrue(data["endpoints"][0]["thresholds"][0]["passed"])
+        self.assertFalse(data["endpoints"][1]["thresholds"][0]["passed"])
+        self.assertEqual(results[1].exit_code, 2)
+        output = buf.getvalue()
+        self.assertIn("Thresholds: 1 of 2 endpoints breached (#2)", output)
+        self.assertIn("SLO Threshold Results (GET http://127.0.0.1:", output)
 
     async def test_multi_url_mixed_methods(self):
         """Endpoints with different HTTP methods should work."""

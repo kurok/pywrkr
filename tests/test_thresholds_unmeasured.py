@@ -410,3 +410,53 @@ class TestBothPathsAgreeOnStepThresholds(unittest.TestCase):
         self.assertIsNone(from_file.actual)
         self.assertFalse(live[2])
         self.assertFalse(from_file.passed)
+
+
+class TestVerdictsInJson(unittest.TestCase):
+    """--json records each verdict, evaluated against the gate's own numbers (#400)."""
+
+    def config(self, *exprs: str) -> BenchmarkConfig:
+        return BenchmarkConfig(
+            url="http://localhost/", thresholds=[parse_threshold(e) for e in exprs]
+        )
+
+    def test_verdicts_match_the_gate_including_unmeasured(self):
+        config = self.config("p95 < 500ms", "error_rate < 1%")
+        stats = stats_with(latencies=[0.9] * 10, total=10)
+        data = build_results_dict(stats, 10.0, 1, config)
+        gate = evaluate_thresholds(config.thresholds, stats, 10.0)
+        self.assertEqual(
+            [(t["expression"], t["actual"], t["passed"]) for t in data["thresholds"]],
+            [(th.raw_expr, actual, passed) for th, actual, passed in gate],
+        )
+        first = data["thresholds"][0]
+        self.assertEqual((first["metric"], first["operator"], first["value"]), ("p95", "<", 0.5))
+        self.assertNotIn("step", first)
+        self.assertFalse(first["passed"])
+
+    def test_unmeasured_metric_is_null_and_failed(self):
+        data = build_results_dict(stats_with(), 10.0, 1, self.config("p95 < 500ms"))
+        self.assertIsNone(data["thresholds"][0]["actual"])
+        self.assertFalse(data["thresholds"][0]["passed"])
+
+    def test_key_absent_without_thresholds(self):
+        data = build_results_dict(stats_with(total=1), 10.0, 1, BenchmarkConfig(url="http://x/"))
+        self.assertNotIn("thresholds", data)
+
+    def test_api_result_agrees_with_its_dict(self):
+        config = self.config("p95 < 500ms", "rps > 1")
+        result = build_result(stats_with(latencies=[0.1] * 50, total=50), config, 10.0)
+        recorded = result.to_dict()["thresholds"]
+        self.assertEqual(
+            [(r["expression"], r["metric"], r["actual"], r["passed"]) for r in recorded],
+            [(v.expression, v.metric, v.actual, v.passed) for v in result.thresholds],
+        )
+
+    def test_heading_names_the_target(self):
+        results = evaluate_thresholds([parse_threshold("p95 < 500ms")], stats_with(), 10.0)
+        buf = io.StringIO()
+        print_threshold_results(results, file=buf, target="GET http://h/p?k=REDACTED")
+        self.assertIn("SLO Threshold Results (GET http://h/p?k=REDACTED):", buf.getvalue())
+        buf = io.StringIO()
+        print_threshold_results(results, file=buf)
+        self.assertIn("  SLO Threshold Results:\n", buf.getvalue())

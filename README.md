@@ -569,6 +569,16 @@ end-of-run export; `streaming` is one aggregated entry per endpoint for `--expor
 snapshots were dropped or never delivered. The file is written after the exports run, so it records
 their outcome. See [Exit codes](#exit-codes).
 
+**Threshold verdicts.** `thresholds` is present only when `--threshold` is configured: one entry per
+threshold with `expression`, `metric`, `operator`, `value` (and `step` for a `step:` threshold), the
+measured `actual` and `passed`. Values are in base units (seconds, percent). `actual` is `null` and
+`passed` is `false` when the run could not measure the metric, as in the console table. The verdicts
+are computed from the same numbers as the exit-code gate. In a `--url-file` file each endpoint carries
+its own `thresholds` and its own `exit_code`, and the top level adds `exit_code` (the combined code)
+and `thresholds_failed_endpoints`, the 1-based `index` of every endpoint that breached a threshold
+(`[]` when none did). A single-run file has no top-level `exit_code`: the baseline gate and CSV/HTML
+output run after the JSON is written. `schema_version` stays 1.
+
 **Throughput series.** `rps_per_second` is a list of completed requests per whole second from the
 run start: index `i` is second `[i, i+1)`, idle seconds are `0`, and its length is
 `ceil` of the configured duration for `-d` (of the actual duration for `-n`, or for a run stopped early), so its sum is `total_requests`. The last slot includes requests still in flight at the deadline, so it can be a little higher than a steady rate. WebSocket runs count each message sent (or each opened connection) the same way. The console and HTML timelines are built from
@@ -1983,6 +1993,12 @@ is 1-based) and use that file instead:
 jq '.endpoints[0]' multi.json > first.json
 pywrkr compare baseline-first.json first.json
 ```
+
+With `--threshold`, each endpoint's `SLO Threshold Results (GET <url>)` table is followed at the end
+by the comparison summary, which gains an `SLO` column (`PASS`/`FAIL`; a metric that could not be
+measured counts as `FAIL`) and a line such as `Thresholds: 1 of 2 endpoints breached (#1)` or
+`Thresholds: all 2 endpoints passed`. The same endpoints are listed in the JSON as
+`thresholds_failed_endpoints`.
 
 `--save-baseline` with `--url-file` saves only the last endpoint's results.
 

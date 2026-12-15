@@ -1668,7 +1668,12 @@ async def _finalize_run(
     if config.thresholds:
         th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
         if not quiet:
-            print_threshold_results(th_results, file=sys.stdout, known_steps=merged.step_latencies)
+            print_threshold_results(
+                th_results,
+                file=sys.stdout,
+                known_steps=merged.step_latencies,
+                target=f"{config.method} {loggable_url(config.url, keep_query_names=True)}",
+            )
         if any(not passed for _, _, passed in th_results):
             codes.append(EXIT_THRESHOLD)
 

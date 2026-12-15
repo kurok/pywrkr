@@ -42,7 +42,7 @@ from pywrkr.config import (
     WorkerStats,
     loggable_url,
 )
-from pywrkr.exit_codes import EXIT_FAILED
+from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.traffic_profiles import RateLimiter
 
@@ -640,6 +640,7 @@ def print_threshold_results(
     results: "list[tuple[Threshold, float | None, bool]]",
     file: TextIO = sys.stdout,
     known_steps: "Collection[str] | None" = None,
+    target: "str | None" = None,
 ) -> None:
     """Print a summary table of threshold evaluation results.
 
@@ -648,11 +649,15 @@ def print_threshold_results(
         file: Output stream.
         known_steps: Names of the steps that ran. A sample-size note for a
             ``step:`` threshold is printed only when its step is listed.
+        target: Already-redacted ``"GET <url>"`` the thresholds were applied
+            to; named in the heading so each ``--url-file`` endpoint's table is
+            attributable.
     """
     if not results:
         return
     print(file=file)
-    print("  SLO Threshold Results:", file=file)
+    heading = "SLO Threshold Results" if target is None else f"SLO Threshold Results ({target})"
+    print(f"  {heading}:", file=file)
     width = max(30, max(len(th.raw_expr) for th, _, _ in results))
     print(f"  {'Expression':<{width}} {'Actual':>12}   {'Status':>6}", file=file)
     print(f"  {'-' * width} {'-' * 12}   {'-' * 6}", file=file)
@@ -904,6 +909,18 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
     }
 
 
+def threshold_json(th: "Threshold", actual: "float | None", passed: bool) -> dict:
+    """One threshold verdict as recorded in ``--json`` (base units, no URLs)."""
+    entry: dict = {"expression": th.raw_expr, "metric": th.metric}
+    if th.step is not None:
+        entry["step"] = th.step
+    entry["operator"] = th.operator
+    entry["value"] = th.value
+    entry["actual"] = actual if actual is not None and math.isfinite(actual) else None
+    entry["passed"] = passed
+    return entry
+
+
 def build_results_dict(
     stats: WorkerStats,
     duration: float,
@@ -913,6 +930,7 @@ def build_results_dict(
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
 ) -> dict:
     """Build a structured results dict for JSON/HTML/programmatic use.
 
@@ -988,6 +1006,12 @@ def build_results_dict(
             result["traffic_profile"] = config.traffic_profile.describe()
         if rate_limiter is not None:
             result["rate_limit_waits"] = rate_limiter.waits
+    if threshold_results is None and config is not None and config.thresholds:
+        threshold_results = evaluate_thresholds(config.thresholds, stats, duration)
+    if threshold_results is not None and (config is None or config.thresholds):
+        result["thresholds"] = [
+            threshold_json(th, actual, ok) for th, actual, ok in threshold_results
+        ]
     if stats.ws is not None:
         result["websocket"] = ws_results_section(stats.ws, duration)
     finite_latencies = [x for x in stats.latencies if math.isfinite(x)]
@@ -2698,8 +2722,13 @@ def print_multi_url_summary(
     file: TextIO | None = None,
     interrupted: bool = False,
 ) -> None:
-    """Print a comparison table across all URLs."""
+    """Print a comparison table across all URLs.
+
+    An ``SLO`` column and a ``Thresholds:`` line appear only when thresholds
+    were evaluated for the endpoints (``MultiUrlResult.thresholds`` is set).
+    """
     out = file if file is not None else sys.stdout
+    with_slo = any(r.thresholds is not None for r in results)
     print(f"\n{'=' * 90}", file=out)
     print("  MULTI-URL COMPARISON SUMMARY", file=out)
     print(f"{'=' * 90}", file=out)
@@ -2707,11 +2736,15 @@ def print_multi_url_summary(
     # Header
     print(
         f"\n  {'#':>3}  {'Method':<7} {'URL':<40} {'Reqs':>7} {'RPS':>9} "
-        f"{'p50':>9} {'p95':>9} {'p99':>9} {'Errs':>6}",
+        f"{'p50':>9} {'p95':>9} {'p99':>9} {'Errs':>6}" + (f" {'SLO':>5}" if with_slo else ""),
         file=out,
     )
     d = "\u2500"
-    print(f"  {d * 3}  {d * 7} {d * 40} {d * 7} {d * 9} {d * 9} {d * 9} {d * 9} {d * 6}", file=out)
+    print(
+        f"  {d * 3}  {d * 7} {d * 40} {d * 7} {d * 9} {d * 9} {d * 9} {d * 9} {d * 6}"
+        + (f" {d * 5}" if with_slo else ""),
+        file=out,
+    )
 
     for i, r in enumerate(results, 1):
         rps = r.stats.total_requests / r.duration if r.duration > 0 else 0
@@ -2734,7 +2767,7 @@ def print_multi_url_summary(
             f"  {i:>3}  {r.method:<7} {url_display:<40} "
             f"{r.stats.total_requests:>7,} {rps:>9,.1f} "
             f"{format_duration(p50):>9} {format_duration(p95):>9} {format_duration(p99):>9} "
-            f"{err_pct:>5.1f}%",
+            f"{err_pct:>5.1f}%" + (f" {_slo_cell(r):>5}" if with_slo else ""),
             file=out,
         )
 
@@ -2749,9 +2782,26 @@ def print_multi_url_summary(
         f"{total_errs:,} errors, {format_bytes(total_bytes)} transferred",
         file=out,
     )
+    if with_slo:
+        breached = [i for i, r in enumerate(results, 1) if _slo_cell(r) == "FAIL"]
+        if breached:
+            marks = ", ".join(f"#{i}" for i in breached)
+            print(
+                f"  Thresholds: {len(breached)} of {len(results)} endpoints breached ({marks})",
+                file=out,
+            )
+        else:
+            print(f"  Thresholds: all {len(results)} endpoints passed", file=out)
     if interrupted:
         print("  Interrupted: yes \u2014 partial results", file=out)
     print(f"{'=' * 90}\n", file=out)
+
+
+def _slo_cell(r: "MultiUrlResult") -> str:  # noqa: F821
+    """PASS/FAIL for one endpoint; ``-`` when no thresholds were evaluated."""
+    if r.thresholds is None:
+        return "-"
+    return "PASS" if all(passed for _, _, passed in r.thresholds) else "FAIL"
 
 
 def build_multi_url_json(
@@ -2785,7 +2835,9 @@ def build_multi_url_json(
             started_at=r.started_at,
             export_errors=r.export_errors,
             interrupted=r.interrupted,
+            threshold_results=r.thresholds,
         )
+        entry["exit_code"] = r.exit_code
         entry["index"] = i
         entry["url"] = loggable_url(r.url, keep_query_names=True)
         entry["method"] = r.method
@@ -2802,8 +2854,13 @@ def build_multi_url_json(
         "export_errors": [
             dict(e, index=i) for i, r in enumerate(results, 1) for e in r.export_errors
         ],
+        "exit_code": combine_exit_codes(*(r.exit_code for r in results)),
         "endpoints": endpoints,
     }
+    if any(r.thresholds is not None for r in results):
+        data["thresholds_failed_endpoints"] = [
+            i for i, r in enumerate(results, 1) if _slo_cell(r) == "FAIL"
+        ]
     if config is not None:
         base_conc = config.users if config.users is not None else config.connections
         shared = _config_snapshot(config, base_conc)
