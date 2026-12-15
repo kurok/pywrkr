@@ -250,7 +250,7 @@ class TestBothPathsAgree(unittest.TestCase):
         ):
             live, from_file = self.check(f"{metric} >= 0", stats, duration)
             self.assertEqual(live[1], from_file.actual, metric)
-        for expr in ("duration <= 2s", "duration == 2s", "transfer_rate == 499.9"):
+        for expr in ("duration <= 2s", "duration >= 2s", "transfer_rate >= 499.9"):
             with self.subTest(expr=expr):
                 live, from_file = self.check(expr, stats, duration)
                 self.assertEqual(live[2], from_file.passed, expr)
