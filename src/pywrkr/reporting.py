@@ -2894,6 +2894,7 @@ def build_multi_url_json(
         endpoints.append(entry)
 
     data: dict = {
+        "schema_version": SCHEMA_VERSION,
         "mode": "multi_url",
         "interrupted": interrupted,
         "endpoint_count": len(results),

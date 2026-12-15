@@ -666,23 +666,16 @@ def counting_server():
 @pytest.mark.parametrize(
     "extra",
     [
-        ["--save-baseline", "base.json"],
-        ["--baseline", "base.json"],
-        ["--baseline", "base.json", "--fail-on", "p95 > +10%"],
         ["--fail-on", "p95 > +10%"],
         ["--strict-config"],
     ],
-    ids=["save-baseline", "baseline", "baseline+fail-on", "fail-on-only", "strict-config-only"],
+    ids=["fail-on-only", "strict-config-only"],
 )
 def test_url_file_with_baseline_flags_exits_64_and_sends_nothing(counting_server, tmp_path, extra):
     url, handler = counting_server
     urls = tmp_path / "urls.txt"
     urls.write_text(f"{url}a\n{url}b\n", encoding="utf-8")
-    argv = [a if a != "base.json" else str(tmp_path / "base.json") for a in extra]
-    proc = cli("--url-file", str(urls), "-n", "2", *argv)
+    proc = cli("--url-file", str(urls), "-n", "2", *extra)
     assert proc.returncode == 64, proc.stdout + proc.stderr
-    if "--save-baseline" in extra or "--baseline" in extra:
-        assert "cannot be combined with --url-file" in proc.stderr
-        assert "jq '.endpoints[0]'" in proc.stderr
     assert handler.hits == 0
     assert not (tmp_path / "base.json").exists()

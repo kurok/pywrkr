@@ -3,11 +3,13 @@
 import logging
 import os
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 
 from pywrkr.backends import check_ca_bundle
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
+from pywrkr.multi_baseline import check_multi_url_baseline, run_multi_baseline_gate
+from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import (
     OutputWriteError,
     _reported_write_failures,
@@ -22,15 +24,13 @@ from pywrkr.workers import run_benchmark, run_user_simulation
 
 logger = logging.getLogger(__name__)
 
-HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
-
-
-@dataclass
-class UrlEntry:
-    """A single entry from a URL file."""
-
-    url: str
-    method: str = "GET"
+__all__ = [
+    "HTTP_METHODS",
+    "MultiUrlResult",
+    "UrlEntry",
+    "load_url_file",
+    "run_multi_url",
+]
 
 
 _TRAILING_TEXT = (
@@ -86,38 +86,6 @@ def load_url_file(path: str) -> list[UrlEntry]:
     return entries
 
 
-@dataclass
-class MultiUrlResult:
-    """Result for a single URL in multi-URL mode."""
-
-    url: str
-    method: str
-    stats: WorkerStats
-    duration: float
-    exit_code: int
-    started_at: str | None = None
-    #: Failed observability exports for this endpoint (redacted).
-    export_errors: list[dict[str, str]] = field(default_factory=list)
-    #: A signal cut this endpoint short, so its numbers are partial.
-    interrupted: bool = False
-    #: The config this endpoint ran with; ``None`` for hand-built results.
-    config: BenchmarkConfig | None = None
-    #: The ``(Threshold, actual, passed)`` triples the endpoint's gate saw;
-    #: ``None`` when no thresholds were configured (or for hand-built results).
-    thresholds: list[tuple] | None = None
-    #: The duration the benchmark itself measured (what its threshold verdicts
-    #: and a single run use), without reporting and exports. ``None`` for
-    #: hand-built results; ``duration`` is then used for rates.
-    measured_duration: float | None = None
-
-
-MULTI_URL_BASELINE_MESSAGE = (
-    "--save-baseline and --baseline cannot be combined with --url-file (the gate compares "
-    "one run, not one per endpoint); save the run with --json, extract an endpoint with "
-    "jq '.endpoints[0]', or benchmark each endpoint on its own"
-)
-
-
 async def run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
@@ -132,16 +100,17 @@ async def run_multi_url(
     combined file.
 
     Raises:
-        ValueError: ``base_config`` sets ``save_baseline`` or ``baseline``. A baseline
-            file holds one run, so it cannot cover one run per endpoint (#412).
+        ValueError: ``--baseline``/``--save-baseline`` cannot work for these
+            entries: a glob, the same file twice, or two entries with one
+            endpoint key (see :func:`pywrkr.multi_baseline.check_multi_url_baseline`).
+            Raised before any request is sent.
         CABundleError: The CA bundle cannot be used and the run would open it
             (verification on and an https or wss endpoint or step). Raised before
             any endpoint runs.
         OutputWriteError: The combined ``--json`` file could not be written; the
             results are in its ``result`` attribute.
     """
-    if base_config.save_baseline or base_config.baseline:
-        raise ValueError(MULTI_URL_BASELINE_MESSAGE)
+    check_multi_url_baseline(url_entries, base_config.baseline, base_config.save_baseline)
     check_ca_bundle(base_config.ssl_config, [e.url for e in url_entries], base_config.scenario)
     token = _reported_write_failures.set(set())
     interrupt = Interrupt()
@@ -190,6 +159,13 @@ async def _run_multi_url(
             # endpoint would rewrite it per endpoint with that endpoint's data
             # (the last write wins anyway) and report a bad path once per URL.
             json_output=None,
+            # The baseline is applied once per endpoint after the run (see
+            # run_multi_baseline_gate). A single-run gate here would compare every
+            # endpoint with the whole baseline file and save it per endpoint (#412).
+            baseline=None,
+            save_baseline=None,
+            fail_on=[],
+            strict_config=False,
         )
 
         started_at = started_at_now()
@@ -244,6 +220,10 @@ async def _run_multi_url(
 
     # Print comparison summary
     print_multi_url_summary(results, interrupted=interrupted)
+
+    # Before --json, so the recorded exit codes include the gate's verdict.
+    if results and (base_config.baseline or base_config.save_baseline):
+        run_multi_baseline_gate(results, url_entries, base_config, interrupted)
 
     # JSON output
     if base_config.json_output:
