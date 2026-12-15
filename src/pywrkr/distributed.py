@@ -689,6 +689,9 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         # Previously missing:
         "step_latencies": {k: v for k, v in stats.step_latencies.items()},
         "step_errors": dict(stats.step_errors),
+        # Additive: absent from older workers, whose steps then fall back to
+        # their sample and error counts.
+        "step_requests": dict(stats.step_requests),
         "breakdowns": [
             {
                 "dns": b.dns,
@@ -784,6 +787,16 @@ def _deserialize_stats(data: dict) -> WorkerStats:
         ws.step_latencies[k] = v
     for k, v in _field_mapping(data, "step_errors").items():
         ws.step_errors[k] = v
+    if "step_requests" in data:
+        for k, v in _field_mapping(data, "step_requests").items():
+            ws.step_requests[k] = v
+    else:
+        # A worker that predates step_requests: take its attempts per step as the
+        # larger of its samples and errors, here, so the merge sums real
+        # attempts. Left to build_step_stats after the merge, the max would
+        # swallow the new workers' attempts.
+        for k in dict.fromkeys([*ws.step_latencies, *ws.step_errors]):
+            ws.step_requests[k] = max(len(ws.step_latencies.get(k) or []), ws.step_errors.get(k, 0))
     bd_items = []
     for b in _field_sequence(data, "breakdowns"):
         if not isinstance(b, dict):
@@ -1704,7 +1717,11 @@ async def run_master(
     # Evaluate SLO thresholds
     if config.thresholds:
         th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
-        print_threshold_results(th_results, file=sys.stdout, known_steps=merged.step_latencies)
+        print_threshold_results(
+            th_results,
+            file=sys.stdout,
+            known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
+        )
         if any(not passed for _, _, passed in th_results):
             exit_code = 2
 

@@ -164,7 +164,10 @@ _STEP_FIELDS = {
     "mean": _SECONDS,
     "median": _SECONDS,
     "stdev": _SECONDS,
+    "error_rate": _PERCENT,
     "p50": _SECONDS,
+    "p75": _SECONDS,
+    "p90": _SECONDS,
     "p95": _SECONDS,
     "p99": _SECONDS,
     "p99.9": _SECONDS,
@@ -179,6 +182,8 @@ _STEP_FIELDS = {
 # required to agree (TestBothPathsAgree).
 _STEP_METRIC_FIELDS = {
     "p50": "p50",
+    "p75": "p75",
+    "p90": "p90",
     "p95": "p95",
     "p99": "p99",
     "p99.9": "p99.9",
@@ -187,6 +192,7 @@ _STEP_METRIC_FIELDS = {
     "max_latency": "max",
     "min_latency": "min",
     "rps": "requests_per_sec",
+    "error_rate": "error_rate",
 }
 
 
@@ -202,8 +208,14 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
         return None
 
     if metric == "error_rate":
+        stored = block.get("error_rate")
+        if isinstance(stored, (int, float)) and not isinstance(stored, bool):
+            return float(stored)
+        # A file written before error_rate was recorded. Its count is the number
+        # of samples, and a failed HTTP request has one, so errors / count.
         errors = block.get("errors") or 0
-        attempts = (block.get("count") or 0) + errors
+        count = block.get("count") or 0
+        attempts = max(count, errors)
         return (errors / attempts * 100) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
@@ -248,6 +260,9 @@ def metric_value(results: dict, metric: str) -> "float | None":
     metric = _ALIASES.get(metric, metric)
     step = _split_step_metric(metric)
     if step is not None:
+        if step[1] == "error_rate":
+            # Same fallback for old files as a --threshold on the results file.
+            return step_metric_value(results, step[0], "error_rate")
         return _dig(results, "step_stats", step[0], step[1])
     entry = _METRICS.get(metric)
     return entry[0](results) if entry else None

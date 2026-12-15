@@ -170,6 +170,20 @@ def _record_step_latency(stats: WorkerStats, step_name: str, latency: float) -> 
         stats.step_latencies["[other steps]"].append(latency)
 
 
+def _record_step_request(stats: WorkerStats, step_name: str) -> None:
+    """Count one attempt at a named step, obeying the same key cap.
+
+    Called wherever ``total_requests`` is incremented for a step, so the step's
+    error rate and request rate are taken over attempts: HTTP errors already
+    have a latency sample, while a WebSocket failure, a header-injection error
+    and a template error have none.
+    """
+    if step_name in stats.step_requests or len(stats.step_requests) < _MAX_STEP_NAMES:
+        stats.step_requests[step_name] += 1
+    else:
+        stats.step_requests["[other steps]"] += 1
+
+
 def _record_step_error(stats: WorkerStats, step_name: str) -> None:
     """Attribute one error to a named step, obeying the same key cap."""
     if step_name in stats.step_errors or len(stats.step_errors) < _MAX_STEP_NAMES:
@@ -507,6 +521,7 @@ async def _execute_request(
         stats.status_codes[resp.status] += 1
         stats.http_versions[resp.http_version] += 1
         if step_name:
+            _record_step_request(stats, step_name)
             _record_step_latency(stats, step_name, latency)
 
         # Content-length verification (ab -l style).
@@ -589,6 +604,7 @@ async def _execute_request(
         stats.error_types[error_name] += 1
         stats.latencies.append(latency)
         if step_name:
+            _record_step_request(stats, step_name)
             _record_step_error(stats, step_name)
             # Go through the helper so the error path obeys the same
             # `_MAX_STEP_NAMES` cap as the success path. Appending directly
@@ -1117,6 +1133,8 @@ async def scenario_worker(
                         # An attempted step that never reached the wire still
                         # counts as a request, so errors <= total_requests.
                         stats.total_requests += 1
+                        _record_step_request(stats, step_name)
+                        _record_step_error(stats, step_name)
                         stats.template_errors += 1
                         stats.error_types[f"TemplateError: {exc}"] += 1
                         stats.errors += 1
@@ -1131,6 +1149,7 @@ async def scenario_worker(
                         # request is unsendable. The user lives on and its next
                         # iteration still carries load.
                         stats.total_requests += 1
+                        _record_step_request(stats, step_name)
                         _record_step_error(stats, step_name)
                         key = f"HeaderInjection: {exc.header}"
                         stats.error_types[key] += 1
@@ -1169,6 +1188,7 @@ async def scenario_worker(
                         )
                         if not outcome.ok:
                             stats.total_requests += 1
+                            _record_step_request(stats, step_name)
                             _record_step_error(stats, step_name)
                             stats.error_types[outcome.error or "WsError"] += 1
                             # A handshake failure is already counted in
@@ -1181,6 +1201,7 @@ async def scenario_worker(
                             break
                         stats.total_requests += 1
                         interval_count += 1
+                        _record_step_request(stats, step_name)
                         _record_step_latency(stats, step_name, outcome.latency)
                         stats.latencies.append(outcome.latency)
                         if stats.window_latencies is not None:
@@ -1678,7 +1699,7 @@ async def _finalize_run(
             print_threshold_results(
                 th_results,
                 file=sys.stdout,
-                known_steps=merged.step_latencies,
+                known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
                 target=f"{config.method} {loggable_url(config.url, keep_query_names=True)}",
             )
         if any(not passed for _, _, passed in th_results):

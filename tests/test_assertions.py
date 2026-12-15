@@ -439,11 +439,17 @@ class TestStepStats(unittest.TestCase):
         blocks = build_step_stats(self._stats(), duration=2.0)
         self.assertLess(blocks["login"]["max"], blocks["checkout"]["max"] / 10)
 
-    def test_empty_and_non_finite_are_skipped(self):
+    def test_empty_is_skipped_and_non_finite_has_no_latency_fields(self):
+        # A step with no attempts is skipped. One whose only sample is inf was
+        # still attempted, so it keeps its counts but gets no latency fields
+        # (it used to be dropped from step_stats altogether, #411).
         stats = pywrkr.WorkerStats()
         stats.step_latencies["empty"] = []
         stats.step_latencies["nan"] = [float("inf")]
-        self.assertEqual(build_step_stats(stats, 1.0), {})
+        self.assertEqual(
+            build_step_stats(stats, 1.0),
+            {"nan": {"count": 1, "errors": 0, "requests_per_sec": 1.0, "error_rate": 0.0}},
+        )
 
     def test_single_sample_has_no_stdev(self):
         stats = pywrkr.WorkerStats()

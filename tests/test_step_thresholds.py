@@ -22,11 +22,15 @@ def stats_with_steps(steps: dict, errors: dict | None = None) -> WorkerStats:
     stats = WorkerStats()
     for name, samples in steps.items():
         stats.step_latencies[name].extend(samples)
+        stats.step_requests[name] += len(samples)
         stats.total_requests += len(samples)
         for value in samples:
             stats.latencies.append(value)
     for name, count in (errors or {}).items():
+        # Errors here are failures with no latency sample (a ws handshake, say),
+        # so they are attempts of their own, as the worker records them.
         stats.step_errors[name] += count
+        stats.step_requests[name] += count
         stats.errors += count
         stats.total_requests += count
     return stats

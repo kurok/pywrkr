@@ -757,7 +757,10 @@ class TestStepThresholds(unittest.TestCase):
             "step_stats": {"checkout": {"count": 8, "errors": 2, "p95": 0.1}},
         }
         out = self.outcome("step:checkout error_rate < 5%", results)
-        self.assertAlmostEqual(out.actual, 20.0)
+        # An old file's count is its sample count and a failed HTTP request has a
+        # sample, so 2 errors in 8 is 25%. It used to read 2 / (8 + 2) = 20%,
+        # counting each failed request twice (#411).
+        self.assertAlmostEqual(out.actual, 25.0)
         self.assertFalse(out.passed)
 
 
