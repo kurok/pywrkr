@@ -1329,6 +1329,41 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
     return normalized
 
 
+class ScenarioParseError(ValueError):
+    """The file could not be decoded as a scenario object."""
+
+
+def _parse_scenario_content(content: str, ext: str) -> object:
+    """Respect explicit formats and try JSON before YAML for other extensions."""
+    json_failure = ""
+    if ext not in (".yaml", ".yml"):
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError as exc:
+            if ext == ".json":
+                raise
+            json_failure = f"JSON: {exc}. "
+
+    try:
+        import yaml
+    except ImportError:
+        hint = (
+            "pyyaml is required for YAML scenario files. Install with: pip install 'pywrkr[yaml]'"
+        )
+        if json_failure:
+            raise ScenarioParseError(json_failure + hint) from None
+        raise ImportError(hint) from None
+
+    try:
+        return yaml.safe_load(content)
+    except yaml.YAMLError as exc:
+        # PyYAML's full message can include several lines of scenario contents.
+        mark = getattr(exc, "problem_mark", None)
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        problem = getattr(exc, "problem", None) or getattr(exc, "reason", "invalid input")
+        raise ScenarioParseError(f"{json_failure}YAML{location}: {problem}") from None
+
+
 def load_scenario(path: str) -> Scenario:
     """Load a scenario from a JSON or YAML file."""
     logger.debug("Loading scenario from %s", path)
@@ -1338,35 +1373,9 @@ def load_scenario(path: str) -> Scenario:
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
 
-    ext = os.path.splitext(path)[1].lower()
-    if ext in (".yaml", ".yml"):
-        try:
-            import yaml
-        except ImportError:
-            raise ImportError(
-                "pyyaml is required for YAML scenario files. "
-                "Install with: pip install 'pywrkr[yaml]'"
-            ) from None
-        data = yaml.safe_load(content)
-    elif ext == ".json":
-        data = json.loads(content)
-    else:
-        # Try JSON first, then YAML
-        try:
-            data = json.loads(content)
-        except json.JSONDecodeError:
-            try:
-                import yaml
-
-                data = yaml.safe_load(content)
-            except ImportError:
-                raise ValueError(
-                    f"Could not parse scenario file: {path}. "
-                    f"Not valid JSON, and pyyaml is not installed for YAML parsing."
-                ) from None
-
+    data = _parse_scenario_content(content, os.path.splitext(path)[1].lower())
     if not isinstance(data, dict):
-        raise ValueError(
+        raise ScenarioParseError(
             f"Scenario file must contain a JSON/YAML object, got {type(data).__name__}"
         )
 

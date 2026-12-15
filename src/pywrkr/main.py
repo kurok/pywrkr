@@ -52,6 +52,7 @@ from pywrkr.config import (
     BenchmarkConfig,
     Interrupt,
     Scenario,
+    ScenarioParseError,
     SSLConfig,
     Threshold,
     WebSocketConfig,
@@ -1901,7 +1902,9 @@ def _parse_and_validate_args(
     if hasattr(args, "scenario") and args.scenario:
         try:
             scenario = load_scenario(args.scenario)
-        except (FileNotFoundError, ValueError, json.JSONDecodeError, ImportError) as e:
+        except (json.JSONDecodeError, ScenarioParseError) as e:
+            parser.exit(EXIT_USAGE, f"Error: could not parse scenario file {args.scenario}: {e}\n")
+        except (FileNotFoundError, ValueError, ImportError) as e:
             parser.error(f"Invalid --scenario: {e}")
 
     _apply_data_options(parser, args, scenario)
