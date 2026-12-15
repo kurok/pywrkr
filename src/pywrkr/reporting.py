@@ -815,7 +815,7 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         "url_host": urlparse(config.url).netloc.rpartition("@")[2] or None,
         # The full target, redacted like every other report sink (no userinfo,
         # no query string). Unlike url_host it tells two endpoints of one host apart.
-        "url": loggable_url(config.url),
+        "url": loggable_url(config.url, keep_query_names=True),
         # Load shape. `compare --strict-config` checks these so a baseline taken
         # with different keep-alive, thread or timeout settings is flagged.
         "keep_alive": bool(config.keepalive),
@@ -1198,7 +1198,7 @@ def generate_gatling_html_report(
     # -- Mode description (the same text the terminal prints) --
     mode = describe_run_mode(config) if config else "Duration mode"
 
-    url = loggable_url(config.url) if config else "N/A"
+    url = loggable_url(config.url, keep_query_names=True) if config else "N/A"
     method = config.method if config else "GET"
     # The run start (with its UTC offset) when known; the report time otherwise.
     timestamp = started_at or datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1862,7 +1862,8 @@ def export_to_otel(
 
     if not outcomes:
         _logger.error(
-            "OTel export failed: no metric batch was exported to %s", loggable_url(signal_endpoint)
+            "OTel export failed: no metric batch was exported to %s",
+            loggable_url(signal_endpoint),
         )
         if error_sink is not None:
             error_sink.append("no metric batch was exported")
@@ -2235,7 +2236,7 @@ def _print_console_results(
     print("=" * 70, file=out)
 
     mode = describe_run_mode(config)
-    print(f"\n  Target:            {loggable_url(config.url)}", file=out)
+    print(f"\n  Target:            {loggable_url(config.url, keep_query_names=True)}", file=out)
     print(f"  Mode:              {mode}", file=out)
     print(f"  Duration:          {format_duration(duration)}", file=out)
     if interrupted:
@@ -2642,7 +2643,7 @@ def print_multi_url_summary(
 
     for i, r in enumerate(results, 1):
         rps = r.stats.total_requests / r.duration if r.duration > 0 else 0
-        shown = loggable_url(r.url)
+        shown = loggable_url(r.url, keep_query_names=True)
         url_display = shown if len(shown) <= 40 else shown[:37] + "..."
 
         # Compute percentiles
@@ -2714,7 +2715,7 @@ def build_multi_url_json(
             interrupted=r.interrupted,
         )
         entry["index"] = i
-        entry["url"] = loggable_url(r.url)
+        entry["url"] = loggable_url(r.url, keep_query_names=True)
         entry["method"] = r.method
         endpoints.append(entry)
 

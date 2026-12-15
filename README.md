@@ -538,8 +538,10 @@ New in the file: `pywrkr_version` (the tool version that wrote it), `started_at`
 ISO-8601 with UTC offset; omitted when unknown), `successful_requests` (`total_requests` minus
 `total_errors`, never below 0) and `successful_requests_per_sec`. `requests_per_sec` still counts
 every request, failed ones included, so an all-failed run has `requests_per_sec > 0` and
-`successful_requests_per_sec == 0`. `config` also records the target as `url` (credentials and the
-query string are redacted, as in every report), `keep_alive`, `threads` and `timeout_sec`. `threads`
+`successful_requests_per_sec == 0`. `config` also records the target as `url` (credentials and
+fragments are removed and query values are redacted, names kept, as in every report: `/echo?ms=<redacted>`;
+a name is shown only if it looks like a short identifier, otherwise it and bare parameters show as
+`<redacted>`; a secret passed as a parameter name that looks like an ordinary word can still appear, so put secrets in values or headers), `keep_alive`, `threads` and `timeout_sec`. `threads`
 is the number of worker groups (`-t`), not OS threads; it is `null` in user-simulation and WebSocket
 modes, which ignore it, and `compare` does not compare a `null`. The autofind JSON also carries
 `pywrkr_version` and `started_at`. The

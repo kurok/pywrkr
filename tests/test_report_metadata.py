@@ -45,7 +45,7 @@ class TestTerminal:
 
     def test_target_line_is_redacted(self):
         text = self._render(_stats())
-        assert "Target:            http://h.example/x?<redacted>" in text
+        assert "Target:            http://h.example/x?token=<redacted>" in text
         assert "SECRET" not in text
         assert "u:p" not in text
 
@@ -73,7 +73,7 @@ class TestJson:
         assert data["successful_requests_per_sec"] == 4.0
         assert data["requests_per_sec"] == 5.0
         cfg = data["config"]
-        assert cfg["url"] == "http://h.example/x?<redacted>"
+        assert cfg["url"] == "http://h.example/x?token=<redacted>"
         assert cfg["url_host"] == "h.example"
         assert (cfg["keep_alive"], cfg["threads"], cfg["timeout_sec"]) == (False, 2, 7.5)
         assert "SECRET" not in json.dumps(data)
@@ -191,7 +191,7 @@ class TestRealRuns:
 
         assert set(api_data) == set(cli_data)
         assert set(api_data["config"]) == set(cli_data["config"])
-        assert cli_data["config"]["url"] == f"{base_url}/?<redacted>"
+        assert cli_data["config"]["url"] == f"{base_url}/?token=<redacted>"
         assert datetime.fromisoformat(cli_data["started_at"]).tzinfo is not None
         assert cli_data["successful_requests"] == cli_data["total_requests"]
         assert "SECRET" not in out.read_text()

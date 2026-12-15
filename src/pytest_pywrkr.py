@@ -367,7 +367,7 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
 
     from pywrkr.config import loggable_url
 
-    shown_url = loggable_url(str(url))
+    shown_url = loggable_url(str(url), keep_query_names=True)
     result = pywrkr_bench(url, **options)
     if result.passed and result.all_failed:
         top = ", ".join(

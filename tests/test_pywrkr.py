@@ -6867,6 +6867,7 @@ class TestLiveDashboardStopEvent(unittest.TestCase):
             "rich.live": mock_rich_live_module,
             "rich.panel": mock_rich_panel_module,
             "rich.table": mock_rich_table_module,
+            "rich.markup": MagicMock(),
         }
 
         async def _run():

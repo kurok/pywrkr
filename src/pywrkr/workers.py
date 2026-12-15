@@ -239,6 +239,7 @@ class LiveDashboard:
         produced by ``compute_percentiles``.  Callers that run the sort in an
         executor pass the result here; passing ``None`` renders a placeholder.
         """
+        from rich.markup import escape
         from rich.panel import Panel
         from rich.table import Table
 
@@ -277,7 +278,7 @@ class LiveDashboard:
         table.add_column("key", style="bold cyan", width=16)
         table.add_column("value")
 
-        table.add_row("Target:", loggable_url(self.config.url))
+        table.add_row("Target:", escape(loggable_url(self.config.url, keep_query_names=True)))
         table.add_row("Mode:", mode_str)
         table.add_row("", progress_str)
         table.add_row("", "")
@@ -2427,7 +2428,7 @@ def _write_autofind_json(
     """Write autofind results to a JSON file."""
     data: dict = {
         "pywrkr_version": _pywrkr_version(),
-        "url": loggable_url(config.url),
+        "url": loggable_url(config.url, keep_query_names=True),
         "max_error_rate": config.max_error_rate,
         "max_p95": config.max_p95,
         "step_duration": config.step_duration,

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
 
-from pywrkr.config import HTTP_SCHEMES, default_step_name, encode_url_chars
+from pywrkr.config import _WORD_SHAPE_RE, HTTP_SCHEMES, default_step_name, encode_url_chars
 
 logger = logging.getLogger(__name__)
 
@@ -768,9 +768,6 @@ _CREDENTIAL_TEXT_RE = re.compile(
 # Standard and URL-safe base64 alphabets; "=" ends a run so
 # "access_token=<long token>" keeps its name outside it.
 _OPAQUE_RUN_RE = re.compile(r"[A-Za-z0-9+/_-]{64,}={0,2}")
-# A run of these is one word in camelCase or snake/kebab case, the way people
-# write it; random base64 rarely is.
-_WORD_SHAPE_RE = re.compile(r"[A-Z]?[a-z]+(?:[_-]?[A-Z]?[a-z]+)*|[A-Z]+(?:[_-]?[A-Z]+)*")
 # A name is printed in the warning only when it looks like an identifier. A HAR
 # can hold a "field name" that is really a value -- a token used as a JSON key,
 # a form part with no "=" -- or one with control characters that would forge
