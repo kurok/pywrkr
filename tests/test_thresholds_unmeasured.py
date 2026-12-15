@@ -234,6 +234,38 @@ class TestBothPathsAgree(unittest.TestCase):
                 self.assertAlmostEqual(live[1], from_file.actual, places=4, msg=expr)
                 self.assertEqual(live[2], from_file.passed, expr)
 
+    def test_new_metrics_agree_where_rounding_matters(self):
+        stats = stats_with(
+            latencies=[0.0123457, 0.0345679, 0.0567891], errors=7, total=25, total_bytes=1000
+        )
+        duration = 2.0004
+        for metric in (
+            "median_latency",
+            "stdev_latency",
+            "total_requests",
+            "total_errors",
+            "total_bytes",
+            "transfer_rate",
+            "duration",
+        ):
+            live, from_file = self.check(f"{metric} >= 0", stats, duration)
+            self.assertEqual(live[1], from_file.actual, metric)
+        for expr in ("duration <= 2s", "duration == 2s", "transfer_rate == 499.9"):
+            with self.subTest(expr=expr):
+                live, from_file = self.check(expr, stats, duration)
+                self.assertEqual(live[2], from_file.passed, expr)
+
+    def test_error_rate_equality_tolerates_float_ratios(self):
+        for errors, total, expr in ((7, 25, "error_rate == 28%"), (11, 20, "error_rate == 55%")):
+            with self.subTest(expr=expr):
+                live, from_file = self.check(
+                    expr, stats_with([0.1], errors=errors, total=total), 10
+                )
+                self.assertTrue(live[2])
+                self.assertTrue(from_file.passed)
+        live, _ = self.check("error_rate == 29%", stats_with([0.1], errors=7, total=25), 10)
+        self.assertFalse(live[2])
+
     def test_a_single_sample_has_zero_stdev_on_both_paths(self):
         live, from_file = self.check("stdev_latency <= 0s", stats_with([0.1], total=1), 10.0)
         self.assertEqual(live[1], 0.0)

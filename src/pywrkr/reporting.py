@@ -377,6 +377,15 @@ def parse_threshold(expr: str) -> "Threshold":
         unit = m.group("unit")
         return _finish_threshold(expr, metric, operator, raw_value, unit, step)
 
+    if expr.lstrip().startswith("step:"):
+        # Only reached when the step pattern did not match.
+        names = ", ".join(_STEP_THRESHOLD_NAMES)
+        raise ValueError(
+            f"Invalid per-step threshold: {expr!r}. "
+            f"Expected 'step:<name> <metric> <op> <value>[unit]' with a metric from: {names}; "
+            "the step form supports <, <=, > and >= only"
+        )
+
     m = _THRESHOLD_PATTERN.match(expr)
     if not m:
         raise ValueError(
@@ -571,16 +580,20 @@ def _get_metric_value(
     if metric == "total_bytes":
         return float(stats.total_bytes)
     if metric == "transfer_rate":
-        return stats.total_bytes / duration if duration > 0 else None
+        # None at zero duration, like rps; the results file writes 0 there.
+        # Rounded to 2 places as the results file stores it.
+        return round(stats.total_bytes / duration, 2) if duration > 0 else None
     if metric == "duration":
-        return duration
+        # The results file stores round(duration, 3); gate on the same number.
+        return round(duration, 3)
     if metric == "median_latency":
-        return pct_map.get(50)
+        median = pct_map.get(50)
+        return None if median is None else round(median, 6)
     if metric == "stdev_latency":
         finite = [x for x in stats.latencies if math.isfinite(x)]
         if not finite:
             return None
-        return statistics.stdev(finite) if len(finite) > 1 else 0.0
+        return round(statistics.stdev(finite), 6) if len(finite) > 1 else 0.0
     return None
 
 
@@ -595,7 +608,9 @@ def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
     if operator == ">=":
         return actual >= threshold
     if operator == "==":
-        return actual == threshold
+        # Absolute tolerance: error_rate is a float ratio (7/25*100 is
+        # 28.000000000000004), while counts are whole numbers and stay exact.
+        return math.isclose(actual, threshold, rel_tol=0.0, abs_tol=1e-9)
     return False
 
 

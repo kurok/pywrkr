@@ -235,6 +235,14 @@ class TestParseThreshold(unittest.TestCase):
         self.assertIn("Operators: <, <=, >, >=, ==", msg)
         self.assertIn("step:<name> <metric> <op> <value>", msg)
 
+    def test_step_form_rejects_other_metrics_and_equality(self):
+        for expr in ("step:x total_requests > 3", "step:x p95 == 1s"):
+            with self.subTest(expr=expr), self.assertRaises(ValueError) as ctx:
+                parse_threshold(expr)
+            msg = str(ctx.exception)
+            self.assertIn("avg_latency", msg)
+            self.assertIn("<, <=, > and >= only", msg)
+
     def test_malformed_expression_says_what_is_expected(self):
         with self.assertRaises(ValueError) as ctx:
             parse_threshold("invalid threshold")

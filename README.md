@@ -1800,7 +1800,12 @@ or `us` (microseconds); the default is seconds if no unit, with a warning. `erro
 optional `%`. `rps`, the counts, `total_bytes` and `transfer_rate` take a bare number only (bytes
 for the two byte metrics); `ms`, `s`, `us` and `%` are rejected on them. The `step:<name>` form
 keeps its own, shorter list: percentiles, `avg_latency`, `max_latency`, `min_latency`,
-`error_rate` and `rps`.
+`error_rate` and `rps`, with `<`, `<=`, `>` and `>=` only (no `==`).
+
+`error_rate == N%` compares with a tolerance of 1e-9 on the percent scale, so `7` errors in `25`
+requests equals `28%`. `duration` is compared as written to the results file (rounded to
+milliseconds), but a run overshoots `-d` by a few milliseconds, so `duration <= 2s` on a `-d 2` run
+can still fail; leave a margin.
 
 **Example output:**
 ```
