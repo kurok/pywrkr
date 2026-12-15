@@ -51,6 +51,7 @@ from pywrkr.reporting import (
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
 __all__ = [
+    "EXIT_THRESHOLD_BREACH",
     "Config",
     "Latency",
     "LiveStats",
