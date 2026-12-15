@@ -225,20 +225,14 @@ def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
         ) as response:
             return response.read().decode("utf-8")
     except urllib.error.HTTPError as e:
-        message = (
-            f"{loggable_url(url, keep_query_names=False)}: server returned {e.code} {e.reason}"
-        )
+        message = f"{loggable_url(url)}: server returned {e.code} {e.reason}"
         if e.code >= 500:
             raise SpecFetchError(message) from None
         raise SpecError(message) from None
     except (urllib.error.URLError, OSError) as e:
-        raise SpecFetchError(
-            f"{loggable_url(url, keep_query_names=False)}: could not fetch the spec: {e}"
-        ) from None
+        raise SpecFetchError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
     except ValueError as e:
-        raise SpecError(
-            f"{loggable_url(url, keep_query_names=False)}: could not fetch the spec: {e}"
-        ) from None
+        raise SpecError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
 
 
 def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:

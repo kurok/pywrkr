@@ -55,12 +55,16 @@ from pywrkr.config import BenchmarkConfig, loggable_url
     ],
 )
 def test_loggable_url(url, expected):
-    assert loggable_url(url) == expected
+    assert loggable_url(url, keep_query_names=True) == expected
+
+
+def test_the_default_redacts_the_whole_query():
+    assert loggable_url("/echo?ms=1&plain=2") == "/echo?<redacted>"
 
 
 def test_a_query_with_more_than_16_parts_is_cut_off():
     query = "&".join(f"k{i}=SECRETVAL{i}" for i in range(20))
-    shown = loggable_url("/p?" + query)
+    shown = loggable_url("/p?" + query, keep_query_names=True)
     assert shown.count("=<redacted>") == 16
     assert shown.endswith("&<redacted>")
     assert "SECRETVAL" not in shown
@@ -199,6 +203,38 @@ class TestReportOutputsRedactTheTargetUrl:
         console = Console(record=True, width=120)
         console.print(dash._build_display([]))
         _assert_clean(console.export_text())
+
+
+def test_live_dashboard_target_row_keeps_brackets_in_names():
+    pytest.importorskip("rich")
+    from rich.console import Console
+
+    from pywrkr.config import WorkerStats
+    from pywrkr.workers import LiveDashboard
+
+    config = BenchmarkConfig(url="http://h.example/x?q[bold]=1", connections=1, duration=1.0)
+    dash = LiveDashboard([WorkerStats()], config, start_time=0.0)
+    console = Console(record=True, width=120)
+    console.print(dash._build_display([]))
+    assert "/x?q[bold]=<redacted>" in console.export_text()
+
+
+def test_the_default_redacts_the_whole_query_in_errors_and_export_endpoints():
+    from pywrkr.config import check_url_scheme
+    from pywrkr.streaming import PushFailureLog
+
+    endpoint = "ftp://h.example/otlp?api-key=SECRET&a=1"
+    with pytest.raises(ValueError) as exc:
+        check_url_scheme(endpoint)
+    assert "ftp://h.example/otlp?<redacted>" in str(exc.value)
+    assert "SECRET" not in str(exc.value)
+
+    log = PushFailureLog()
+    log.record("otlp", "http://h.example/otlp?api-key=SECRET&a=1", False, "boom")
+    shown = str(log.entries())
+    assert "http://h.example/otlp?<redacted>" in shown
+    assert "SECRET" not in shown
+    assert "a=<redacted>" not in shown
 
 
 _LEAKY = [

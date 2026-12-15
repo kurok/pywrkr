@@ -87,7 +87,7 @@ def _redact_query(query: str) -> str:
     return "&".join(shown)
 
 
-def loggable_url(url: str, *, keep_query_names: bool = True) -> str:
+def loggable_url(url: str, *, keep_query_names: bool = False) -> str:
     """A URL fit for a log line or report: no userinfo, and the query redacted.
 
     A target URL can carry a token in its query string, its path parameters
@@ -133,7 +133,7 @@ def default_step_name(method: str, path: str, index: int | None = None) -> str:
     One definition for the scenario loader (which passes the 1-based *index*),
     the runtime fallback and the ``step:`` threshold check, so they agree.
     """
-    name = f"{method} {loggable_url(str(path))}"
+    name = f"{method} {loggable_url(str(path), keep_query_names=True)}"
     return name if index is None else f"Step {index}: {name}"
 
 

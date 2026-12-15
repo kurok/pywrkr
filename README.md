@@ -541,7 +541,7 @@ every request, failed ones included, so an all-failed run has `requests_per_sec 
 `successful_requests_per_sec == 0`. `config` also records the target as `url` (credentials and
 fragments are removed and query values are redacted, names kept, as in every report: `/echo?ms=<redacted>`;
 a name is shown only if it looks like a short identifier, otherwise it and bare parameters show as
-`<redacted>`), `keep_alive`, `threads` and `timeout_sec`. `threads`
+`<redacted>`; a secret passed as a parameter name that looks like an ordinary word can still appear, so put secrets in values or headers), `keep_alive`, `threads` and `timeout_sec`. `threads`
 is the number of worker groups (`-t`), not OS threads; it is `null` in user-simulation and WebSocket
 modes, which ignore it, and `compare` does not compare a `null`. The autofind JSON also carries
 `pywrkr_version` and `started_at`. The

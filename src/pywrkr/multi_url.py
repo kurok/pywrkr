@@ -146,7 +146,7 @@ async def _run_multi_url(
             i,
             len(url_entries),
             entry.method,
-            loggable_url(entry.url, keep_query_names=False),
+            loggable_url(entry.url),
         )
         logger.info("%s\n", sep)
 
