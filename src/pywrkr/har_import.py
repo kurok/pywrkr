@@ -64,7 +64,10 @@ class HarImportConfig:
             "upgrade-insecure-requests",
             "referer",
             "origin",
-            "cookie",
+            # "cookie" is deliberately NOT skipped: a session cookie is how a
+            # recording of a logged-in flow authenticates, and --preserve-headers
+            # already keeps Authorization for the token case. Dropping it made
+            # the generated scenario replay unauthenticated (#456).
         ]
     )
     add_think_time: bool = True
@@ -194,7 +197,7 @@ def parse_har(path: str) -> list[HarEntry]:
         # Extract headers. The HAR spec records headers as a list of
         # {"name", "value"} objects; guard against exporters that emit a dict
         # (iterating a dict yields keys, which have no .get) or other shapes.
-        headers = {}
+        headers: dict[str, str] = {}
         raw_headers = request.get("headers", [])
         if isinstance(raw_headers, list):
             for h in raw_headers:
@@ -205,6 +208,16 @@ def parse_har(path: str) -> list[HarEntry]:
                 if name:
                     # Preserve the recorded header name casing so
                     # --preserve-headers emits the original-cased names.
+                    if name.lower() == "cookie":
+                        # HTTP/2 clients may send several cookie fields
+                        # (RFC 9113 section 8.2.3), and a HAR may spell the
+                        # name Cookie or cookie. One header is sent, so join
+                        # them under the first spelling instead of keeping
+                        # only the last.
+                        first = next((k for k in headers if k.lower() == "cookie"), None)
+                        if first is not None:
+                            headers[first] = f"{headers[first]}; {value}"
+                            continue
                     headers[name] = value
 
         # Extract body. The HAR spec allows postData.text to be a plain string
@@ -460,7 +473,7 @@ def _build_step_headers(
             return {"Content-Type": entry.content_type}
         return {}
 
-    skip = set(config.skip_headers)
+    skip = {name.lower() for name in config.skip_headers}
     return {name: value for name, value in entry.headers.items() if name.lower() not in skip}
 
 
@@ -700,15 +713,17 @@ def har_to_url_file(
 
 # Header names and query parameters that usually carry a live credential.
 #
-# The default skip list drops "cookie" but keeps these, and the query string is
-# copied into the step path unconditionally, so a HAR recorded from a
-# logged-in session puts a working bearer token in a file that tends to be
-# committed next to the scenario. They are not stripped, because scenarios are
+# --preserve-headers keeps these (Cookie included, now that it is no longer in
+# the default skip list), and the query string is copied into the step path
+# unconditionally, so a HAR recorded from a logged-in session puts a working
+# session cookie or bearer token in a file that tends to be committed next to
+# the scenario. They are not stripped, because scenarios are
 # often replayed against the same environment and an existing test asserts
 # Authorization survives -- so the user is told instead.
 _CREDENTIAL_HEADER_NAMES = frozenset(
     {
         "authorization",
+        "cookie",
         "proxy-authorization",
         "x-api-key",
         "x-auth-token",
@@ -1044,6 +1059,47 @@ def _warn_on_credentials(
     )
 
 
+#: Header names whose removal usually means "this scenario will not authenticate".
+_CREDENTIAL_HEADERS = frozenset(
+    {"cookie", "authorization", "proxy-authorization", "x-api-key", "x-auth-token"}
+)
+
+
+def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -> None:
+    """Say which request headers --preserve-headers left out, and why once.
+
+    A dropped header is invisible in the output file, so a recording whose
+    session lives in a header the default skip list covers would replay
+    unauthenticated with no hint. Naming them (never their values) is enough to
+    spot it, and ``--keep-header`` brings one back.
+    """
+    skip = {name.lower() for name in config.skip_headers}
+    dropped: dict[str, int] = {}
+    for entry in entries:
+        for name in entry.headers:
+            if name.lower() in skip:
+                dropped[name] = dropped.get(name, 0) + 1
+    if not dropped:
+        return
+    listed = ", ".join(f"{name} ({n})" for name, n in sorted(dropped.items()))
+    logger.warning(
+        "Skipped %d recorded request header name(s): %s. Keep one with --keep-header NAME.",
+        len(dropped),
+        listed,
+    )
+    # A skipped header that carries a session is worth a warning rather than an
+    # info line: the generated scenario would replay unauthenticated, and nothing
+    # in the file says so. Only names are ever printed.
+    carriers = sorted(name for name in dropped if name.lower() in _CREDENTIAL_HEADERS)
+    if carriers:
+        logger.warning(
+            "Skipped request header(s) that usually carry a session: %s. "
+            "The generated scenario may replay unauthenticated; keep them with "
+            "--keep-header NAME.",
+            ", ".join(carriers),
+        )
+
+
 def convert_har(
     har_path: str,
     output_path: str | None = None,
@@ -1122,6 +1178,9 @@ def convert_har(
 
     as_scenario = output_format == "scenario"
     _warn_on_credentials(filtered, config, include_bodies=as_scenario, include_headers=as_scenario)
+    if config.preserve_headers and as_scenario:
+        # A url-file carries no headers, so "skipped" would be misleading there.
+        _warn_on_skipped_headers(filtered, config)
 
     scenario_name = name or os.path.splitext(os.path.basename(har_path))[0]
 

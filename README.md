@@ -101,6 +101,9 @@ pywrkr har-import recording.har --include '/api/v2' -o scenario.json
 # Preserve original request headers (default: only Content-Type):
 pywrkr har-import recording.har --preserve-headers -o scenario.json
 
+# ...and keep one the default skip list drops (CSRF/origin checks):
+pywrkr har-import recording.har --preserve-headers --keep-header Referer --keep-header Origin -o scenario.json
+
 # Add status code assertions from recorded responses:
 pywrkr har-import recording.har --assert-status -o scenario.json
 
@@ -121,13 +124,16 @@ pywrkr har-import recording.har --no-think-time -o scenario.json               #
 | `--domain` | Only include requests to this host and its subdomains (repeatable). `host:port` also requires that port; a bare host matches any port |
 | `--exclude` | Exclude URLs matching regex pattern (repeatable) |
 | `--include` | Only include URLs matching regex pattern (repeatable) |
-| `--preserve-headers` | Keep original request headers |
+| `--preserve-headers` | Keep original request headers. Client-managed headers (`Host`, `Connection`, `Content-Length`, `User-Agent`, `Accept-Encoding`, `Referer`, `Origin`, the `Sec-Fetch-*` hints) are still dropped; `Cookie` and `Authorization` are kept |
+| `--skip-headers` | Do not copy this header even with `--preserve-headers` (repeatable, case-insensitive). Adds to the default skip list |
+| `--keep-header` | Keep this header even though the default skip list or `--skip-headers` drops it, e.g. `Referer` or `Origin` for CSRF/origin checks (repeatable, case-insensitive) |
 | `--no-think-time` | Don't derive think times from recorded timing |
 | `--think-time-multiplier` | Scale derived think times (default: 1.0) |
 | `--assert-status` | Assert recorded 2xx/3xx status codes |
 
 > **Recorded credentials.** A HAR captured from a logged-in session contains
 > whatever that session was authenticating with. `--preserve-headers` keeps
+> `Cookie` (a session cookie is written to the file in plain text),
 > `Authorization`, `X-API-Key` and similar; the query string is copied into the
 > step path whether or not that flag is used, so `?access_token=...` ends up in
 > the generated file too; and with `--format scenario` a recorded login's
@@ -139,7 +145,11 @@ pywrkr har-import recording.har --no-think-time -o scenario.json               #
 > short names such as `pwd`, `pass1` and `app_key`), or a request body whose text
 > mentions a password, secret, token, API key, credential or bearer token. Field names that
 > look like a value rather than a name are shown as `<unnamed field>`, so the
-> warning avoids printing token-like values. The check leans towards warning, so expect the occasional false
+> warning avoids printing token-like values. Headers dropped by the default skip
+> list are listed once on stderr as a warning, never their values, so a session
+> that lived in a dropped header is visible instead of silent; bring one back
+> with `--keep-header NAME`. Repeated `cookie` fields in the HAR are joined
+> with `; ` into one `Cookie` header. The check leans towards warning, so expect the occasional false
 > alarm. Replace the values with a template such as `${token}` and supply them
 > at run time before committing the file.
 
