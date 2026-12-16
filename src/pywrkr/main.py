@@ -707,6 +707,17 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--keep-header",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Keep this request header even though the default skip list or "
+            "--skip-headers drops it, e.g. Referer or Origin for CSRF/origin "
+            "checks (repeatable, case-insensitive). Needs --preserve-headers"
+        ),
+    )
+    parser.add_argument(
         "--preserve-headers",
         action="store_true",
         default=False,
@@ -2269,6 +2280,13 @@ def _exit_for_import_oserror(exc: OSError, output: "str | None") -> NoReturn:
     sys.exit(EXIT_FAILED if on_output and not missing_dir else EXIT_USAGE)
 
 
+def _har_skip_headers(skip: list[str] | None, keep: list[str] | None) -> list[str]:
+    """Effective har-import skip list: defaults plus --skip-headers minus --keep-header."""
+    kept = {name.strip().lower() for name in (keep or [])}
+    names = [*HarImportConfig().skip_headers, *(name.strip().lower() for name in (skip or []))]
+    return [name for name in dict.fromkeys(names) if name and name not in kept]
+
+
 def _run_har_import(args: argparse.Namespace) -> None:
     """Execute the har-import subcommand."""
     config = HarImportConfig(
@@ -2277,14 +2295,9 @@ def _run_har_import(args: argparse.Namespace) -> None:
         include_patterns=args.include_patterns,
         allowed_domains=args.domains,
         preserve_headers=args.preserve_headers,
-        skip_headers=[
-            *HarImportConfig().skip_headers,
-            *(
-                name.strip().lower()
-                for name in (getattr(args, "skip_headers", None) or [])
-                if name.strip()
-            ),
-        ],
+        skip_headers=_har_skip_headers(
+            getattr(args, "skip_headers", None), getattr(args, "keep_header", None)
+        ),
         add_think_time=not args.no_think_time,
         think_time_multiplier=args.think_time_multiplier,
         assert_status=args.assert_status,
