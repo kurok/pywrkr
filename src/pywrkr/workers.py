@@ -19,6 +19,7 @@ import aiohttp
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend
+from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
     _MAX_STEP_NAMES,
     ActiveUsers,
@@ -49,6 +50,7 @@ from pywrkr.reporting import (
     OutputWriteError,
     _format_latency_short,
     _pywrkr_version,
+    _url_host,
     aggregate_breakdowns,
     all_requests_failed,
     compute_percentiles,
@@ -2542,10 +2544,40 @@ def _write_autofind_json(
     max_users: int | None,
     started_at: str | None = None,
 ) -> None:
-    """Write autofind results to a JSON file."""
+    """Write autofind results to a JSON file.
+
+    The document carries the same header keys as the single-run and ``--url-file``
+    files: ``schema_version``, a ``config`` block describing the load shape and
+    the run's ``--tag``s. Without them a consumer had to special-case the one
+    artefact people compare across environments, and ``--tag`` was dropped
+    entirely (#460).
+    """
     data: dict = {
+        "schema_version": SCHEMA_VERSION,
         "pywrkr_version": _pywrkr_version(),
         "url": loggable_url(config.url, keep_query_names=True),
+        # The load shape of the ramp, in the same shape the other files use for
+        # a run. `connections` is the pool each step offered; `users` is the ramp
+        # itself and lives in the step list.
+        "config": {
+            "mode": "autofind",
+            "url": loggable_url(config.url, keep_query_names=True),
+            "url_host": _url_host(config.url),
+            "connections": config.connections,
+            # AutofindConfig does not model the thread count; null means "not
+            # compared", as in a user-mode single-run file.
+            "threads": None,
+            "keep_alive": config.keepalive,
+            "timeout_sec": config.timeout_sec,
+            "start_users": config.start_users,
+            "max_users": config.max_users,
+            "step_multiplier": config.step_multiplier,
+            "step_duration": config.step_duration,
+            "max_error_rate": config.max_error_rate,
+            "max_p95": config.max_p95,
+            "read_body": True,
+        },
+        "tags": dict(config.tags),
         "max_error_rate": config.max_error_rate,
         "max_p95": config.max_p95,
         "step_duration": config.step_duration,
