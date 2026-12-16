@@ -371,15 +371,26 @@ def test_autofind_result_is_named_by_compare_and_baseline(shape, results_file, t
 
 
 @pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
-def test_summary_refuses_an_autofind_result(shape, tmp_path):
+def test_summary_renders_an_autofind_result(shape, tmp_path):
     proc = cli("summary", _autofind_file(tmp_path, shape))
-    _assert_autofind_refusal(proc, "-u N, without --autofind")
+    assert proc.returncode == 0, proc.stderr
+    assert "| Users | req/s |" in proc.stdout
+    assert "| Metric | Value |" not in proc.stdout
 
 
 @pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
-def test_autofind_result_in_process(shape, results_file, tmp_path, capsys):
-    from pywrkr.main import _run_summary
+def test_summary_refuses_gates_on_an_autofind_result(shape, results_file, tmp_path):
+    af = _autofind_file(tmp_path, shape)
+    for gate in (
+        ("--threshold", "p95 < 500ms"),
+        ("--baseline", results_file),
+        ("--baseline", results_file, "--fail-on", "p95 > +10%"),
+    ):
+        _assert_autofind_refusal(cli("summary", af, *gate), "-u N, without --autofind")
 
+
+@pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
+def test_autofind_result_in_process(shape, results_file, tmp_path):
     af = _autofind_file(tmp_path, shape)
     data = json.loads(Path(af).read_text())
     assert compare.is_autofind_result(data)
@@ -393,14 +404,6 @@ def test_autofind_result_in_process(shape, results_file, tmp_path, capsys):
 
     with pytest.raises(compare.ResultsError, match="--url-file needs a baseline"):
         load_multi_baseline(af)
-
-    ns = argparse.Namespace(results=af, thresholds=[], fail_on=[], baseline=None)
-    with pytest.raises(SystemExit) as exc:
-        _run_summary(ns)
-    assert exc.value.code == 64
-    err = capsys.readouterr().err
-    assert "is an --autofind result" in err
-    assert "-u N, without --autofind" in err
 
 
 def test_is_autofind_result_leaves_other_files_alone(results_file):
@@ -602,8 +605,6 @@ def test_spec_fetch_error_is_a_spec_error():
 
 
 def _ns(**kw):
-    import argparse
-
     base = {"baseline": None, "save_baseline": None, "autofind": False}
     base.update(kw)
     return argparse.Namespace(**base)

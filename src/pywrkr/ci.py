@@ -17,9 +17,13 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
 from pywrkr.compare import (
+    _PERCENT,
+    _RATE,
+    _SECONDS,
     ComparisonReport,
     config_value,
     format_value,
+    is_autofind_result,
     malformed_result_field,
     metric_unit,
     metric_value,
@@ -195,6 +199,27 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
     """Machine-readable values for downstream workflow steps."""
 
     multi = results.get("mode") == "multi_url"
+    if is_autofind_result(results):
+        # A ramp has no single p95: report the verdict, and the step at the
+        # sustainable user count, which is what a workflow branches on (#473).
+        sustainable = results.get("max_sustainable_users")
+        steps = [s for s in (results.get("steps") or ()) if isinstance(s, dict)]
+        found = next((s for s in steps if sustainable and s.get("users") == sustainable), {})
+
+        def _step(key: str, digits: int = 4) -> str:
+            value = found.get(key)
+            return "" if value is None else f"{value:.{digits}f}"
+
+        return {
+            "p50": _step("p50"),
+            "p95": _step("p95"),
+            "p99": _step("p99"),
+            "rps": _step("rps", 2),
+            "error_rate": _step("error_rate"),
+            "total_requests": str(sum(int(s.get("total_requests") or 0) for s in steps)),
+            "max_sustainable_users": "" if sustainable is None else str(sustainable),
+            "passed": "false" if sustainable is None else "true",
+        }
 
     def _value(metric: str) -> "float | None":
         return _multi_url_metric(results, metric) if multi else metric_value(results, metric)
@@ -274,6 +299,77 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
     return label, format_value(value, metric_unit(metric))
 
 
+def _export_error_lines(results: dict) -> list[str]:
+    """One warning per failed metrics export."""
+    lines: list[str] = []
+    for err in results.get("export_errors") or ():
+        lines.append("")
+        lines.append(
+            f"> :warning: metrics export failed ({err.get('exporter')} "
+            f"{err.get('endpoint')}): {err.get('error')}"
+        )
+    return lines
+
+
+def _autofind_header(results: dict, target: str | None) -> list[str]:
+    """The descriptor line: the ramp, not the offered pool size (#473)."""
+    config = results.get("config") or {}
+    descriptors = [d for d in (target or config_value(config, "url_host"),) if d]
+    descriptors.append("autofind")
+    start, top = config.get("start_users"), config.get("max_users")
+    if isinstance(start, int) and isinstance(top, int):
+        descriptors.append(f"{start}-{top} users")
+    step_duration = results.get("step_duration")
+    if isinstance(step_duration, (int, float)):
+        descriptors.append(f"{step_duration:g}s per step")
+    return descriptors
+
+
+def _autofind_lines(results: dict) -> list[str]:
+    """The steps table and the verdict for an ``--autofind`` result."""
+    steps = [s for s in (results.get("steps") or ()) if isinstance(s, dict)]
+    lines = [
+        "",
+        "| Users | req/s | p50 | p95 | p99 | Error rate | Step |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for step in steps:
+        users = step.get("users")
+        if step.get("interrupted"):
+            verdict = "interrupted"
+        elif step.get("measured") is False:
+            verdict = "not measured"
+        else:
+            verdict = "pass" if step.get("passed") else "**fail**"
+        # A step with no latency samples carries placeholder zeros, not
+        # measurements: show a dash rather than "0.00us".
+        measured = step.get("measured") is not False
+
+        def _latency(key: str) -> str:
+            return format_value(step.get(key) if measured else None, _SECONDS)
+
+        lines.append(
+            "| {users} | {rps} | {p50} | {p95} | {p99} | {err} | {verdict} |".format(
+                users=users,
+                rps=format_value(step.get("rps"), _RATE),
+                p50=_latency("p50"),
+                p95=_latency("p95"),
+                p99=_latency("p99"),
+                err=format_value(step.get("error_rate"), _PERCENT),
+                verdict=verdict,
+            )
+        )
+    sustainable = results.get("max_sustainable_users")
+    lines.append("")
+    if results.get("interrupted"):
+        lines.append("**Max sustainable users:** inconclusive — the ramp was interrupted.")
+    elif isinstance(sustainable, int):
+        lines.append(f"**Max sustainable users:** {sustainable}")
+    else:
+        lines.append("**Max sustainable users:** none found within the ramp.")
+    return lines
+
+
 def render_markdown(
     results: dict,
     outcomes: "Sequence[ThresholdOutcome]" = (),
@@ -296,6 +392,7 @@ def render_markdown(
     lines.append("")
 
     multi = results.get("mode") == "multi_url"
+    autofind = is_autofind_result(results)
     config = results.get("config") or {}
     if multi:
         # The mode key ("duration") says nothing about a --url-file run; name
@@ -318,6 +415,15 @@ def render_markdown(
         descriptors.append(f"{config['connections']} connections")
     if config.get("duration"):
         descriptors.append(f"{config['duration']:g}s" + (" per endpoint" if multi else ""))
+    if autofind:
+        # --autofind has no single run to summarise: a ramp of steps and a
+        # verdict, not an empty metrics table with the pool size as the load.
+        header = _autofind_header(results, target)
+        lines.append("`" + "` · `".join(str(d) for d in header) + "`")
+        lines.extend(_autofind_lines(results))
+        lines.extend(_export_error_lines(results))
+        return "\n".join(lines) + "\n"
+
     if descriptors:
         lines.append("`" + "` · `".join(str(d) for d in descriptors) + "`")
         lines.append("")
@@ -393,12 +499,7 @@ def render_markdown(
                 mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
-    for err in results.get("export_errors") or ():
-        lines.append("")
-        lines.append(
-            f"> :warning: metrics export failed ({err.get('exporter')} "
-            f"{err.get('endpoint')}): {err.get('error')}"
-        )
+    lines.extend(_export_error_lines(results))
     final_line = _verdict_line(outcomes, comparison, endpoint_rows)
     if results.get("export_errors") and not final_line.startswith("**Failed:**"):
         final_line = "**Export failed:** no gate fired, but the metrics could not be exported."

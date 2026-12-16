@@ -908,15 +908,6 @@ def _run_summary(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
-    if is_autofind_result(results):
-        print(
-            f"Error: {args.results}: is an --autofind result; summary needs metrics from a "
-            "single run. Save a normal run at the user count you chose (-u N, without "
-            "--autofind) instead.",
-            file=sys.stderr,
-        )
-        sys.exit(EXIT_USAGE)
-
     try:
         thresholds = [parse_threshold(expr) for expr in args.thresholds]
         rules = [parse_fail_on(expr) for expr in args.fail_on]
@@ -926,6 +917,15 @@ def _run_summary(args: argparse.Namespace) -> None:
 
     if rules and not args.baseline:
         print("Error: --fail-on requires --baseline", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+
+    if is_autofind_result(results) and (thresholds or args.baseline):
+        print(
+            f"Error: {args.results}: is an --autofind result; --threshold, --baseline and "
+            "--fail-on take a single-run file. Save a normal run at the user count you chose "
+            "(-u N, without --autofind) instead.",
+            file=sys.stderr,
+        )
         sys.exit(EXIT_USAGE)
 
     if results.get("mode") == "multi_url" and (args.baseline or args.fail_on):
@@ -987,6 +987,12 @@ def _run_summary(args: argparse.Namespace) -> None:
         EXIT_REGRESSION if comparison is not None and comparison.regressed else 0,
         EXIT_EXPORT_FAILED if results.get("export_errors") else 0,
     ]
+    # An --autofind file has no threshold of its own: its verdict is whether a
+    # sustainable user count was found (0) or not (2). An interrupted ramp is
+    # inconclusive and does not gate here; the run itself exited 130.
+    if is_autofind_result(results) and not results.get("interrupted"):
+        if not isinstance(results.get("max_sustainable_users"), int):
+            codes.append(EXIT_THRESHOLD)
     code = combine_exit_codes(*codes)
     if code:
         sys.exit(code)
