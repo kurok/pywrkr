@@ -277,8 +277,8 @@ docker pull ghcr.io/kurok/pywrkr:latest
 docker pull docker.io/ryabikov/pywrkr:latest
 ```
 
-Both registries carry the same tags — `latest`, the release version (`4.0.2`), the minor line
-(`4.0`) and the commit (`sha-…`). Run it like the CLI:
+Both registries carry the same tags — `latest`, the release version (`4.1.0`), the minor line
+(`4.1`) and the commit (`sha-…`). Run it like the CLI:
 
 ```bash
 docker run --rm ghcr.io/kurok/pywrkr:latest https://example.com -c 10 -d 5
@@ -540,7 +540,7 @@ Use `--json results.json` to save structured results. A single-run report looks 
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "4.0.2",
+  "pywrkr_version": "4.1.0",
   "started_at": "2026-12-13T10:15:02+02:00",
   "duration_sec": 124.15,
   "connections": 300,
@@ -1108,7 +1108,7 @@ If one of the files holds `NaN` or `Infinity` for a metric, that metric is not m
 #### GitHub Action
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.2
+- uses: kurok/pywrkr@v4.1.0
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1125,7 +1125,7 @@ with twenty pushes has one report, not twenty.
 Gate on a baseline instead of, or alongside, absolute thresholds:
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.2
+- uses: kurok/pywrkr@v4.1.0
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1171,7 +1171,7 @@ ramp was interrupted), the latencies, `rps` and `error-rate` are those of the st
 use `--max-p95` and `--max-error-rate` in `args`.
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.2
+- uses: kurok/pywrkr@v4.1.0
   id: perf
   with: { url: http://localhost:8080/, args: -c 50 -d 30, soft-fail: "true" }
 - run: echo "p95 was ${{ steps.perf.outputs.p95 }}s at ${{ steps.perf.outputs.rps }} req/s"

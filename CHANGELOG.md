@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-16
+
+Ramps and traffic profiles send the load they ask for at any connection count, a `--rate` run reports its actual rate and can fail on a shortfall (`--fail-on-rate`), and `summary` reads `--autofind` and `--url-file` results.
+
+Check before upgrading: `--rate-ramp` and `--traffic-profile` runs with many connections can send far more requests than before, and three entries below are marked **Behaviour change** (the file names of `--html-report` and `-e/--csv` with `--url-file`, the step names from `har-import`, and the exit code of `summary` for an `--autofind` file).
+
 ### Added
 
 - A run whose responses were compressed now says so, and reports the compressed body bytes next to the decoded ones. `total_bytes` has always been the size after the client decoded the body, so against a gzipping origin "Total Transfer" and `transfer_per_sec_bytes` overstated the network bytes by the compression ratio, with nothing in the output to say so. The `--json` file records `content_encodings` (a count per `Content-Encoding`; `identity` is no encoding), `total_wire_bytes` (compressed body bytes summed from `Content-Length`, headers excluded) and `wire_bytes_responses` (how many responses the sum covers, since a chunked response declares no length); the report prints `Body Encoding: gzip: 100 (transfer counts the decoded body)` and `Wire Body: 3.91KB (100 responses, headers excluded)`, and the HTML report adds Content-Encoding and Wire Body rows. HEAD, 1xx, 204 and 304 responses count for neither, HTTP/2 responses are recorded like HTTP/1.1 (and `--verify-length` now checks them too: it never found the header there, so a server that declares varying lengths can report new `content_length_errors` under `--http2`), and a distributed run carries the fields from its workers (a worker that predates them is shown as `unknown` via `encoding_unknown_responses`, not as uncompressed). The report of a run with no compression is unchanged. `-H "Accept-Encoding: identity"` makes the transfer numbers the body bytes sent on the network, headers excluded. The README documents the semantics under "Transfer and compressed responses". (#450)
