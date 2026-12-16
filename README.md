@@ -1135,7 +1135,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. It must not be the same file as `results-file` (exit `64`). With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
-| `soft-fail` | `false` | Report a breach without failing the step. |
+| `soft-fail` | `false` | Report a breach without failing the step. Applies to a `summary` that rejects its inputs (exit `64`) too: the job stays green and the reason is in the log and the job summary. |
 | `html-report` | `""` | Also write a standalone HTML report here. With two or more `--url-file` entries in `args` it writes `name-N.ext` per endpoint (`r-1.html`, `r-2.html` for `r.html`), not `name.ext`. |
 | `results-file` | `pywrkr-results.json` | Where the JSON results go. |
 | `summary-file` | `pywrkr-report.md` | Where the rendered markdown goes. |

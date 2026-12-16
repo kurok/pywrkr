@@ -221,6 +221,27 @@ runs:
         RC=$?
         set -e
 
+        # pywrkr writes no file when it refuses its input (exit 64). The steps
+        # below cat and comment this file, so write the reason ourselves: a
+        # missing file failed the job in "Job summary", which skipped the Verdict
+        # step and hid both the reason and soft-fail (#476).
+        if [ ! -s "$SUMMARY_FILE" ]; then
+          {
+            echo "## $TITLE"
+            echo
+            case "$RC" in
+              64)
+                echo "pywrkr summary rejected its command line or inputs (exit 64); no report was produced."
+                echo
+                echo "Check the \`thresholds\`, \`baseline\` and \`fail-on\` inputs and that the results file is a single run."
+                ;;
+              *)
+                echo "pywrkr summary produced no report (exit $RC)."
+                ;;
+            esac
+          } > "$SUMMARY_FILE"
+        fi
+
         echo "summary-file=$SUMMARY_FILE" >> "$GITHUB_OUTPUT"
         echo "summary-exit-code=$RC" >> "$GITHUB_OUTPUT"
         case "$RC" in
@@ -234,14 +255,20 @@ runs:
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
 
     - name: Job summary
-      if: ${{ inputs.job-summary == 'true' }}
+      if: ${{ always() && inputs.job-summary == 'true' && steps.summary.outputs.summary-file != '' }}
       shell: bash
       env:
         SUMMARY_FILE: ${{ steps.summary.outputs.summary-file }}
-      run: cat "$SUMMARY_FILE" >> "$GITHUB_STEP_SUMMARY"
+      run: |
+        set -euo pipefail
+        if [ -s "$SUMMARY_FILE" ]; then
+          cat "$SUMMARY_FILE" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "pywrkr produced no summary for this run." >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Comment on the pull request
-      if: ${{ inputs.comment-pr == 'true' && github.event.pull_request.number }}
+      if: ${{ always() && inputs.comment-pr == 'true' && github.event.pull_request.number }}
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -253,6 +280,8 @@ runs:
         "$PYWRKR_PY" "$ACTION_PATH/action/pr_comment.py"
 
     - name: Verdict
+      # Always, so a failure above cannot hide the reason or bypass soft-fail.
+      if: ${{ always() }}
       shell: bash
       env:
         SOFT_FAIL: ${{ inputs.soft-fail }}
