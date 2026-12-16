@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import re
 import tempfile
 import unittest
 
@@ -18,20 +17,24 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from pywrkr.config import load_scenario
-from pywrkr.reporting import build_step_stats
 from pywrkr.har_import import HarImportConfig, convert_har
+from pywrkr.reporting import build_step_stats
 
 
 def _har(entries: list[dict]) -> str:
-    return json.dumps({"log": {"version": "1.2", "creator": {"name": "t", "version": "1"},
-                              "entries": entries}})
+    return json.dumps(
+        {"log": {"version": "1.2", "creator": {"name": "t", "version": "1"}, "entries": entries}}
+    )
 
 
 def _entry(url: str, method: str = "GET") -> dict:
     return {
         "request": {"method": method, "url": url, "headers": []},
-        "response": {"status": 200, "headers": [],
-                     "content": {"mimeType": "text/plain", "text": "ok"}},
+        "response": {
+            "status": 200,
+            "headers": [],
+            "content": {"mimeType": "text/plain", "text": "ok"},
+        },
     }
 
 
@@ -64,8 +67,9 @@ class TestHarStepNamesAreUnique(unittest.TestCase):
             har = pathlib.Path(d) / "rec.har"
             har.write_text(_har([_entry("http://h/slow?ms=100"), _entry("http://h/slow?ms=200")]))
             out = pathlib.Path(d) / "sc.json"
-            convert_har(str(har), output_path=str(out), config=HarImportConfig(),
-                        output_format="scenario")
+            convert_har(
+                str(har), output_path=str(out), config=HarImportConfig(), output_format="scenario"
+            )
             scenario = load_scenario(str(out))
         self.assertEqual(len(scenario.steps), 2)
         self.assertEqual(len({s.name for s in scenario.steps}), 2)
@@ -86,15 +90,29 @@ class TestStepStatsStaySeparate(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             async with TestServer(app) as server:
                 har = pathlib.Path(d) / "rec.har"
-                har.write_text(_har([_entry(f"http://127.0.0.1:{server.port}/s?ms=1"),
-                                     _entry(f"http://127.0.0.1:{server.port}/s?ms=2")]))
+                har.write_text(
+                    _har(
+                        [
+                            _entry(f"http://127.0.0.1:{server.port}/s?ms=1"),
+                            _entry(f"http://127.0.0.1:{server.port}/s?ms=2"),
+                        ]
+                    )
+                )
                 out = pathlib.Path(d) / "sc.json"
-                convert_har(str(har), output_path=str(out), config=HarImportConfig(),
-                            output_format="scenario")
+                convert_har(
+                    str(har),
+                    output_path=str(out),
+                    config=HarImportConfig(),
+                    output_format="scenario",
+                )
                 scenario = load_scenario(str(out))
                 config = BenchmarkConfig(
-                    url="", connections=1, num_requests=6, duration=None,
-                    scenario=scenario, _quiet=True,
+                    url="",
+                    connections=1,
+                    num_requests=6,
+                    duration=None,
+                    scenario=scenario,
+                    _quiet=True,
                 )
                 stats, _ = await run_benchmark(config)
         blocks = build_step_stats(stats, 1.0)
