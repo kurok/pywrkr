@@ -597,7 +597,12 @@ def har_to_scenario(
         path = encode_url_chars(path)
 
         step: dict = {
-            "name": default_step_name(entry.method, path),
+            # The default name redacts the query, so two entries that differ only
+            # by a query value would share one name — and every per-step metric
+            # (and step: threshold) is keyed by it, which merged them into one
+            # row. The 1-based index keeps the names unique, the same way the
+            # scenario loader names an unnamed step (#455).
+            "name": default_step_name(entry.method, path, i + 1),
             "path": path,
             "method": entry.method,
         }
