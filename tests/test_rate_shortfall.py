@@ -66,9 +66,7 @@ class TestResultsDict(unittest.TestCase):
 
 class TestConsole(unittest.TestCase):
     def _print(self, total, rate):
-        config = BenchmarkConfig(
-            url="http://127.0.0.1:1/", connections=4, duration=2.0, rate=rate
-        )
+        config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=4, duration=2.0, rate=rate)
         out = io.StringIO()
         print_results(_stats(total, 2.0), 2.0, 4, 0.0, config, file=out)
         return out.getvalue()
