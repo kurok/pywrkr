@@ -1461,7 +1461,7 @@ def generate_gatling_html_report(
         y_title="Count",
         unit=" requests",
         empty_text=(
-            "No response was received, so there is no response-time distribution."
+            "Every request failed, so there is no response-time distribution."
             if all_failed
             else "No data"
         ),
@@ -1475,7 +1475,7 @@ def generate_gatling_html_report(
         unit=" ms",
         point_radius=5,
         empty_text=(
-            "No response was received, so there are no response-time percentiles."
+            "Every request failed, so there are no response-time percentiles."
             if all_failed
             else "No data"
         ),

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
+
 ## [4.0.2] - 2026-12-16
 
 The `--html-report` file shows the SLO verdicts and the full latency breakdown, and `-v 3` / `-v 4` print the per-request detail again.
@@ -17,7 +21,6 @@ The `--html-report` file shows the SLO verdicts and the full latency breakdown, 
 
 ### Fixed
 
-- The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("No response was received, ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
 - The `--html-report` file now carries the SLO verdicts. A run with `--threshold` gets an "SLO Thresholds" card after the run details with each expression, the measured value as the terminal prints it (`not measured` when the metric could not be measured) and a PASS or FAIL status in text, then `Thresholds: ALL PASSED` or `Thresholds: SOME FAILED`, and the same percentile sample-size notes as the terminal. The verdicts are the ones in `--json`. A run without thresholds has no card. With `--url-file` the HTML file, and so its verdicts, covers only the last endpoint (#449): use the terminal summary, `--json` or the exit code for the whole run. `generate_gatling_html_report` takes a new optional `threshold_results` argument and, when it is left out, evaluates `config.thresholds` as `build_results_dict(..., include_thresholds=True)` does. (#444)
 - `-v 3` prints the status code of every request and `-v 4` prints its method, URL, status, size and latency, to stderr, as documented. Both were silently dropped before, because the per-request lines are logged at `DEBUG` and the root logger stays at `WARNING`. The lines go to a dedicated `pywrkr.requests` logger, so no other pywrkr or third-party log lines appear, and this also works on distributed `--worker` nodes, which take the verbosity from the master. (#452)
 

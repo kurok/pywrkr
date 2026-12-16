@@ -870,14 +870,14 @@ class TestHtmlRunDetails(unittest.TestCase):
         self.assertIn("Response Time Percentiles", html)
         self.assertNotIn("requests</title>", html)
         self.assertNotIn("p50:", html)
-        self.assertIn("No response was received, so there is no response-time distribution.", html)
-        self.assertIn("No response was received, so there are no response-time percentiles.", html)
+        self.assertIn("Every request failed, so there is no response-time distribution.", html)
+        self.assertIn("Every request failed, so there are no response-time percentiles.", html)
 
     def test_partly_failed_run_keeps_its_charts(self):
         html = self._html(BenchmarkConfig(url="http://localhost/"))
         self.assertIn("requests</title>", html)
         self.assertIn("p50:", html)
-        self.assertNotIn("No response was received", html)
+        self.assertNotIn("Every request failed, so there", html)
 
     def test_all_failed_run_keeps_the_breakdown_card(self):
         stats = self._stats(total=50, errors=50)
