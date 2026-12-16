@@ -100,11 +100,103 @@ def evaluate_from_results(
     return outcomes
 
 
+def endpoint_outcomes(
+    results: dict, thresholds: "Iterable[Threshold] | None"
+) -> "list[tuple[str, list[ThresholdOutcome]]]":
+    """Evaluate *thresholds* against every endpoint of a ``--url-file`` file.
+
+    The top-level document of a ``--url-file`` result has no latency fields on
+    purpose (they differ per endpoint), so evaluating the thresholds there found
+    nothing and every latency threshold reported "not measured" — a passing
+    multi-URL run could never pass ``summary`` or the GitHub Action (#459).
+    Each endpoint is a complete single-run document, so the same evaluator runs
+    on it.
+
+    A verdict the run already recorded (``endpoints[i].thresholds``, written by
+    #409) is reused rather than recomputed, so the summary reports exactly the
+    gate that set the exit code.
+    """
+    rows: list[tuple[str, list[ThresholdOutcome]]] = []
+    wanted = list(thresholds or ())
+    for index, endpoint in enumerate(results.get("endpoints") or (), 1):
+        if not isinstance(endpoint, dict):
+            continue
+        label = str(endpoint.get("url") or f"endpoint {index}")
+        recorded = endpoint.get("thresholds")
+        if not wanted and isinstance(recorded, list) and recorded:
+            rows.append((label, _recorded_outcomes(recorded)))
+            continue
+        rows.append((label, evaluate_from_results(endpoint, wanted)))
+    return rows
+
+
+def _recorded_outcomes(recorded: "Sequence[Mapping[str, Any]]") -> list[ThresholdOutcome]:
+    """Turn the ``thresholds`` block a run wrote back into outcomes."""
+    outcomes: list[ThresholdOutcome] = []
+    for entry in recorded:
+        if not isinstance(entry, dict) or "expression" not in entry:
+            continue
+        threshold = Threshold(
+            metric=str(entry.get("metric") or ""),
+            operator=str(entry.get("operator") or "<"),
+            value=float(entry.get("value") or 0.0),
+            raw_expr=str(entry["expression"]),
+            step=entry.get("step"),
+        )
+        actual = entry.get("actual")
+        outcomes.append(
+            ThresholdOutcome(
+                threshold=threshold,
+                actual=None if actual is None else float(actual),
+                passed=bool(entry.get("passed")),
+            )
+        )
+    return outcomes
+
+
+def _endpoint_threshold_lines(
+    endpoint_rows: "Sequence[tuple[str, list[ThresholdOutcome]]]",
+) -> list[str]:
+    """The per-endpoint threshold table for a ``--url-file`` summary."""
+    lines = ["", "### Thresholds per endpoint", ""]
+    failed = [label for label, outcomes in endpoint_rows if any(not o.passed for o in outcomes)]
+    lines.append("| Endpoint | Threshold | Measured | Status |")
+    lines.append("| --- | --- | ---: | --- |")
+    for label, outcomes in endpoint_rows:
+        if not outcomes:
+            continue
+        for outcome in outcomes:
+            unit = metric_unit(outcome.threshold.metric)
+            actual = (
+                "not measured"
+                if outcome.actual is None
+                else format_value(outcome.actual, unit)
+            )
+            status = "✅ pass" if outcome.passed else "❌ **fail**"
+            lines.append(
+                f"| `{label}` | `{outcome.expression}` | {actual} | {status} |"
+            )
+    lines.append("")
+    if failed:
+        lines.append(
+            f"**Failed:** {len(failed)} of {len(endpoint_rows)} endpoint(s) breached a "
+            f"threshold — {', '.join(f'`{label}`' for label in failed)}."
+        )
+    else:
+        lines.append(f"**Passed:** all checks green on {len(endpoint_rows)} endpoint(s).")
+    return lines
+
+
 def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> dict[str, str]:
     """Machine-readable values for downstream workflow steps."""
 
+    multi = results.get("mode") == "multi_url"
+
+    def _value(metric: str) -> "float | None":
+        return _multi_url_metric(results, metric) if multi else metric_value(results, metric)
+
     def _fmt(metric: str, digits: int = 4) -> str:
-        value = metric_value(results, metric)
+        value = _value(metric)
         return "" if value is None else f"{value:.{digits}f}"
 
     return {
@@ -113,13 +205,47 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
         "p99": _fmt("p99"),
         "rps": _fmt("rps", 2),
         "error_rate": _fmt("error_rate", 4),
-        "total_requests": str(int(metric_value(results, "total_requests") or 0)),
+        "total_requests": str(int(_value("total_requests") or 0)),
         "passed": "true" if all(o.passed for o in outcomes) else "false",
     }
 
 
+#: Metrics that add up across the endpoints of a --url-file run. A per-seconds
+#: rate summed over endpoints is the run's rate; everything else is a latency or
+#: an error percentage, where the worst endpoint is the number that matters.
+__ADDITIVE_METRICS = frozenset(
+    {"rps", "requests_per_sec", "total_requests", "total_errors", "total_bytes", "transfer_rate"}
+)
+
+
+def _multi_url_metric(results: dict, metric: str) -> "float | None":
+    """One number for a --url-file run: summed for counters, worst for latencies.
+
+    The top-level document has no latency fields on purpose (they differ per
+    endpoint), so a summary that only read the top level left `p50`/`p95`/`rps`
+    empty. Reporting the worst endpoint is the honest single number: it is the
+    one that decides whether the run met its SLO (#459).
+    """
+    values = [
+        value
+        for value in (
+            metric_value(endpoint, metric)
+            for endpoint in (results.get("endpoints") or ())
+            if isinstance(endpoint, dict)
+        )
+        if value is not None
+    ]
+    if not values:
+        return None
+    return sum(values) if metric in __ADDITIVE_METRICS else max(values)
+
+
 def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
-    value = metric_value(results, metric)
+    value = (
+        _multi_url_metric(results, metric)
+        if results.get("mode") == "multi_url"
+        else metric_value(results, metric)
+    )
     if value is None:
         return None
     return label, format_value(value, metric_unit(metric))
@@ -133,6 +259,7 @@ def render_markdown(
     title: str = "pywrkr performance report",
     target: "str | None" = None,
     include_marker: bool = False,
+    endpoint_rows: "Sequence[tuple[str, list[ThresholdOutcome]]] | None" = None,
 ) -> str:
     """Render the job summary / PR comment body.
 
@@ -164,7 +291,13 @@ def render_markdown(
         if row is not None:
             lines.append(f"| {row[0]} | {row[1]} |")
 
-    if outcomes:
+    if endpoint_rows:
+        lines.extend(_endpoint_threshold_lines(endpoint_rows))
+
+    # The per-endpoint table below already names every expression and its
+    # measured value; a flat list next to it repeated each one without saying
+    # which endpoint it belonged to.
+    if outcomes and not endpoint_rows:
         lines.append("")
         lines.append("### Thresholds")
         lines.append("")

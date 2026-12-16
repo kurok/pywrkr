@@ -927,7 +927,16 @@ def _run_summary(args: argparse.Namespace) -> None:
             sys.exit(EXIT_USAGE)
         comparison = compare_results(baseline, results, rules, sources)
 
-    outcomes = ci.evaluate_from_results(results, thresholds)
+    # A --url-file document has no latency fields at the top level, so
+    # evaluating the thresholds there reported "not measured" for every one of
+    # them and a passing multi-URL run could never pass (#459). Each endpoint is
+    # a full single-run document; gate on it and report per endpoint.
+    endpoint_rows = None
+    if results.get("mode") == "multi_url":
+        endpoint_rows = ci.endpoint_outcomes(results, thresholds)
+        outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
+    else:
+        outcomes = ci.evaluate_from_results(results, thresholds)
     markdown = ci.render_markdown(
         results,
         outcomes,
@@ -935,6 +944,7 @@ def _run_summary(args: argparse.Namespace) -> None:
         title=args.title,
         target=args.target,
         include_marker=args.marker,
+        endpoint_rows=endpoint_rows,
     )
 
     if args.output:

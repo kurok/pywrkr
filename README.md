@@ -563,7 +563,9 @@ entry has the full single-run shape, including the `connections` (or `-u` users)
 block it ran with. The top level carries the shared `config` (without `url` and `url_host`, which
 differ per endpoint) and summed `total_requests` and `total_errors`. `compare`, `summary --baseline`
 and `summary --fail-on` take a single-run file and refuse this one (exit `64`); plain `summary`, and
-so the GitHub Action, still accepts it. A `--url-file` run can use the file as its own `--baseline`,
+so the GitHub Action, still accepts it, evaluating `--threshold` against each endpoint and reporting
+a `Thresholds per endpoint` table (the headline metrics are the worst endpoint's latency and the
+summed counters, since the top level deliberately has no latency fields). A `--url-file` run can use the file as its own `--baseline`,
 and `--save-baseline` writes this same document with a top-level `schema_version`. See
 [Multi-URL Mode](#multi-url-mode).
 
