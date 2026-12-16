@@ -48,6 +48,11 @@
   .errors-table th, .errors-table td { padding: 8px 12px; text-align: left;
                                         border-bottom: 1px solid var(--border); }
   .errors-table th { color: var(--muted); font-size: 0.8em; text-transform: uppercase; }
+  .table-scroll { overflow-x: auto; }
+  .status-ok { color: var(--green); font-weight: 700; }
+  .status-fail { color: var(--accent); font-weight: 700; }
+  .chart-card .note { color: var(--muted); font-size: 0.85em; margin-top: 10px; }
+  .slo-summary { margin-top: 12px; }
   .footer { text-align: center; padding: 20px; color: var(--muted); font-size: 0.8em; }
   .footer a { color: var(--accent); text-decoration: none; }
   @media (max-width: 768px) { .charts { grid-template-columns: 1fr; } }
@@ -103,6 +108,9 @@ $banner_html
 
 <!-- Run details -->
 $run_details_html
+
+<!-- SLO thresholds -->
+$thresholds_html
 
 <!-- Charts -->
 <div class="charts">

@@ -14,7 +14,16 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from string import Template
-from typing import TYPE_CHECKING, Callable, Collection, Mapping, NamedTuple, Sequence, TextIO
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    TextIO,
+)
 from urllib.parse import urlparse, urlunparse
 
 from pywrkr.compare import (
@@ -623,6 +632,29 @@ def format_threshold_actual(metric: str, actual: "float | None") -> str:
     return f"{actual:.4f}"
 
 
+def threshold_sample_notes(
+    verdicts: "Iterable[tuple[str, str | None, float | None, bool]]",
+    known_steps: "Collection[str] | None" = None,
+) -> list[str]:
+    """The percentile-sample notes for thresholds that could not be measured.
+
+    Shared by the terminal table and the HTML report so both explain an
+    unmeasured tail percentile in the same words.
+
+    Args:
+        verdicts: ``(metric, step, actual, passed)`` per threshold.
+        known_steps: Names of the steps that ran. A note for a ``step:``
+            threshold is given only when its step is listed.
+    """
+    notes: list[str] = []
+    for metric, step, actual, passed in verdicts:
+        applies = step is None or (known_steps is not None and step in known_steps)
+        note = percentile_sample_note(metric) if actual is None and not passed and applies else None
+        if note is not None and note not in notes:
+            notes.append(note)
+    return notes
+
+
 def print_threshold_results(
     results: "list[tuple[Threshold, float | None, bool]]",
     file: TextIO = sys.stdout,
@@ -653,15 +685,9 @@ def print_threshold_results(
         actual_str = format_threshold_actual(th.metric, actual)
         print(f"  {th.raw_expr:<{width}} {actual_str:>12}   {status:>6}", file=file)
 
-    notes: list[str] = []
-    for th, actual, passed in results:
-        applies = th.step is None or (known_steps is not None and th.step in known_steps)
-        note = (
-            percentile_sample_note(th.metric) if actual is None and not passed and applies else None
-        )
-        if note is not None and note not in notes:
-            notes.append(note)
-    for note in notes:
+    for note in threshold_sample_notes(
+        ((th.metric, th.step, actual, passed) for th, actual, passed in results), known_steps
+    ):
         print(f"  Note: {note}.", file=file)
 
     all_passed = all(passed for _, _, passed in results)
@@ -1202,6 +1228,7 @@ def generate_gatling_html_report(
     started_at: str | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
@@ -1212,6 +1239,9 @@ def generate_gatling_html_report(
     - A run details block (version, mode, load shape, success rate, latency
       statistics, HTTP versions, tags, rate and correlation counters)
     - A banner when every request failed, and a warning per failed metrics export
+    - An SLO Thresholds card (expression, actual, PASS/FAIL) when thresholds
+      were configured; *threshold_results* are the gate's verdicts, and when
+      left out ``config.thresholds`` is evaluated as the JSON writer does
     - Response time distribution histogram
     - Response time percentiles chart
     - Requests per second timeline
@@ -1226,6 +1256,8 @@ def generate_gatling_html_report(
         rate_limiter,
         export_errors=export_errors,
         interrupted=interrupted,
+        threshold_results=threshold_results,
+        include_thresholds=True,
     )
     latency = results.get("latency", {})
     percentiles = results.get("percentiles", {})
@@ -1466,6 +1498,10 @@ def generate_gatling_html_report(
         "run_details_html": _run_details_html(
             stats, results, config, connections, all_failed, len(finite_lat) > 1
         ),
+        "thresholds_html": _thresholds_html(
+            results.get("thresholds") or [],
+            stats.step_requests.keys() | stats.step_latencies.keys(),
+        ),
         "hist_svg": hist_svg,
         "pct_svg": pct_svg,
         "rps_svg": rps_svg,
@@ -1567,6 +1603,72 @@ def _run_details_html(
         for label, value in rows
     )
     return f'<dl class="run-details">\n{body}\n</dl>'
+
+
+def _number(value: object) -> "float | None":
+    """*value* as a float when it is a number, else None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _thresholds_html(
+    verdicts: "Sequence[Mapping[str, object]]",
+    known_steps: "Collection[str]",
+) -> str:
+    """Render the SLO Thresholds card from the ``thresholds`` block of the results.
+
+    The verdicts are the ones the JSON file records, so the two cannot differ;
+    an unmeasured or non-finite actual is already ``None`` there and reads
+    ``not measured``. The actual column is the terminal's own formatting.
+    Returns an empty string when no threshold was evaluated.
+    """
+    if not verdicts:
+        return ""
+    esc = _html_escape
+    rows = []
+    for v in verdicts:
+        metric = str(v["metric"])
+        actual = _number(v.get("actual"))
+        passed = bool(v["passed"])
+        shown = format_threshold_actual(metric, actual)
+        status = (
+            '<span class="status-ok">PASS</span>'
+            if passed
+            else '<span class="status-fail">FAIL</span>'
+        )
+        rows.append(
+            f"<tr><td>{esc(str(v['expression']))}</td><td>{esc(shown)}</td><td>{status}</td></tr>"
+        )
+    notes = threshold_sample_notes(
+        (
+            (
+                str(v["metric"]),
+                None if v.get("step") is None else str(v["step"]),
+                _number(v.get("actual")),
+                bool(v["passed"]),
+            )
+            for v in verdicts
+        ),
+        known_steps,
+    )
+    note_html = "".join(f'  <p class="note">Note: {esc(n)}.</p>\n' for n in notes)
+    all_passed = all(bool(v["passed"]) for v in verdicts)
+    summary = "ALL PASSED" if all_passed else "SOME FAILED"
+    summary_class = "status-ok" if all_passed else "status-fail"
+    return (
+        '<div class="chart-card full slo-card" style="margin-bottom:28px">\n'
+        "  <h3>SLO Thresholds</h3>\n"
+        '  <div class="table-scroll">\n'
+        '  <table class="errors-table">\n'
+        "    <tr><th>Expression</th><th>Actual</th><th>Status</th></tr>\n"
+        f"    {''.join(rows)}\n"
+        "  </table>\n"
+        "  </div>\n"
+        f"{note_html}"
+        f'  <p class="slo-summary {summary_class}">Thresholds: {summary}</p>\n'
+        "</div>"
+    )
 
 
 def _websocket_html_table(section: dict) -> str:
@@ -2781,6 +2883,7 @@ def _write_output_files(
             started_at,
             export_errors,
             interrupted,
+            threshold_results,
         )
         if write_output(
             "HTML report",
