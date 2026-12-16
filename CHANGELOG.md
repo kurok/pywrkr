@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
+
 ## [4.0.2] - 2026-12-16
 
 The `--html-report` file shows the SLO verdicts and the full latency breakdown, and `-v 3` / `-v 4` print the per-request detail again.

@@ -118,10 +118,10 @@ def _text(
     )
 
 
-def _empty(width: int, height: int, label: str, color: str = _TEXT) -> str:
+def _empty(width: int, height: int, label: str, color: str = _TEXT, text: str = "No data") -> str:
     return (
         _open(width, height, label)
-        + _text(width / 2, height / 2, "No data", size=13, color=color)
+        + _text(width / 2, height / 2, text, size=13, color=color)
         + "</svg>"
     )
 
@@ -147,6 +147,7 @@ def bar_chart(
     height: int = 300,
     max_labels: int = 15,
     text_color: str = _TEXT,
+    empty_text: str = "No data",
 ) -> str:
     """Render a bar chart as inline SVG.
 
@@ -162,13 +163,14 @@ def bar_chart(
         height: viewBox height.
         max_labels: Maximum category labels drawn on a vertical-bar axis.
         text_color: Colour of axis labels and titles.
+        empty_text: Text drawn when there is nothing to plot.
 
     Returns:
         An ``<svg>`` string.
     """
     n = min(len(labels), len(values))
     if n == 0:
-        return _empty(width, height, y_title or "Bar chart", text_color)
+        return _empty(width, height, y_title or "Bar chart", text_color, empty_text)
     vals = _clean(values[:n])
     cols = [colors] * n if isinstance(colors, str) else [colors[i % len(colors)] for i in range(n)]
     ticks = nice_ticks(max(vals))
@@ -242,6 +244,7 @@ def line_chart(
     width: int = 600,
     height: int = 300,
     max_labels: int = 15,
+    empty_text: str = "No data",
 ) -> str:
     """Render a filled line chart as inline SVG.
 
@@ -257,13 +260,14 @@ def line_chart(
         width: viewBox width.
         height: viewBox height.
         max_labels: Maximum x-axis labels drawn.
+        empty_text: Text drawn when there is nothing to plot.
 
     Returns:
         An ``<svg>`` string. A single point is drawn as a marker only.
     """
     n = min(len(labels), len(values))
     if n == 0:
-        return _empty(width, height, y_title or "Line chart")
+        return _empty(width, height, y_title or "Line chart", text=empty_text)
     vals = _clean(values[:n])
     ticks = nice_ticks(max(vals))
     top = ticks[-1]

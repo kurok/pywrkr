@@ -8,7 +8,7 @@ import re
 import tempfile
 import unittest
 
-from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
+from pywrkr.config import BenchmarkConfig, LatencyBreakdown, Threshold, WorkerStats
 from pywrkr.multi_url import MultiUrlResult
 from pywrkr.reporting import (
     _EXPORT_METRICS,
@@ -861,6 +861,35 @@ class TestHtmlRunDetails(unittest.TestCase):
         self.assertIn('<div class="banner red">All 50 requests failed.</div>', html)
         self.assertEqual(html.count(">n/a<"), 3 + 5)  # three indicators, five detail rows
         self.assertIn("<dt>Success Rate</dt><dd>0.00% (0/50)</dd>", html)
+
+    def test_all_failed_charts_are_blank_with_a_note(self):
+        html = self._html(
+            BenchmarkConfig(url="http://localhost/"), self._stats(total=50, errors=50)
+        )
+        self.assertIn("Response Time Distribution", html)
+        self.assertIn("Response Time Percentiles", html)
+        self.assertNotIn("requests</title>", html)
+        self.assertNotIn("p50:", html)
+        self.assertIn("Every request failed, so there is no response-time distribution.", html)
+        self.assertIn("Every request failed, so there are no response-time percentiles.", html)
+
+    def test_partly_failed_run_keeps_its_charts(self):
+        html = self._html(BenchmarkConfig(url="http://localhost/"))
+        self.assertIn("requests</title>", html)
+        self.assertIn("p50:", html)
+        self.assertNotIn("Every request failed, so there", html)
+
+    def test_all_failed_run_keeps_the_breakdown_card(self):
+        stats = self._stats(total=50, errors=50)
+        stats.status_codes.clear()
+        stats.status_codes[503] = 50
+        for _ in range(5):
+            stats.breakdowns.append(
+                LatencyBreakdown(dns=0.001, connect=0.002, ttfb=0.003, transfer=0.001)
+            )
+        html = self._html(BenchmarkConfig(url="http://localhost/"), stats)
+        self.assertIn("Latency Breakdown (avg)", html)
+        self.assertIn("TTFB", html)
 
     def test_no_banner_on_a_clean_run(self):
         html = self._html(BenchmarkConfig(url="http://localhost/"))
