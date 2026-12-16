@@ -597,9 +597,11 @@ An `--autofind` file holds a load ramp, not the metrics of one run, so `compare`
 (also with `--url-file`) refuse it with exit `64` and say it is an `--autofind` result. To use them,
 save a normal run at the user count you chose (`-u N`, without `--autofind`). `summary` renders it:
 the ramp, one row per step in run order, and the maximum sustainable user count. It exits `0` when a
-count was found, `2` when none was, and `0` for an interrupted ramp, which it reports as
-inconclusive (the run itself exits `130`, or `1` when every request failed). This holds for files
-from every pywrkr version.
+count was found and `2` when none was (the run itself exits `2`, or `1` when every request failed).
+An interrupted ramp is reported as inconclusive and exits `0`; the run itself exits `130`. A failed
+metrics export turns either `0` into `4`, as for a single run. Such a file is recognised whatever pywrkr
+version wrote it; a file from 4.0.2 or earlier has no `config` block, so its header shows neither the
+host (unless `--target` names it) nor the user range.
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
@@ -1208,9 +1210,9 @@ pywrkr summary results.json \
 
 It re-reads the results file rather than re-running anything, and exits `0` / `2` / `3` on the same
 rules as the main command. For an `--autofind` result file it exits `0`
-when a sustainable user count was found (or the ramp was interrupted) and `2` when none was, and
-refuses `--threshold`, `--baseline` and `--fail-on` with exit `64`: the file has no metrics of one
-run.
+when a sustainable user count was found (or the ramp was interrupted) and `2` when none was; a
+failed metrics export turns that `0` into `4`. It refuses `--threshold`, `--baseline` and
+`--fail-on` with exit `64`: the file has no metrics of one run.
 
 ### WebSocket Benchmarking
 
