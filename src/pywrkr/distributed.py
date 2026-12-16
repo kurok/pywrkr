@@ -65,6 +65,7 @@ from pywrkr.reporting import (
     preload_baseline,
     print_results,
     print_threshold_results,
+    rate_verdict,
     run_baseline_gate,
     run_observability_exports,
     started_at_now,
@@ -1847,6 +1848,9 @@ async def run_master(
         thresholds=config.thresholds,
         rate=config.rate,
         rate_ramp=config.rate_ramp,
+        # The floor travels with the merged report so the master's verdict, its
+        # JSON and its console warning all describe the same gate (#451).
+        fail_on_rate=config.fail_on_rate,
         # The gate belongs to the merged cluster result, not to any one worker
         # (each of which saw only its own share of the load).
         baseline=config.baseline,
@@ -1964,6 +1968,24 @@ async def run_master(
             "Master: %d connection(s) or virtual user(s) crashed on the workers; "
             "see the workers' logs.",
             merged.crashed_workers,
+        )
+        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
+
+    # --fail-on-rate, against the merged cluster stats and the cluster's own
+    # --rate. Without this the master exited 0 while every worker and the report
+    # said the target was missed (#451 review).
+    rate_check = rate_verdict(
+        report_config,
+        merged.total_requests,
+        actual_duration,
+        interrupted=interrupted,
+    )
+    if rate_check is not None and rate_check.floor_failed:
+        logger.error(
+            "Master: achieved %.2f rps of the %.2f target, below the --fail-on-rate %s%% floor.",
+            rate_check.achieved_rps,
+            rate_check.target_rps,
+            f"{rate_check.fail_on_rate:g}",
         )
         exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
 

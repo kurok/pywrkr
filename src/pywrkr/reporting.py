@@ -1020,6 +1020,8 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         "connections": connections,
         "users": config.users,
         "duration": config.duration,
+        # The floor the run was gated on, so a stored result says why it failed.
+        "fail_on_rate": getattr(config, "fail_on_rate", None),
         "num_requests": config.num_requests,
         "rate": config.rate,
         "url_host": urlparse(config.url).netloc.rpartition("@")[2] or None,
@@ -1139,17 +1141,35 @@ def build_results_dict(
         result["tags"] = dict(config.tags)
     if config is not None and config.rate is not None:
         result["target_rps"] = config.rate
-        # What the run actually delivered, next to what was asked for. A quiet
-        # shortfall is the one thing a --rate run must not report as a plain
-        # success: the load that was never sent is the measurement (#451).
-        result["rate_achieved"] = round(rps, 2)
-        result["rate_shortfall_pct"] = round(rate_shortfall(config.rate, rps), 1)
         if config.rate_ramp is not None:
             result["ramp_target_rps"] = config.rate_ramp
         if config.traffic_profile is not None:
             result["traffic_profile"] = config.traffic_profile.describe()
         if rate_limiter is not None:
             result["rate_limit_waits"] = rate_limiter.waits
+        # What was delivered against what the limiter intended, measured over the
+        # send window. A quiet shortfall is the one thing a --rate run must not
+        # report as a plain success: the load that was never sent is the
+        # measurement (#451).
+        verdict = rate_verdict(
+            config,
+            stats.total_requests,
+            duration,
+            interrupted=bool(result.get("interrupted", False)),
+        )
+        if verdict is not None:
+            result["rate_achieved"] = round(verdict.achieved_rps, 2)
+            result["rate_shortfall_pct"] = round(verdict.shortfall_pct, 1)
+            result["rate_verdict"] = {
+                "window_sec": round(verdict.window_sec, 3),
+                "target_rps": round(verdict.target_rps, 2),
+                "achieved_rps": round(verdict.achieved_rps, 2),
+                "shortfall_pct": round(verdict.shortfall_pct, 1),
+                "tolerance_pct": round(verdict.tolerance_pct, 1),
+                "passed": verdict.passed,
+                "fail_on_rate": verdict.fail_on_rate,
+                "floor_failed": verdict.floor_failed,
+            }
     if (
         threshold_results is None
         and include_thresholds
@@ -2816,28 +2836,33 @@ def _print_console_results(
         print(f"  Template Errors:   {stats.template_errors:,}", file=out)
     print(f"  Requests/sec:      {rps:,.2f}", file=out)
     if config.rate is not None:
+        verdict = rate_verdict(config, stats.total_requests, duration)
         print(f"  Target RPS:        {config.rate:,.2f}", file=out)
         # The README promises "Target RPS vs Actual RPS"; print it under that
         # name so the comparison is literal, and say so when the target was
-        # missed instead of leaving the operator to subtract two lines.
-        print(f"  Actual RPS:        {rps:,.2f}", file=out)
+        # missed instead of leaving the operator to subtract two lines. The
+        # achieved rate is measured over the send window, so a run that ends by
+        # draining in-flight requests does not look short (#451 review).
+        achieved_now = verdict.achieved_rps if verdict is not None else rps
+        print(f"  Actual RPS:        {achieved_now:,.2f}", file=out)
+        if verdict is not None and verdict.window_sec < duration * 0.99:
+            print(
+                f"  Rate Window:       {verdict.window_sec:,.3f}s of {duration:,.3f}s "
+                "(in-flight drain excluded)",
+                file=out,
+            )
         if config.rate_ramp is not None:
             print(f"  Ramp Target RPS:   {config.rate_ramp:,.2f}", file=out)
         if config.traffic_profile is not None:
             print(f"  Traffic Profile:   {config.traffic_profile.describe()}", file=out)
         if rate_limiter is not None:
             print(f"  Rate Limit Waits:  {rate_limiter.waits:,}", file=out)
-        shortfall = rate_shortfall(config.rate, rps)
-        if rps < config.rate * RATE_SHORTFALL_RATIO:
-            print("", file=out)
-            print(
-                f"  WARNING: achieved {rps:,.2f} rps of the {config.rate:,.2f} target "
-                f"({shortfall:.0f}% of the requested load was not sent). "
-                "Raise --connections (or lower --rate) if the target matters.",
-                file=out,
-            )
     print(f"  Transfer/sec:      {format_bytes(transfer_rate)}/s", file=out)
     print(f"  Total Transfer:    {format_bytes(stats.total_bytes)}", file=out)
+    # After the numbers, not between them: a shortfall warning inside the block
+    # split Target/Actual from Transfer (#451 review).
+    if config.rate is not None and verdict is not None and not verdict.passed:
+        print(_format_rate_warning(verdict, config), file=out)
 
     if stats.ws is not None:
         print_websocket_stats(stats.ws, duration, file=out)
@@ -3062,9 +3087,10 @@ def _write_output_files(
 
 
 #: Achieved/target ratio below which a --rate run is called under-delivered. A
-#: rate limiter cannot be exact to the millisecond, so a small overshoot or
-#: undershoot is normal; falling more than 10% short of the requested load is not.
-RATE_SHORTFALL_RATIO = 0.9
+#: rate limiter cannot be exact to the millisecond, so a small undershoot is
+#: normal; falling more than 10% short of the requested load is not. A stricter
+#: ``--fail-on-rate`` tightens the warning to match its own floor.
+RATE_WARN_RATIO = 0.9
 
 
 def rate_shortfall(target_rps: float, achieved_rps: float) -> float:
@@ -3072,6 +3098,114 @@ def rate_shortfall(target_rps: float, achieved_rps: float) -> float:
     if target_rps <= 0:
         return 0.0
     return max(0.0, (target_rps - achieved_rps) / target_rps * 100.0)
+
+
+def _average_target_rate(config: BenchmarkConfig, window: float) -> float | None:
+    """The rate the limiter *intended* over ``window`` seconds.
+
+    A flat ``--rate`` is the target. With ``--rate-ramp`` the limiter follows a
+    linear ramp to ``rate_ramp`` over the run, so the average is the midpoint;
+    with ``--traffic-profile`` it follows the profile, so the average is the
+    profile integrated over the window. Comparing a ramped or shaped run against
+    the flat base rate reported a shortfall that never existed (#451 review).
+    """
+    if config.rate is None:
+        return None
+    profile = getattr(config, "traffic_profile", None)
+    if profile is not None and window > 0:
+        # Midpoint rule: the profile is piecewise linear between its own points,
+        # so a fine grid is accurate well past the reporting precision.
+        steps = 64
+        total = 0.0
+        for i in range(steps):
+            total += profile.rate_at((i + 0.5) * window / steps, window, config.rate)
+        return total / steps
+    ramp = getattr(config, "rate_ramp", None)
+    if ramp is not None:
+        return (config.rate + ramp) / 2.0
+    return config.rate
+
+
+class RateVerdict(NamedTuple):
+    """Achieved against intended load for a ``--rate`` run."""
+
+    window_sec: float
+    target_rps: float
+    achieved_rps: float
+    shortfall_pct: float
+    tolerance_pct: float
+    #: True when the run met its target within the tolerance: 10 %, or the
+    #: ``--fail-on-rate`` floor when that is stricter than 10 %.
+    passed: bool
+    #: The configured ``--fail-on-rate`` percentage, if any.
+    fail_on_rate: float | None
+    #: True when the run fell below the configured floor.
+    floor_failed: bool
+
+
+def rate_verdict(
+    config: BenchmarkConfig,
+    total_requests: int,
+    actual_duration: float,
+    *,
+    interrupted: bool = False,
+) -> RateVerdict | None:
+    """Assess a ``--rate`` run, or return None when there is no target to meet.
+
+    The window is the *configured* duration, not the wall clock: a run that ends
+    by draining in-flight requests after ``-d`` took longer than it spent sending,
+    and dividing by that reported a shortfall that did not happen (#451 review).
+    An interrupted run is not assessed at all — its numbers are partial by
+    definition, and the exit code is already 130.
+    """
+    if config.rate is None or interrupted:
+        return None
+    window = config.duration if config.duration else actual_duration
+    if window <= 0:
+        return None
+    target = _average_target_rate(config, window)
+    if target is None or target <= 0:
+        return None
+    achieved = total_requests / window
+    floor = getattr(config, "fail_on_rate", None)
+    # Warn on the 10 % rule, and never below the floor: a floor *stricter* than
+    # 10 % tightens the warning (a failed run must not be silent), while a looser
+    # one does not relax it (80 % of the target is still worth a warning).
+    tolerance_ratio = RATE_WARN_RATIO
+    if floor is not None:
+        tolerance_ratio = max(tolerance_ratio, floor / 100.0)
+    return RateVerdict(
+        window_sec=window,
+        target_rps=target,
+        achieved_rps=achieved,
+        shortfall_pct=rate_shortfall(target, achieved),
+        tolerance_pct=(1.0 - tolerance_ratio) * 100.0,
+        passed=achieved >= target * tolerance_ratio,
+        fail_on_rate=floor,
+        floor_failed=floor is not None and achieved < target * (floor / 100.0),
+    )
+
+
+def _rate_advice(config: BenchmarkConfig) -> str:
+    """What actually raises the achieved rate in this mode."""
+    if getattr(config, "users", None) is not None:
+        return "Raise --users (or lower --think-time)"
+    return "Raise --connections (or lower --rate)"
+
+
+def _format_rate_warning(verdict: RateVerdict, config: BenchmarkConfig) -> str:
+    """The console warning for a shortfall, naming the target that was missed."""
+    shaped = (
+        getattr(config, "traffic_profile", None) is not None
+        or getattr(config, "rate_ramp", None) is not None
+    )
+    kind = "average target" if shaped else "target"
+    return (
+        f"  WARNING: achieved {verdict.achieved_rps:,.2f} rps of the "
+        f"{verdict.target_rps:,.2f} {kind} "
+        f"({verdict.shortfall_pct:.0f}% of the requested load was not sent). "
+        f"{_rate_advice(config)} if the target matters."
+    )
 
 
 def print_results(

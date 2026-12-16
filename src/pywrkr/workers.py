@@ -61,6 +61,7 @@ from pywrkr.reporting import (
     print_autofind_summary,
     print_results,
     print_threshold_results,
+    rate_verdict,
     run_baseline_gate,
     run_observability_exports,
     started_at_now,
@@ -1799,18 +1800,20 @@ async def _finalize_run(
     # --fail-on-rate: the run carried less load than asked for, so the numbers
     # describe a load that was never applied. Off unless the caller opts in —
     # combine_exit_codes puts a threshold breach (2) above it, so a specific SLO
-    # verdict still wins (#451).
-    if config.fail_on_rate is not None and config.rate and actual_duration > 0:
-        achieved = merged.total_requests / actual_duration
-        if achieved < config.rate * (config.fail_on_rate / 100.0):
-            logger.error(
-                "Achieved %.2f rps of the %.2f --rate target, below the "
-                "--fail-on-rate %.0F%% floor.",
-                achieved,
-                config.rate,
-                config.fail_on_rate,
-            )
-            codes.append(EXIT_FAILED)
+    # verdict still wins. The assessment is shared with the report and the JSON,
+    # so the number that fails the run is the number on screen (#451).
+    rate_check = rate_verdict(
+        config, merged.total_requests, actual_duration, interrupted=interrupted
+    )
+    if rate_check is not None and rate_check.floor_failed:
+        logger.error(
+            "Achieved %.2f rps of the %.2f %starget, below the --fail-on-rate %s%% floor.",
+            rate_check.achieved_rps,
+            rate_check.target_rps,
+            "average " if rate_check.target_rps != config.rate else "",
+            f"{rate_check.fail_on_rate:g}",
+        )
+        codes.append(EXIT_FAILED)
 
     # An unwritable --json/--csv/--html-report was reported by print_results;
     # it fails the run only after the gates above have had their say.
