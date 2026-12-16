@@ -149,3 +149,48 @@ jobs:
           set -euo pipefail
           test "$OUTCOME" = "failure"
           test "$VERDICT" = "threshold"
+
+      # 5. Same file for baseline and save-baseline must fail before any request.
+      - name: Keep a copy of the baseline
+        run: cp baseline.json baseline-before.json
+
+      - name: Refuse identical baseline and save-baseline paths
+        id: self_compare
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:8123/
+          args: -d 2 -c 4
+          version: local
+          baseline: baseline.json
+          save-baseline: baseline.json
+          results-file: self-compare.json
+          summary-file: self-compare.md
+          job-summary: "false"
+
+      # 6. The same through a glob, for a file that only this run would create.
+      - name: Refuse a baseline glob that matches the new results file
+        id: self_compare_glob
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:8123/
+          args: -d 2 -c 4
+          version: local
+          baseline: "base*.json"
+          results-file: baseline-new.json
+          summary-file: self-compare.md
+          job-summary: "false"
+
+      - name: Check both were refused before the benchmark and the baseline is intact
+        env:
+          OUTCOME: ${{ steps.self_compare.outcome }}
+          GLOB_OUTCOME: ${{ steps.self_compare_glob.outcome }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "failure"
+          test "$GLOB_OUTCOME" = "failure"
+          test ! -e self-compare.json
+          test ! -e baseline-new.json
+          test ! -e self-compare.md
+          cmp baseline.json baseline-before.json
