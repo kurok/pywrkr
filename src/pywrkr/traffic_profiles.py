@@ -351,7 +351,7 @@ class CsvProfile(TrafficProfile):
     def rate_at(self, elapsed: float, duration: float, base_rate: float) -> float:
         times, values = self._times, self._values
         # Clamp to range
-        if elapsed <= times[0]:
+        if elapsed < times[0]:
             raw = values[0]
         elif elapsed >= times[-1]:
             raw = values[-1]

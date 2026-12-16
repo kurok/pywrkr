@@ -59,6 +59,12 @@ class TestAccepted(unittest.TestCase):
         profile = _profile("time_sec,rate\n0,20\n2,80\n2,50\n2,10\n4,40\n")
         self.assertEqual(profile.rate_at(2.0, 4.0, 100.0), 10.0)
 
+    def test_a_repeated_first_time_also_takes_the_last_row(self):
+        # Before the fix the first row applied at exactly t=0.
+        profile = _profile("time_sec,rate\n0,100\n0,10\n4,50\n")
+        self.assertEqual(profile.rate_at(0.0, 4.0, 100.0), 10.0)
+        self.assertAlmostEqual(profile.rate_at(2.0, 4.0, 100.0), 30.0)
+
 
 class TestRefused(unittest.TestCase):
     def test_negative_rate(self):
