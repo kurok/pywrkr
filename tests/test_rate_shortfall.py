@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import unittest
 
-from pywrkr.config import BenchmarkConfig, Threshold, WorkerStats
+from pywrkr.config import BenchmarkConfig, WorkerStats
 from pywrkr.reporting import (
     RATE_SHORTFALL_RATIO,
     build_results_dict,
