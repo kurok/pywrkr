@@ -1,10 +1,16 @@
 name: Build and Push Docker Image
 
+# A release is published from its tag, not from the release event: the Auto
+# Release workflow creates the release with GITHUB_TOKEN, and such a release
+# starts no other workflow.
+
 on:
-  release:
-    types: [published]
   push:
     branches: [main]
+    # Full versions only, so moving a major tag such as v2 builds nothing.
+    # GitHub does not apply the path filter below to a tag push.
+    tags:
+      - "v*.*.*"
     paths:
       - "Dockerfile"
       - "requirements-image.txt"

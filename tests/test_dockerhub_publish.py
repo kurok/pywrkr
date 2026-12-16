@@ -91,6 +91,19 @@ def test_a_pull_request_still_never_reaches_the_docker_hub_login(workflow):
     )
 
 
+def test_a_version_tag_publishes_the_image(workflow):
+    """Auto Release uses GITHUB_TOKEN, whose release event starts no workflow."""
+    on = workflow["on"]
+    assert on["push"]["tags"] == ["v*.*.*"]
+    # A release made by hand pushes its tag too, so this event would build twice.
+    assert "release" not in on
+    # Pushes to main must keep publishing: `tags` alone would switch them off.
+    assert on["push"]["branches"] == ["main"]
+    tags = _step(workflow, "build-and-push", "Extract metadata (tags, labels)")["with"]["tags"]
+    assert "type=semver,pattern={{version}}" in tags
+    assert "type=semver,pattern={{major}}.{{minor}}" in tags
+
+
 def test_the_workflow_can_be_run_by_hand_with_a_tag(workflow):
     on = workflow["on"]
     assert "workflow_dispatch" in on

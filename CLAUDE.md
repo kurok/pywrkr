@@ -114,8 +114,8 @@ Coverage uploads to Codecov from the Ubuntu/3.14 job.
 ### Container image publishing
 
 `.github/workflows/docker-publish.yml` builds the image and pushes it to **GitHub Container Registry**
-(`ghcr.io/kurok/pywrkr`) and to **Docker Hub** (`docker.io/ryabikov/pywrkr`). It runs on a release,
-on pushes to `main` that touch the image, and on `workflow_dispatch` (the optional `tag` input
+(`ghcr.io/kurok/pywrkr`) and to **Docker Hub** (`docker.io/ryabikov/pywrkr`). It runs on a
+`vX.Y.Z` tag push, on pushes to `main` that touch the image, and on `workflow_dispatch` (the optional `tag` input
 publishes an extra tag). Pull requests build the image and check it, but push nothing, and the job
 that pushes never runs for a pull request — so a pull request's Dockerfile is never built while a
 write-scoped token is in reach.
