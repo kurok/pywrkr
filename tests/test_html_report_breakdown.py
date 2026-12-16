@@ -62,8 +62,8 @@ def _card(html: str) -> str:
 
 
 def _table(html: str) -> dict[str, list[str]]:
-    rows = re.findall(r"<tr><td>(.*?)</td>((?:<td>.*?</td>)+)</tr>", _card(html), re.S)
-    return {name: re.findall(r"<td>(.*?)</td>", cells) for name, cells in rows}
+    rows = re.findall(r"<tr><td>([^<]*)</td>((?:<td>[^<]*</td>)+)</tr>", _card(html))
+    return {name: re.findall(r"<td>([^<]*)</td>", cells) for name, cells in rows}
 
 
 def _terminal_rows(text: str) -> dict[str, list[str]]:
