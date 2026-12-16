@@ -341,13 +341,20 @@ def _autofind_lines(results: dict) -> list[str]:
             verdict = "not measured"
         else:
             verdict = "pass" if step.get("passed") else "**fail**"
+        # A step with no latency samples carries placeholder zeros, not
+        # measurements: show a dash rather than "0.00us".
+        measured = step.get("measured") is not False
+
+        def _latency(key: str) -> str:
+            return format_value(step.get(key) if measured else None, _SECONDS)
+
         lines.append(
             "| {users} | {rps} | {p50} | {p95} | {p99} | {err} | {verdict} |".format(
                 users=users,
                 rps=format_value(step.get("rps"), _RATE),
-                p50=format_value(step.get("p50"), _SECONDS),
-                p95=format_value(step.get("p95"), _SECONDS),
-                p99=format_value(step.get("p99"), _SECONDS),
+                p50=_latency("p50"),
+                p95=_latency("p95"),
+                p99=_latency("p99"),
                 err=format_value(step.get("error_rate"), _PERCENT),
                 verdict=verdict,
             )
