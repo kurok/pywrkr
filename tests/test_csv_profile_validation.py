@@ -14,7 +14,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from unittest import mock
+from unittest.mock import patch
 
 from pywrkr import main as pywrkr_main
 from pywrkr.distributed import _deserialize_traffic_profile
@@ -160,7 +160,7 @@ class TestCliSurface(unittest.TestCase):
             ]
             err = io.StringIO()
             with (
-                mock.patch.object(sys, "argv", argv),
+                patch.object(sys, "argv", argv),
                 contextlib.redirect_stderr(err),
                 self.assertRaises(SystemExit) as ctx,
             ):
