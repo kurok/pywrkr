@@ -240,7 +240,11 @@ class CsvProfile(TrafficProfile):
                                  "multiplier" or "factor")
 
     Between data points the rate is linearly interpolated.  Before the first
-    point and after the last, the nearest value is held.
+    point and after the last, the nearest value is held.  A repeated time is a
+    step: the rate is interpolated toward the first row of that time until the
+    time is reached, and from then on the last row of that time applies (any
+    rows between them are ignored).  Times and values must be finite and
+    values non-negative.
     """
 
     name = "csv"
@@ -268,6 +272,8 @@ class CsvProfile(TrafficProfile):
         profile._is_multiplier = is_multiplier
         if not profile._times:
             raise ValueError("CSV traffic profile has no data points")
+        for n, (t, v) in enumerate(zip(profile._times, profile._values), start=1):
+            profile._check_point(filepath, n, t, v)
         return profile
 
     @property
@@ -279,6 +285,28 @@ class CsvProfile(TrafficProfile):
     def is_multiplier(self) -> bool:
         """True when the CSV's second column scales base_rate rather than setting it."""
         return self._is_multiplier
+
+    def _check_point(self, source: str, line: int, t: float, v: float) -> None:
+        """Refuse a time or value the profile cannot apply.
+
+        A negative rate or multiplier is a data error that would otherwise act
+        like "send nothing for that phase". NaN and infinity are worse: NaN
+        switches the rate limiter off and infinity removes the limit. Used by
+        _load (line = CSV line) and from_points (line = point number).
+        """
+        what = "multiplier" if self._is_multiplier else "rate"
+        if not math.isfinite(t):
+            raise ValueError(
+                f"CSV traffic profile time must be finite ({source}, line {line}): {t:g}"
+            )
+        if not math.isfinite(v):
+            raise ValueError(
+                f"CSV traffic profile {what} must be finite ({source}, line {line}): {v:g}"
+            )
+        if v < 0:
+            raise ValueError(
+                f"CSV traffic profile {what} must not be negative ({source}, line {line}): {v:g}"
+            )
 
     def _load(self, filepath: str) -> None:
         """Load and parse CSV data points from file."""
@@ -306,6 +334,7 @@ class CsvProfile(TrafficProfile):
                 raise ValueError(
                     f"Invalid numeric value in CSV traffic profile {filepath} (line {i}): {row!r}"
                 ) from e
+            self._check_point(filepath, i, t, v)
             self._times.append(t)
             self._values.append(v)
 
@@ -322,7 +351,7 @@ class CsvProfile(TrafficProfile):
     def rate_at(self, elapsed: float, duration: float, base_rate: float) -> float:
         times, values = self._times, self._values
         # Clamp to range
-        if elapsed <= times[0]:
+        if elapsed < times[0]:
             raw = values[0]
         elif elapsed >= times[-1]:
             raw = values[-1]
@@ -345,7 +374,8 @@ class CsvProfile(TrafficProfile):
 
     def describe(self) -> str:
         mode = "multiplier" if self._is_multiplier else "absolute RPS"
-        return f"csv ({self.filepath}, {len(self._times)} points, {mode})"
+        count = len(self._times)
+        return f"csv ({self.filepath}, {count} point{'' if count == 1 else 's'}, {mode})"
 
 
 # Built-in profile registry
