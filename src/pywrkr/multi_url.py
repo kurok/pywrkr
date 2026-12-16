@@ -136,6 +136,11 @@ def _per_endpoint_path(path: str | None, index: int) -> str | None:
     """
     if not path:
         return None
+    # A directory (trailing separator or existing) has no name to number: keep
+    # it, so the write fails as in single-URL mode instead of writing a sibling.
+    seps = {os.sep, "/"} | ({os.altsep} if os.altsep else set())
+    if path.endswith(tuple(seps)) or os.path.isdir(path):
+        return path
     out = pathlib.Path(path)
     return str(out.with_name(f"{out.stem}-{index}{out.suffix}"))
 

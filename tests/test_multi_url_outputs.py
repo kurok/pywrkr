@@ -8,9 +8,11 @@ once, combined) described all of them.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
-import pathlib
+import json
+import os
 import re
 import unittest
 
@@ -36,69 +38,66 @@ class TestPerEndpointPath(unittest.TestCase):
     def test_none_stays_none(self):
         self.assertIsNone(_per_endpoint_path(None, 1))
 
+    def test_trailing_separator_unchanged(self):
+        self.assertEqual(_per_endpoint_path("out/reports/", 1), "out/reports/")
+        self.assertEqual(_per_endpoint_path("out/reports" + os.sep, 2), "out/reports" + os.sep)
+        if os.altsep:
+            self.assertEqual(
+                _per_endpoint_path("out\\reports" + os.altsep, 1), "out\\reports" + os.altsep
+            )
 
-class TestMultiUrlWritesEveryEndpoint(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, tmpdir, entries):
+
+def _run(tmp_path, count):
+    """Run ``count`` endpoints against a local server, with all outputs under tmp_path."""
+
+    async def go():
         async def handler(request):
             return web.Response(text="ok")
 
         app = web.Application()
         app.router.add_get("/", handler)
         async with TestServer(app) as server:
-            url_entries = [UrlEntry(url=f"http://127.0.0.1:{server.port}/") for _ in entries]
+            url_entries = [UrlEntry(url=f"http://127.0.0.1:{server.port}/") for _ in range(count)]
             config = BenchmarkConfig(
                 url=url_entries[0].url,
                 connections=1,
                 duration=0.4,
-                json_output=str(tmpdir / "r.json"),
-                html_report=str(tmpdir / "r.html"),
-                csv_output=str(tmpdir / "r.csv"),
+                json_output=str(tmp_path / "r.json"),
+                html_report=str(tmp_path / "r.html"),
+                csv_output=str(tmp_path / "r.csv"),
             )
             # The reporting (and with it every output file) is skipped entirely
             # when _quiet is set, so the run must be allowed to report; its
             # stdout is swallowed instead.
-            sink = io.StringIO()
-            with contextlib.redirect_stdout(sink):
+            with contextlib.redirect_stdout(io.StringIO()):
                 await run_multi_url(url_entries, config)
-            self.report = sink.getvalue()
-            return url_entries
 
-    async def test_two_endpoints_write_two_reports(self):
-        import tempfile
+    asyncio.run(go())
 
-        with tempfile.TemporaryDirectory() as d:
-            tmpdir = pathlib.Path(d)
-            await self._run(tmpdir, [1, 2])
-            html = sorted(p.name for p in tmpdir.glob("r*.html"))
-            csv = sorted(p.name for p in tmpdir.glob("r*.csv"))
-            self.assertEqual(html, ["r-1.html", "r-2.html"])
-            self.assertEqual(csv, ["r-1.csv", "r-2.csv"])
-            # The combined JSON is still written once, as before.
-            self.assertTrue((tmpdir / "r.json").exists())
 
-    async def test_two_endpoints_report_their_own_totals(self):
-        import json
-        import tempfile
+def test_two_endpoints_write_two_reports(tmp_path):
+    _run(tmp_path, 2)
+    assert sorted(p.name for p in tmp_path.glob("r*.html")) == ["r-1.html", "r-2.html"]
+    assert sorted(p.name for p in tmp_path.glob("r*.csv")) == ["r-1.csv", "r-2.csv"]
+    # The combined JSON is still written once, as before.
+    assert (tmp_path / "r.json").exists()
 
-        with tempfile.TemporaryDirectory() as d:
-            tmpdir = pathlib.Path(d)
-            await self._run(tmpdir, [1, 2])
-            totals = []
-            for name in ("r-1.html", "r-2.html"):
-                text = re.sub(r"<[^>]+>", " ", (tmpdir / name).read_text())
-                match = re.search(r"Total Requests (\d+)", re.sub(r"\s+", " ", text))
-                self.assertIsNotNone(match, f"{name} has no total")
-                totals.append(int(match.group(1)))
-            self.assertTrue(all(t > 0 for t in totals))
-            combined = json.loads((tmpdir / "r.json").read_text())
-            self.assertEqual(sum(totals), combined["total_requests"])
 
-    async def test_single_endpoint_keeps_the_given_path(self):
-        import tempfile
+def test_two_endpoints_report_their_own_totals(tmp_path):
+    _run(tmp_path, 2)
+    totals = []
+    for name in ("r-1.html", "r-2.html"):
+        text = re.sub(r"<[^>]+>", " ", (tmp_path / name).read_text())
+        match = re.search(r"Total Requests ([\d,]+)", re.sub(r"\s+", " ", text))
+        assert match is not None, f"{name} has no total"
+        totals.append(int(match.group(1).replace(",", "")))
+    assert all(t > 0 for t in totals)
+    combined = json.loads((tmp_path / "r.json").read_text())
+    assert sum(totals) == combined["total_requests"]
 
-        with tempfile.TemporaryDirectory() as d:
-            tmpdir = pathlib.Path(d)
-            await self._run(tmpdir, [1])
-            self.assertTrue((tmpdir / "r.html").exists())
-            self.assertTrue((tmpdir / "r.csv").exists())
-            self.assertEqual(list(tmpdir.glob("r-*.html")), [])
+
+def test_single_endpoint_keeps_the_given_path(tmp_path):
+    _run(tmp_path, 1)
+    assert (tmp_path / "r.html").exists()
+    assert (tmp_path / "r.csv").exists()
+    assert list(tmp_path.glob("r-*.html")) == []
