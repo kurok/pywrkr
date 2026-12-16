@@ -118,6 +118,11 @@ outputs:
       "pass", "threshold", "regression", "export-failed", "usage-error" (the
       summary command line or its inputs were invalid, exit 64), or "error".
     value: ${{ steps.summary.outputs.verdict }}
+  summary-exit-code:
+    description: >-
+      Exit code of `pywrkr summary` (0 pass, 2 threshold, 3 regression, 4
+      export failed, 64 invalid command line or inputs).
+    value: ${{ steps.summary.outputs.summary-exit-code }}
 
 # No `uses:` anywhere below. A composite action inherits its dependencies to
 # every repository that consumes it, so this one installs pywrkr into a private
@@ -219,11 +224,17 @@ runs:
           done <<< "$FAIL_ON"
         fi
 
+        # pywrkr does not create the folder of --output. A failure here is left
+        # for pywrkr, and then for the Verdict step, to report.
+        mkdir -p -- "$(dirname -- "$SUMMARY_FILE")" || true
+
         set +e
         "${CMD[@]}"
         RC=$?
         set -e
 
+        # Outputs and verdict first: nothing after this point may stop them
+        # from being written, or the Verdict step has nothing to report.
         echo "summary-file=$SUMMARY_FILE" >> "$GITHUB_OUTPUT"
         echo "summary-exit-code=$RC" >> "$GITHUB_OUTPUT"
         case "$RC" in
@@ -236,15 +247,47 @@ runs:
         esac
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
 
+        # pywrkr writes no file when it refuses its input (exit 64). The steps
+        # below cat and comment this file, so write the reason ourselves: a
+        # missing file failed the job in "Job summary", which skipped the Verdict
+        # step and hid both the reason and soft-fail (#476). Best effort: the
+        # folder may not exist, and failing here would hide the verdict again.
+        # A file left by an earlier call is not this run's report, so the exit
+        # code decides whether pywrkr wrote one. Do not delete the file before
+        # the run: it may also be the results file or a baseline.
+        case "$RC" in 0|2|3|4) WROTE=1 ;; *) WROTE=0 ;; esac
+        if [ "$WROTE" = 0 ] || [ ! -s "$SUMMARY_FILE" ]; then
+          {
+            echo "## $TITLE"
+            echo
+            case "$RC" in
+              64)
+                echo "pywrkr summary rejected its command line or inputs (exit 64); no report was produced."
+                echo
+                echo "Check the \`thresholds\`, \`baseline\` and \`fail-on\` inputs and that the results file is a single run."
+                ;;
+              *)
+                echo "pywrkr summary produced no report (exit $RC)."
+                ;;
+            esac
+          } > "$SUMMARY_FILE" || true
+        fi
+
     - name: Job summary
-      if: ${{ inputs.job-summary == 'true' }}
+      if: ${{ !cancelled() && inputs.job-summary == 'true' && steps.summary.outputs.summary-file != '' }}
       shell: bash
       env:
         SUMMARY_FILE: ${{ steps.summary.outputs.summary-file }}
-      run: cat "$SUMMARY_FILE" >> "$GITHUB_STEP_SUMMARY"
+      run: |
+        set -euo pipefail
+        if [ -s "$SUMMARY_FILE" ]; then
+          cat "$SUMMARY_FILE" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "pywrkr produced no summary for this run." >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Comment on the pull request
-      if: ${{ inputs.comment-pr == 'true' && github.event.pull_request.number }}
+      if: ${{ !cancelled() && inputs.comment-pr == 'true' && github.event.pull_request.number && steps.summary.outputs.summary-file != '' }}
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -256,6 +299,8 @@ runs:
         "$PYWRKR_PY" "$ACTION_PATH/action/pr_comment.py"
 
     - name: Verdict
+      # Always, so a failure above cannot hide the reason or bypass soft-fail.
+      if: ${{ !cancelled() }}
       shell: bash
       env:
         SOFT_FAIL: ${{ inputs.soft-fail }}
@@ -264,6 +309,12 @@ runs:
         SUMMARY_RC: ${{ steps.summary.outputs.summary-exit-code }}
       run: |
         set -euo pipefail
+        if [ -z "$VERDICT" ]; then
+          # An earlier step (install, benchmark) failed, so summary never ran.
+          # Whatever soft-fail says, the action has already failed.
+          echo "::error::The pywrkr benchmark did not complete, so there is no result to report; see the error above."
+          exit 1
+        fi
         case "$VERDICT" in
           pass)       echo "All checks passed." ;;
           threshold)  echo "::error::A pywrkr threshold was breached." ;;

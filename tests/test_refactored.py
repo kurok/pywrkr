@@ -593,7 +593,9 @@ class TestDistributedSerialization(unittest.TestCase):
         #   on the wire. Scenario `ws:` steps DO travel -- see
         #   _serialize_scenario_step -- so a mixed HTTP/WS scenario is
         #   unaffected. See TestWebSocketNotDistributed.
-        EXCLUDED = {"_quiet", "traffic_profile", "websocket"}
+        # - rate_nodes: set by the master on its own report config from the
+        #   number of workers that reported; a worker judges only itself
+        EXCLUDED = {"_quiet", "traffic_profile", "websocket", "rate_nodes"}
 
         config_fields = {f.name for f in fields(BenchmarkConfig)} - EXCLUDED
         serialized_keys = set(_serialize_config(BenchmarkConfig(url="http://localhost/")).keys())

@@ -702,9 +702,9 @@ class TestActionDefinition(unittest.TestCase):
             if "steps.summary.outputs." in spec["value"]
         }
         # Everything the summary step promises must actually be emitted, other
-        # than the two values the YAML computes for itself.
+        # than the values the YAML computes for itself.
         self.assertTrue(
-            (referenced - {"verdict", "summary-file"}).issubset(emitted),
+            (referenced - {"verdict", "summary-file", "summary-exit-code"}).issubset(emitted),
             f"action.yml references outputs pywrkr never writes: {referenced - emitted}",
         )
 
