@@ -177,7 +177,7 @@ class TestResultsDict(unittest.TestCase):
         self.assertEqual(results["target_rps"], 100.0)
         self.assertAlmostEqual(results["rate_achieved"], 50.0)
         verdict = results["rate_verdict"]
-        self.assertTrue(verdict["passed"] is False)
+        self.assertIs(verdict["passed"], False)
         self.assertAlmostEqual(verdict["shortfall_pct"], 50.0)
         self.assertAlmostEqual(verdict["target_rps"], 100.0)
         self.assertAlmostEqual(verdict["achieved_rps"], 50.0)

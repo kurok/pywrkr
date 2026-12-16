@@ -2889,6 +2889,7 @@ def _print_console_results(
     if stats.template_errors:
         print(f"  Template Errors:   {stats.template_errors:,}", file=out)
     print(f"  Requests/sec:      {rps:,.2f}", file=out)
+    verdict: RateVerdict | None = None
     if config.rate is not None:
         verdict = rate_verdict(
             config,
@@ -2926,7 +2927,7 @@ def _print_console_results(
         print(f"  Wire Body:         {_format_wire_bytes(stats)}", file=out)
     # After the numbers, not between them: a shortfall warning inside the block
     # split Target/Actual from Transfer (#451 review).
-    if config.rate is not None and verdict is not None and not verdict.passed:
+    if verdict is not None and not verdict.passed:
         print(_format_rate_warning(verdict, config), file=out)
 
     if stats.ws is not None:
