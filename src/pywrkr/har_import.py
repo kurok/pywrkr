@@ -1178,7 +1178,8 @@ def convert_har(
 
     as_scenario = output_format == "scenario"
     _warn_on_credentials(filtered, config, include_bodies=as_scenario, include_headers=as_scenario)
-    if config.preserve_headers:
+    if config.preserve_headers and as_scenario:
+        # A url-file carries no headers, so "skipped" would be misleading there.
         _warn_on_skipped_headers(filtered, config)
 
     scenario_name = name or os.path.splitext(os.path.basename(har_path))[0]

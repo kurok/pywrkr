@@ -363,6 +363,14 @@ class TestCliPreserveHeaders(unittest.TestCase):
         self.assertNotIn("SECRETSID123", stderr)
         self.assertNotIn("Mozilla", stderr)
 
+    def test_url_file_output_reports_no_skipped_headers(self):
+        # A url-file carries no headers at all, so no list of "skipped" ones.
+        with tempfile.TemporaryDirectory() as d:
+            har = _write_har(pathlib.Path(d) / "rec.har", BROWSER_HEADERS)
+            out = str(pathlib.Path(d) / "urls.txt")
+            _, stderr = _cli([har, "--preserve-headers", "--format", "url-file", "-o", out])
+        self.assertNotIn("Skipped", stderr)
+
     def test_without_preserve_headers_cookie_is_not_written(self):
         with tempfile.TemporaryDirectory() as d:
             har = _write_har(pathlib.Path(d) / "rec.har", BROWSER_HEADERS)
