@@ -39,7 +39,7 @@ def _config(*exprs: str, **kw) -> BenchmarkConfig:
 
 def _card(html: str) -> str:
     """The SLO card's markup, or '' when absent."""
-    m = re.search(r'<div class="chart-card full slo-card".*?</div>\s*</div>', html, re.S)
+    m = re.search(r'<div class="chart-card full slo-card".*?Thresholds: [A-Z ]+</p>', html, re.S)
     return m.group(0) if m else ""
 
 
@@ -190,6 +190,16 @@ class TestCallers:
         assert print_results(_stats(), DURATION, 4, 0.0, config, file=out)
         html = path.read_text()
         assert [r[2] for r in _rows(html)] == ["PASS", "FAIL"]
+
+    def test_print_results_passes_the_gates_own_verdicts(self, tmp_path):
+        """The file shows what the gate decided, not a second evaluation of it."""
+        path = tmp_path / "r.html"
+        config = _config("p95 < 5s", html_report=str(path))
+        verdicts = [(config.thresholds[0], 0.0123, False)]
+        print_results(
+            _stats(), DURATION, 4, 0.0, config, file=io.StringIO(), threshold_results=verdicts
+        )
+        assert _rows(path.read_text()) == [("p95 &lt; 5s", "12.30ms", "FAIL")]
 
     def test_fallback_evaluation_equals_the_gates_verdicts(self, tmp_path):
         """The distributed master calls print_results without verdicts."""

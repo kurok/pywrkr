@@ -153,6 +153,96 @@ def aggregate_breakdowns(breakdowns: list[LatencyBreakdown]) -> dict:
     return result
 
 
+#: The breakdown phases, in display order, with their labels. The terminal and
+#: the HTML report both read this, so the two cannot name them differently.
+BREAKDOWN_PHASES: "tuple[tuple[str, str], ...]" = (
+    ("dns", "DNS Lookup"),
+    ("connect", "TCP Connect"),
+    ("tls", "TLS Handshake"),
+    ("ttfb", "TTFB"),
+    ("transfer", "Transfer"),
+    ("total", "Total"),
+)
+#: Phases that exist only on a request that opened a connection.
+_CONNECTION_PHASES = ("dns", "connect", "tls")
+BREAKDOWN_NA = "n/a"
+BREAKDOWN_NO_REUSE_TEXT = "not observable on this backend"
+BREAKDOWN_TLS_NOTE = "TCP Connect includes the TLS handshake."
+
+
+class BreakdownRow(NamedTuple):
+    """One phase of the latency breakdown, as the strings both reports show."""
+
+    phase: str
+    label: str
+    measured: bool
+    avg: str
+    min: str
+    p50: str
+    p95: str
+    max: str
+
+
+def breakdown_phase_measured(agg: dict, phase: str) -> bool:
+    """True when *phase* has data in the aggregate.
+
+    A phase missing from *agg* was not observable (HTTP/2, no body read). A DNS,
+    connect or TLS phase whose maximum is 0 was seen by no sampled request, as
+    on a run that only reused connections; a ``0.00us`` there would read as a
+    measured, instant phase.
+    """
+    data = agg.get(phase)
+    if not data:
+        return False
+    return not (phase in _CONNECTION_PHASES and data["max"] == 0)
+
+
+def breakdown_rows(agg: dict, include_missing: bool = False) -> list[BreakdownRow]:
+    """The breakdown phases of an :func:`aggregate_breakdowns` result, formatted.
+
+    Values come from the unrounded aggregate (the ``--json`` file rounds to six
+    places, which can change the formatted unit). A phase that was not measured
+    has ``n/a`` in every column. Phases missing from *agg* are left out unless
+    *include_missing* is set.
+    """
+    rows: list[BreakdownRow] = []
+    for phase, label in BREAKDOWN_PHASES:
+        if phase not in agg and not include_missing:
+            continue
+        if not breakdown_phase_measured(agg, phase):
+            rows.append(BreakdownRow(phase, label, False, *([BREAKDOWN_NA] * 5)))
+            continue
+        d = agg[phase]
+        rows.append(
+            BreakdownRow(
+                phase,
+                label,
+                True,
+                format_duration(d["avg"]),
+                format_duration(d["min"]),
+                format_duration(d["p50"]),
+                format_duration(d["p95"]),
+                format_duration(d["max"]),
+            )
+        )
+    return rows
+
+
+def breakdown_notes(agg: dict, url: str) -> list[str]:
+    """Notes that explain a reading of the breakdown.
+
+    aiohttp reports TCP connect and TLS as one step, so ``tls`` is always zero
+    and, on an https or wss target, the connect time includes the handshake.
+    """
+    if (
+        breakdown_phase_measured(agg, "connect")
+        and not breakdown_phase_measured(agg, "tls")
+        and urlparse(url).scheme.lower() in ("https", "wss")
+    ):
+        return [BREAKDOWN_TLS_NOTE]
+    return []
+
+
 # ---------------------------------------------------------------------------
 # Template loader
 # ---------------------------------------------------------------------------
@@ -1343,11 +1433,9 @@ def generate_gatling_html_report(
             sc_colors.append(STATUS_COLOR_5XX)
 
     # -- Latency breakdown --
-    bd = results.get("latency_breakdown", {})
-    bd_phases = ["dns", "connect", "tls", "ttfb", "transfer"]
-    bd_labels = ["DNS", "Connect", "TLS", "TTFB", "Transfer"]
-    bd_values = [round(bd.get(p, {}).get("avg", 0) * 1000, 2) for p in bd_phases]
-    has_breakdown = any(v > 0 for v in bd_values)
+    # The unrounded aggregate, the one the terminal prints from; the results
+    # dict rounds to six places, which can change a value's unit.
+    bd_agg = aggregate_breakdowns(stats.breakdowns) if stats.breakdowns else {}
 
     # -- Error rate --
     error_rate = (stats.errors / stats.total_requests * 100) if stats.total_requests else 0
@@ -1392,24 +1480,10 @@ def generate_gatling_html_report(
         max_labels=20,
     )
     sc_svg = donut_chart(sc_labels, [float(v) for v in sc_values], sc_colors)
-    bd_svg = (
-        bar_chart(
-            bd_labels,
-            bd_values,
-            [COLOR_BLUE, COLOR_GREEN, COLOR_PURPLE, COLOR_ORANGE, COLOR_CYAN],
-            x_title="Time (ms)",
-            horizontal=True,
-            unit=" ms",
-        )
-        if has_breakdown
-        else ""
-    )
-
     # Pre-compute conditional CSS classes and display values
     errors_class = "red" if stats.errors else "green"
     p95_class = "yellow" if percentiles.get("p95", 0) > 1 else ""
     p99_class = "red" if percentiles.get("p99", 0) > 2 else ""
-    bd_card_display = "display:block" if has_breakdown else "display:none"
 
     # Pre-render error table HTML
     error_table_html = ""
@@ -1506,8 +1580,7 @@ def generate_gatling_html_report(
         "pct_svg": pct_svg,
         "rps_svg": rps_svg,
         "sc_svg": sc_svg,
-        "bd_svg": bd_svg,
-        "bd_card_display": bd_card_display,
+        "breakdown_html": _breakdown_html(bd_agg, config.url if config else ""),
         "error_table_html": error_table_html,
     }
 
@@ -1667,6 +1740,75 @@ def _thresholds_html(
         "  </div>\n"
         f"{note_html}"
         f'  <p class="slo-summary {summary_class}">Thresholds: {summary}</p>\n'
+        "</div>"
+    )
+
+
+_BREAKDOWN_CHART_COLORS = {
+    "dns": COLOR_BLUE,
+    "connect": COLOR_GREEN,
+    "tls": COLOR_PURPLE,
+    "ttfb": COLOR_ORANGE,
+    "transfer": COLOR_CYAN,
+}
+_BREAKDOWN_CHART_LABELS = {
+    "dns": "DNS",
+    "connect": "Connect",
+    "tls": "TLS",
+    "ttfb": "TTFB",
+    "transfer": "Transfer",
+}
+
+
+def _breakdown_html(agg: dict, url: str) -> str:
+    """Render the Latency Breakdown card: a chart of averages and the full table.
+
+    Empty when no breakdown was recorded. Phases that were not measured are left
+    out of the chart and read ``n/a`` in the table, as in the terminal.
+    """
+    if not agg:
+        return ""
+    esc = _html_escape
+    rows = breakdown_rows(agg, include_missing=True)
+    labels, values, colors = [], [], []
+    for row in rows:
+        if row.measured and row.phase in _BREAKDOWN_CHART_COLORS:
+            labels.append(_BREAKDOWN_CHART_LABELS[row.phase])
+            values.append(round(agg[row.phase]["avg"] * 1000, 2))
+            colors.append(_BREAKDOWN_CHART_COLORS[row.phase])
+    chart = (
+        bar_chart(labels, values, colors, x_title="Time (ms)", horizontal=True, unit=" ms")
+        if labels
+        else ""
+    )
+    body = "\n    ".join(
+        "<tr>"
+        f"<td>{esc(r.label)}</td><td>{esc(r.avg)}</td><td>{esc(r.min)}</td>"
+        f"<td>{esc(r.p50)}</td><td>{esc(r.p95)}</td><td>{esc(r.max)}</td>"
+        "</tr>"
+        for r in rows
+    )
+    if "new_connections" in agg:
+        reuse = (
+            f"New connections: {agg['new_connections']:,} &middot; "
+            f"Reused connections: {agg['reused_connections']:,}"
+        )
+    else:
+        reuse = f"Connection reuse: {esc(BREAKDOWN_NO_REUSE_TEXT)}"
+    notes = "".join(f'  <p class="note">Note: {esc(n)}</p>\n' for n in breakdown_notes(agg, url))
+    return (
+        '<div class="chart-card full" id="bdCard">\n'
+        "  <h3>Latency Breakdown (avg)</h3>\n"
+        f"  {chart}\n"
+        '  <div class="table-scroll">\n'
+        '  <table class="errors-table">\n'
+        "    <tr><th>Phase</th><th>Avg</th><th>Min</th><th>p50</th><th>p95</th>"
+        "<th>Max</th></tr>\n"
+        f"    {body}\n"
+        "  </table>\n"
+        "  </div>\n"
+        f'  <p class="note">{reuse}</p>\n'
+        f"{notes}"
         "</div>"
     )
 
@@ -2710,32 +2852,22 @@ def _print_console_results(
         print(f"\n{'=' * 70}", file=out)
         print("  LATENCY BREAKDOWN (averages)", file=out)
         print(f"{'=' * 70}", file=out)
-        for phase, label in [
-            ("dns", "DNS Lookup"),
-            ("connect", "TCP Connect"),
-            ("tls", "TLS Handshake"),
-            ("ttfb", "TTFB"),
-            ("transfer", "Transfer"),
-            ("total", "Total"),
-        ]:
-            if phase in agg:
-                d = agg[phase]
-                print(
-                    f"    {label + ':':18s} {format_duration(d['avg']):>12}"
-                    f"  (min={format_duration(d['min'])},"
-                    f" max={format_duration(d['max'])},"
-                    f" p50={format_duration(d['p50'])},"
-                    f" p95={format_duration(d['p95'])})",
-                    file=out,
-                )
+        for row in breakdown_rows(agg):
+            head = f"    {row.label + ':':18s} {row.avg:>12}"
+            if not row.measured:
+                print(head, file=out)
+                continue
+            print(
+                f"{head}  (min={row.min}, max={row.max}, p50={row.p50}, p95={row.p95})",
+                file=out,
+            )
         if "new_connections" in agg:
             print(f"\n    New Connections:    {agg['new_connections']:,}", file=out)
             print(f"    Reused Connections: {agg['reused_connections']:,}", file=out)
         else:
-            print(
-                "\n    Connection reuse:   not observable on this backend",
-                file=out,
-            )
+            print(f"\n    Connection reuse:   {BREAKDOWN_NO_REUSE_TEXT}", file=out)
+        for note in breakdown_notes(agg, config.url):
+            print(f"\n    Note: {note}", file=out)
 
     # Negotiated protocol. Only interesting when HTTP/2 was asked for, or when
     # a run somehow saw more than one protocol.

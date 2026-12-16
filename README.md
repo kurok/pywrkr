@@ -428,7 +428,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--rate` | Target requests per second (constant rate mode) |
 | | `--rate-ramp` | Linearly ramp rate from `--rate` to this value over the duration |
 | | `--traffic-profile` | Traffic shaping profile: `sine`, `step`, `sawtooth`, `square`, `spike`, `business-hours`, or `csv:file.csv` |
-| | `--html-report` | Generate interactive Gatling-style HTML report to file |
+| | `--html-report` | Generate interactive Gatling-style HTML report to file: run details, an SLO Thresholds card (PASS/FAIL per `--threshold`, as in the terminal and `--json`), charts, and with `--latency-breakdown` a per-phase table. With `--url-file` it covers only the last endpoint, so its verdicts are not those of the whole run |
 | | `--live` | Live TUI dashboard during benchmark (requires `pywrkr[tui]`) |
 | | `--scenario` | Path to JSON/YAML scenario file for scripted multi-step requests (supports `extract` + `${var}` correlation) |
 | | `--latency-breakdown` | Show detailed per-phase latency breakdown (DNS, TCP, TLS, TTFB, transfer) |
@@ -1715,21 +1715,36 @@ Output includes averages with min/max/p50/p95 for each phase:
 ======================================================================
   LATENCY BREAKDOWN (averages)
 ======================================================================
-    DNS Lookup:          2.15ms  (min=1.20ms, max=5.30ms, p50=2.00ms, p95=4.10ms)
-    TCP Connect:        12.34ms  (min=10.00ms, max=18.50ms, p50=12.00ms, p95=16.20ms)
-    TLS Handshake:      45.67ms  (min=40.00ms, max=55.00ms, p50=45.00ms, p95=52.00ms)
-    TTFB:               89.12ms  (min=60.00ms, max=150.00ms, p50=85.00ms, p95=130.00ms)
-    Transfer:           34.56ms  (min=20.00ms, max=80.00ms, p50=30.00ms, p95=65.00ms)
-    Total:             183.84ms  (min=131.20ms, max=308.80ms, p50=174.00ms, p95=267.30ms)
+    DNS Lookup:              2.15ms  (min=1.20ms, max=5.30ms, p50=2.00ms, p95=4.10ms)
+    TCP Connect:            58.01ms  (min=50.00ms, max=73.50ms, p50=56.00ms, p95=68.20ms)
+    TLS Handshake:              n/a
+    TTFB:                   89.12ms  (min=60.00ms, max=150.00ms, p50=85.00ms, p95=130.00ms)
+    Transfer:               34.56ms  (min=20.00ms, max=80.00ms, p50=30.00ms, p95=65.00ms)
+    Total:                 183.84ms  (min=131.20ms, max=308.80ms, p50=174.00ms, p95=267.30ms)
 
     New Connections:    50
     Reused Connections: 950
+
+    Note: TCP Connect includes the TLS handshake.
 ```
+
+A phase that no sampled request measured shows `n/a`, not `0.00us`: DNS, connect and TLS are measured
+only on a request that opened a connection, so a run that reused one connection throughout has none.
+The default client (aiohttp) reports TCP connect and TLS as one step, so **TLS Handshake is always
+`n/a`** and, on an `https://` or `wss://` target, **TCP Connect includes the TLS handshake** (the
+report says so in a note). pywrkr does not estimate the TLS time. The `latency_breakdown` values in
+`--json` are unchanged: a TLS entry stays at `0.0`, and a phase that is `n/a` here has a maximum of `0`
+there.
+
+With `--html-report`, the Latency Breakdown card shows the same per-phase table (Phase, Avg, Min, p50,
+p95, Max, and the new and reused connection counts) below the chart of averages, with the same strings
+as the terminal. Phases that were not measured read `n/a` in the table and are left out of the chart,
+including the ones the HTTP/2 backend cannot observe (the terminal omits those lines).
 
 **Phases:**
 - **DNS Lookup** -- Time to resolve the hostname via DNS
 - **TCP Connect** -- Time to establish the TCP connection
-- **TLS Handshake** -- Time for TLS negotiation (HTTPS only)
+- **TLS Handshake** -- Always `n/a` with the default client, which includes TLS in TCP Connect (see above)
 - **TTFB** -- From the request headers being sent to the response headers arriving
 - **Transfer** -- From the response headers arriving to the body being fully read
 
@@ -1742,7 +1757,7 @@ latency covers that one hop, and the bytes come from the host you named. `--foll
 in to following them on either backend — at which point the 3xx disappears from the status
 distribution, the latency spans the whole chain, and the server decides which host is under test.
 
-**Connection reuse:** When keep-alive is enabled (the default), most requests reuse existing connections. For reused connections, DNS/Connect/TLS phases will be zero. The breakdown reports how many connections were new vs. reused.
+**Connection reuse:** When keep-alive is enabled (the default), most requests reuse existing connections. A reused connection records 0 for DNS/Connect/TLS, so those figures are averages over all sampled requests, and a phase no request measured shows `n/a`. The breakdown reports how many connections were new vs. reused.
 
 When `--json` is used, the breakdown data is included in the JSON output under the `latency_breakdown` key.
 
