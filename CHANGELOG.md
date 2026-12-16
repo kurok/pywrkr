@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The `--html-report` file now carries the SLO verdicts. A run with `--threshold` gets an "SLO Thresholds" card after the run details with each expression, the measured value as the terminal prints it (`not measured` when the metric could not be measured) and a PASS or FAIL status in text, then `Thresholds: ALL PASSED` or `Thresholds: SOME FAILED`, and the same percentile sample-size notes as the terminal. The verdicts are the ones in `--json` and the exit code. A run without thresholds has no card. `generate_gatling_html_report` takes a new optional `threshold_results` argument and, when it is left out, evaluates `config.thresholds` as `build_results_dict(..., include_thresholds=True)` does. (#444)
+- The `--html-report` file now carries the SLO verdicts. A run with `--threshold` gets an "SLO Thresholds" card after the run details with each expression, the measured value as the terminal prints it (`not measured` when the metric could not be measured) and a PASS or FAIL status in text, then `Thresholds: ALL PASSED` or `Thresholds: SOME FAILED`, and the same percentile sample-size notes as the terminal. The verdicts are the ones in `--json`. A run without thresholds has no card. With `--url-file` the HTML file, and so its verdicts, covers only the last endpoint (#449): use the terminal summary, `--json` or the exit code for the whole run. `generate_gatling_html_report` takes a new optional `threshold_results` argument and, when it is left out, evaluates `config.thresholds` as `build_results_dict(..., include_thresholds=True)` does. (#444)
 
 ## [4.0.1] - 2026-12-16
 
