@@ -593,10 +593,13 @@ followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`
 `max_sustainable_users` and the `steps` list. The example shows the new keys with the
 existing ones abridged.
 
-An `--autofind` file holds a load ramp, not the metrics of one run, so `compare`, `--baseline`
-(also with `--url-file`) and `summary` refuse it with exit `64` and say it is an `--autofind`
-result; this holds for files from every pywrkr version. To use those commands, save a normal run at
-the user count you chose (`-u N`, without `--autofind`).
+An `--autofind` file holds a load ramp, not the metrics of one run, so `compare` and `--baseline`
+(also with `--url-file`) refuse it with exit `64` and say it is an `--autofind` result. To use them,
+save a normal run at the user count you chose (`-u N`, without `--autofind`). `summary` renders it:
+the ramp, one row per step in run order, and the maximum sustainable user count. It exits `0` when a
+count was found, `2` when none was, and `0` for an interrupted ramp, which it reports as
+inconclusive (the run itself exits `130`, or `1` when every request failed). This holds for files
+from every pywrkr version.
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
@@ -1149,7 +1152,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `title` | `pywrkr performance report` | Heading used in the report. |
 
 Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-failed` / `usage-error` / `error`), `p50`, `p95`, `p99`,
-`rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`, `summary-exit-code` (the exit code of `pywrkr summary`). Latencies are in seconds and
+`rps`, `error-rate`, `total-requests`, `max-sustainable-users`, `results-file`, `summary-file`, `summary-exit-code` (the exit code of `pywrkr summary`). Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a
 downstream step can tell "no data" from "zero".
 
@@ -1158,6 +1161,12 @@ whole run: `p50`, `p95` and `p99` are each the highest value among the endpoints
 p50 and p99 may come from different endpoints than p95), `rps` is total requests divided by the
 summed endpoint durations, `error-rate` is total errors divided by total requests, and
 `total-requests` is the sum. `passed` is `false` when any endpoint breaches a threshold.
+
+For an `--autofind` run `max-sustainable-users` is the user count found (empty when none was, or the
+ramp was interrupted), the latencies, `rps` and `error-rate` are those of the step at that count,
+`total-requests` is the sum over the steps, and `passed` is `true` only when a count was found. The
+`thresholds` and `baseline` inputs do not apply to a ramp and fail the step (verdict `usage-error`);
+use `--max-p95` and `--max-error-rate` in `args`.
 
 ```yaml
 - uses: kurok/pywrkr@v4.0.2
@@ -1198,8 +1207,10 @@ pywrkr summary results.json \
 | `--github-output` | Append `key=value` action outputs to this file (usually `$GITHUB_OUTPUT`) |
 
 It re-reads the results file rather than re-running anything, and exits `0` / `2` / `3` on the same
-rules as the main command. An `--autofind` result file is refused with exit `64`: it has no metrics
-of one run, so save a normal run at the user count you chose (`-u N`) instead.
+rules as the main command. For an `--autofind` result file it exits `0`
+when a sustainable user count was found (or the ramp was interrupted) and `2` when none was, and
+refuses `--threshold`, `--baseline` and `--fail-on` with exit `64`: the file has no metrics of one
+run.
 
 ### WebSocket Benchmarking
 

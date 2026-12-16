@@ -695,6 +695,7 @@ class TestActionDefinition(unittest.TestCase):
     def test_the_summary_outputs_match_what_the_code_emits(self):
         """action.yml and summary_outputs() must not drift apart."""
         emitted = set(ci.summary_outputs(make_results(), []))
+        emitted |= set(ci.summary_outputs({"max_sustainable_users": 1, "steps": []}, []))
         referenced = {
             spec["value"].split("outputs.")[1].rstrip(" }")
             for spec in self.action["outputs"].values()
