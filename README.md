@@ -268,8 +268,8 @@ docker pull ghcr.io/kurok/pywrkr:latest
 docker pull docker.io/ryabikov/pywrkr:latest
 ```
 
-Both registries carry the same tags — `latest`, the release version (`3.0.0`), the minor line
-(`3.0`) and the commit (`sha-…`). Run it like the CLI:
+Both registries carry the same tags — `latest`, the release version (`4.0.0`), the minor line
+(`4.0`) and the commit (`sha-…`). Run it like the CLI:
 
 ```bash
 docker run --rm ghcr.io/kurok/pywrkr:latest https://example.com -c 10 -d 5
@@ -501,7 +501,7 @@ Use `--json results.json` to save structured results:
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "3.0.0",
+  "pywrkr_version": "4.0.0",
   "started_at": "2026-12-13T10:15:02+02:00",
   "duration_sec": 124.15,
   "connections": 300,
@@ -606,7 +606,7 @@ before a key existed simply lack it (`pywrkr compare` leaves such fields out of 
 | `2` | A `--threshold` was breached, or `--autofind` found no sustainable load (the target responded but no step passed) |
 | `3` | Baseline regression: a `--fail-on` rule fired or could not be evaluated |
 | `4` | The OpenTelemetry/Prometheus export failed on an otherwise clean run: the final export, any `--export-interval` streaming push (even if the closing push succeeded), on single-node and distributed runs alike |
-| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable or wrong schema), `--ca-bundle`, a missing output directory, a `--scenario` file, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`, `--baseline` or `summary --baseline`/`--fail-on`, or the same file for two of `--baseline`, `--save-baseline` and `--json`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
+| `64` | Invalid command line (sysexits `EX_USAGE`): a bad flag or value, a bad `--threshold`/`--fail-on` expression, or a file or path the command names that is missing or invalid (a `--baseline` that is malformed (unparseable, wrong schema, or a `step_stats` or `baseline_runs` of the wrong type), `--ca-bundle`, a missing output directory, a `--scenario` file, a HAR or OpenAPI input, `compare`/`summary` inputs, or a `--url-file` result passed to `compare`, `--baseline` or `summary --baseline`/`--fail-on`, or the same file for two of `--baseline`, `--save-baseline` and `--json`). Reported before any request is sent; this is the same for the main command and for `compare`, `summary`, `har-import` and `openapi-import` |
 | `130` | Interrupted by SIGINT or SIGTERM, in every mode (single-run, `-u`, `--url-file`, `--autofind`, WebSocket, `--master`, `--worker`). A `--master` also exits `130` when any worker reports that it was interrupted. A `--worker` exits `130` when its run was cut short by its own signal or by the master's stop request. The report and files are still written and carry `"interrupted": true`. SIGTERM gives `130` too, not `143`, so a CI job that kills a run on a timeout sees one code. A run that reaches its `-d` deadline is not interrupted |
 
 When several apply, the precedence is `2` > `3` > `1` > `4` > `0`: a failed metrics export never
@@ -980,6 +980,7 @@ was checked and passed. The JSON output marks each rule `"status": "pass"`, `"fa
 (unknown rules also have `"regressed": true`). A relative rule against a baseline of 0 is still
 evaluated: 0 to 0 is `+0.00%` and passes, and 0 to any other value is an infinite change (`+inf%` or
 `-inf%`) that fires only when it goes in the rule's direction.
+A value that is not a finite number (`NaN`, `Infinity`) counts as missing.
 
 **Output formats:** `--format markdown` produces a table ready to paste into a PR comment;
 `--format json` gives a machine-readable verdict. (On the main command the flag is
@@ -1046,6 +1047,7 @@ runs"). The files' configs are also compared with each other. A field on which t
 reported once, with each file's value and the current run's, and fails with `--strict-config`. A
 field they agree on, or that only some of them recorded, is compared with the current run as for a
 single file. A `--url-file` result in the glob is an error.
+If one of the files holds `NaN` or `Infinity` for a metric, that metric is not measured in the average.
 
 #### GitHub Action
 

@@ -27,6 +27,7 @@ from pywrkr.compare import (
     _json_payload,
     _read_document,
     compare_results,
+    malformed_result_field,
     render_report,
 )
 from pywrkr.config import BenchmarkConfig, loggable_url
@@ -120,14 +121,9 @@ def load_multi_baseline(path: str) -> dict:
         if entry["method"].upper() not in HTTP_METHODS:
             # The value is not echoed: a hand-edited file must not print arbitrary text.
             raise ResultsError(f"{path}: endpoint #{number} has an unknown HTTP method")
-        steps = entry.get("step_stats")
-        runs = entry.get("baseline_runs")
-        if (steps is not None and not isinstance(steps, dict)) or (
-            runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1)
-        ):
-            raise ResultsError(
-                f"{path}: endpoint #{number} has a malformed 'step_stats' or 'baseline_runs'"
-            )
+        malformed = malformed_result_field(entry)
+        if malformed is not None:
+            raise ResultsError(f"{path}: endpoint #{number} has a malformed {malformed!r}")
         version = entry.get("schema_version", SCHEMA_VERSION)
         if not isinstance(version, int) or version > SCHEMA_VERSION:
             raise ResultsError(

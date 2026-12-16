@@ -719,6 +719,7 @@ def test_same_file_message_does_not_claim_the_run_is_compared_with_itself() -> N
         (lambda e: e.update(method="GE\x1b[31mT"), "unknown HTTP method"),
         (lambda e: e.update(method=""), "unknown HTTP method"),
         (lambda e: e.update(step_stats=[1]), "malformed"),
+        (lambda e: e.update(step_stats={"a": 1}), "malformed"),
         (lambda e: e.update(baseline_runs="three"), "malformed"),
         (lambda e: e.update(baseline_runs=True), "malformed"),
         (lambda e: e.update(baseline_runs=float("nan")), "malformed"),
@@ -728,6 +729,7 @@ def test_same_file_message_does_not_claim_the_run_is_compared_with_itself() -> N
         "escape-in-method",
         "empty-method",
         "step-stats-list",
+        "step-stats-block-not-object",
         "runs-string",
         "runs-bool",
         "runs-nan",
@@ -766,3 +768,20 @@ def test_strict_config_lines_do_not_say_not_gated() -> None:
     assert "not gated" not in text
     assert "NEW (no baseline, fails --strict-config): GET http://h/c" in text
     assert "REMOVED (in the baseline only, fails --strict-config): GET http://h/d" in text
+
+
+# RULE (error_rate) is used because no latency noise can change its verdict: nothing fails.
+def test_nan_in_one_endpoint_fails_only_that_endpoint(target: Target, tmp_path: Path) -> None:
+    lines = [f"{target.base}/a", f"{target.base}/b"]
+    urls = urls_file(tmp_path, lines)
+    base = tmp_path / "base.json"
+    assert run_multi(urls, "--save-baseline", str(base)).returncode == 0
+
+    doc = json.loads(base.read_text())
+    doc["endpoints"][0]["total_errors"] = "@@"
+    base.write_text(json.dumps(doc).replace('"@@"', "NaN"))
+    out = tmp_path / "out.json"
+    proc = run_multi(urls, "--baseline", str(base), "--fail-on", RULE, "--json", str(out))
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "[UNKNOWN] error_rate" in proc.stdout
+    assert [e["exit_code"] for e in json.loads(out.read_text())["endpoints"]] == [3, 0]
