@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -923,6 +925,39 @@ class TestWorkflowHardening(unittest.TestCase):
         concurrency = self.workflow.get("concurrency") or {}
         self.assertTrue(concurrency.get("group"), "no concurrency group")
         self.assertTrue(concurrency.get("cancel-in-progress"))
+
+
+class TestAllChecksPassGate(unittest.TestCase):
+    """The gate job must be green only when every other job succeeded."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        path = REPO_ROOT / ".github" / "workflows" / "python-package.yml"
+        cls.jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        cls.gate = cls.jobs["all-checks-pass"]
+
+    def _run_gate(self, result: str) -> subprocess.CompletedProcess[str]:
+        needs = {"lint": {"result": "success"}, "test": {"result": result}}
+        return subprocess.run(
+            ["bash", "-c", self.gate["steps"][0]["run"]],
+            env={**os.environ, "NEEDS": json.dumps(needs)},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_it_always_runs_and_needs_every_other_job(self):
+        self.assertEqual(self.gate["if"], "always()")
+        self.assertEqual(set(self.gate["needs"]), set(self.jobs) - {"all-checks-pass"})
+
+    @unittest.skipUnless(shutil.which("jq"), "the gate script needs jq")
+    def test_only_success_passes(self):
+        self.assertEqual(self._run_gate("success").returncode, 0)
+        # "abandoned": no runner picked the job up, so its tests never ran.
+        for result in ("failure", "cancelled", "skipped", "abandoned", ""):
+            with self.subTest(result=result):
+                gate = self._run_gate(result)
+                self.assertEqual(gate.returncode, 1)
+                self.assertIn(f"did not succeed: test ({result})", gate.stdout)
 
 
 class TestWorkflowActionPinning(unittest.TestCase):
