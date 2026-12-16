@@ -2286,6 +2286,21 @@ def _run_har_import(args: argparse.Namespace) -> None:
         print(content, end="")
 
 
+def _apply_verbosity_logging(verbosity: int) -> None:
+    """Let ``-v 3`` / ``-v 4`` actually reach stderr.
+
+    The root logger is configured at WARNING so third-party libraries stay
+    quiet, and the per-request detail in the worker loop is emitted at DEBUG.
+    Without this, both levels were silently swallowed and the flag was a no-op.
+    Only the ``pywrkr`` package logger is raised, so enabling -v does not also
+    turn on aiohttp's debug log.
+    """
+    # A non-int cannot come from the CLI (check_verbosity rejects it); the guard
+    # keeps a hand-built BenchmarkConfig from raising here.
+    if isinstance(verbosity, int) and verbosity >= 3:
+        logging.getLogger("pywrkr").setLevel(logging.DEBUG)
+
+
 def main() -> None:
     """CLI entry point for pywrkr."""
     _existing_handlers = list(logging.getLogger().handlers)
@@ -2324,6 +2339,7 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
     config, args = _parse_and_validate_args(parser, args)
+    _apply_verbosity_logging(config.verbosity)
     _determine_and_run_mode(config, args)
 
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `-v 3` and `-v 4` now print the per-request detail they are documented to print. The worker loop emits those lines at `DEBUG` while the root logger is pinned at `WARNING`, so both levels were silently swallowed and the flag had no effect. Only the `pywrkr` package logger is raised, so enabling `-v` does not also switch on third-party debug logging. (#452)
+
 ## [4.0.1] - 2026-12-16
 
 Fixes the GitHub Action and the documentation. The pywrkr package code is the same as in 4.0.0.

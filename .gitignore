@@ -30,3 +30,4 @@ tfplan
 # OS
 .DS_Store
 .coverage
+.venv-test/
