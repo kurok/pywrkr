@@ -551,6 +551,9 @@ class RateLimiter:
         # 1 s in reality. See send_span(). (#475)
         self._first_release: float | None = None
         self._last_release: float | None = None
+        #: Largest gap between a slot's due time and the moment it was released:
+        #: non-zero means the caller (the client) could not keep to the schedule.
+        self._max_late: float = 0.0
         self.waits: int = 0  # how many times we actually slept
 
     def _current_rate(self, now: float) -> float:
@@ -590,13 +593,15 @@ class RateLimiter:
         if self._start_time is None:  # pragma: no cover - set with the first release
             return None
         scheduled = (self._last_time - self._start_time) + self._last_interval
-        released = (last - first) + self._last_interval
-        # The schedule is the answer while reality is within one slot of it
-        # (waking a millisecond late is not a shortfall); past that, the run took
-        # longer than the limiter asked for and that is what counts — otherwise a
-        # client-bound run (one connection, 20 requests at 100 rps) looks like it
-        # met the rate on paper (#475).
-        return scheduled if released <= scheduled + self._last_interval else released
+        # The schedule is the answer while the limiter kept to it. If a slot was
+        # released more than a slot late, the client could not keep up (one
+        # connection, 20 requests at 100 rps: the schedule says 0.2 s, the sends
+        # take 1 s) and the span the requests really took is what counts — that is
+        # the shortfall `--fail-on-rate` has to see (#475). A few milliseconds of
+        # scheduling jitter on a busy runner does not qualify.
+        if self._max_late > self._last_interval:
+            return (last - first) + self._last_interval
+        return scheduled
 
     async def _sleep(
         self,
@@ -673,6 +678,7 @@ class RateLimiter:
         # made -c 4 lose a third of a ramp (#475).
         previous = self._last_time
         self._last_time = target
+        self._max_late = max(self._max_late, max(0.0, now - target))
         # The interval this slot covered, for `scheduled_duration`.
         self._last_interval = max(target - previous, 0.0)
         wait = target - now
