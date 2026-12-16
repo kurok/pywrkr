@@ -98,6 +98,62 @@ class LiveStats:
 
 logger = logging.getLogger(__name__)
 
+# The per-request ``[v3]`` / ``[v4]`` lines (-v 3 / -v 4) go to this logger, not
+# to ``logger``, so that raising it does not also switch on every other pywrkr
+# INFO and DEBUG line.
+REQUESTS_LOGGER_NAME = "pywrkr.requests"
+request_logger = logging.getLogger(REQUESTS_LOGGER_NAME)
+_REQUESTS_LOG_FORMAT = "%(levelname)s [%(name)s] %(message)s"
+
+
+class _CurrentStderrHandler(logging.StreamHandler):  # type: ignore[type-arg]
+    """Write to whatever ``sys.stderr`` is at emit time.
+
+    A handler built with ``sys.stderr`` keeps the stream it saw at creation, so
+    rich's ``Live`` redirect (which swaps ``sys.stderr``) never catches its lines.
+    """
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self)
+
+    @property
+    def stream(self):  # type: ignore[override]
+        return sys.stderr
+
+
+def apply_verbosity_logging(verbosity: object) -> None:
+    """Make ``-v 3`` / ``-v 4`` reach stderr, and ``-v 0``-``2`` stay silent.
+
+    The per-request detail is logged at DEBUG while the root logger stays at
+    WARNING, so without this both levels print nothing. Only the
+    ``pywrkr.requests`` logger is raised (DEBUG). It then has its own stderr
+    handler (added once) and does not propagate, so a line is never printed
+    twice. A lower verbosity undoes all of that, so a second call in the same
+    process takes effect and a host's own logging gets the records again.
+    """
+    from pywrkr.reporting import _install_handler_redaction
+
+    # A non-int cannot come from the CLI (check_verbosity rejects it); the guard
+    # keeps a hand-built BenchmarkConfig from raising here.
+    detailed = isinstance(verbosity, int) and not isinstance(verbosity, bool) and verbosity >= 3
+    if not detailed:
+        # Undo a previous -v 3/-v 4 call completely, so a host's own logging
+        # (or pytest's caplog) gets these records again by propagation.
+        for h in [h for h in request_logger.handlers if isinstance(h, _CurrentStderrHandler)]:
+            request_logger.removeHandler(h)
+        request_logger.propagate = True
+        request_logger.setLevel(logging.NOTSET)
+        return
+    if not any(isinstance(h, _CurrentStderrHandler) for h in request_logger.handlers):
+        handler = _CurrentStderrHandler()
+        handler.setFormatter(logging.Formatter(_REQUESTS_LOG_FORMAT))
+        request_logger.addHandler(handler)
+    # URLs in -v 4 lines carry the target's query secrets: redact them as the
+    # main handler does.
+    _install_handler_redaction(request_logger.handlers)
+    request_logger.propagate = False
+    request_logger.setLevel(logging.DEBUG)
+
 
 # ---------------------------------------------------------------------------
 # Module-level constants
@@ -580,7 +636,7 @@ async def _execute_request(
             result.counted_error = assertion_failed
 
         if config.verbosity >= 4:
-            logger.debug(
+            request_logger.debug(
                 "%s %s %s -> %s (%dB, %s)",
                 _V4_TAG,
                 method,
@@ -590,7 +646,7 @@ async def _execute_request(
                 format_duration(latency),
             )
         elif config.verbosity >= 3:
-            logger.debug("%s %s", _V3_TAG, resp.status)
+            request_logger.debug("%s %s", _V3_TAG, resp.status)
 
     except asyncio.CancelledError:
         result.cancelled = True

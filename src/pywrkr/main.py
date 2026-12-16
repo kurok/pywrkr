@@ -95,7 +95,12 @@ from pywrkr.reporting import OutputWriteError, check_baseline_paths, parse_thres
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
-from pywrkr.workers import run_autofind, run_benchmark, run_user_simulation
+from pywrkr.workers import (
+    apply_verbosity_logging,
+    run_autofind,
+    run_benchmark,
+    run_user_simulation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +258,8 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         default=0,
         help=(
             "Verbosity level: 0=quiet (default; 1 is the same), 2=warnings, "
-            "3=status codes, 4=headers+body info (0-4)"
+            "3=status code per request, 4=method, URL, status, size, latency per "
+            "request (stderr) (0-4)"
         ),
     )
     parser.add_argument(
@@ -2324,6 +2330,7 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
     config, args = _parse_and_validate_args(parser, args)
+    apply_verbosity_logging(config.verbosity)
     _determine_and_run_mode(config, args)
 
 
