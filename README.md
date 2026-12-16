@@ -30,7 +30,7 @@ pip install pywrkr
 pywrkr https://example.com -c 10 -d 5
 ```
 
-That's it. Add `--json results.json`, `-w report.html`, `--threshold "p95<300ms"`, or `-u 1000` for virtual users when you need more — see [Quick Start](#quick-start) below.
+That's it. Add `--json results.json`, `--html-report report.html`, `--threshold "p95<300ms"`, or `-u 1000` for virtual users when you need more — see [Quick Start](#quick-start) below.
 
 > **See also:** [awesome-http-benchmark](https://github.com/denji/awesome-http-benchmark) — a curated list of HTTP(S) load & benchmarking tools (wrk, ab, k6, vegeta, …) where pywrkr fits in.
 
@@ -42,7 +42,7 @@ That's it. Add `--json results.json`, `-w report.html`, `--threshold "p95<300ms"
 - **HTTP/2** (`--http2`): protocol-representative load against modern edges, via a pluggable client backend — the negotiated protocol is reported, never assumed
 - **Per-user sessions:** each virtual user keeps its own cookie jar, so cookie-session logins work and N users look like N real clients rather than one anonymous loop
 - **Data-driven testing** (`--data`): CSV/JSON feeders with `loop`/`sequential`/`random`/`unique` strategies plus built-in generators (`${uuid()}`, `${randint()}`, `${counter()}`, …) — 1000 users with 1000 distinct payloads, not 1000 copies of one request
-- **Five benchmarking modes:**
+- **Six benchmarking modes:**
   - **Duration mode** (`-d`): wrk-style, run for N seconds
   - **Request-count mode** (`-n`): ab-style, send exactly N requests
   - **User simulation mode** (`-u`): simulate virtual users with ramp-up and think time
@@ -238,11 +238,10 @@ samples stay reachable: `result.percentiles.p95`, `result.percentiles["p99.9"]`.
 ### Stability
 
 `pywrkr.__all__` is the supported surface and is what the versioning promise covers: breaking
-changes to those names require a major release. Everything else is an implementation detail. A
-few worker internals that leaked into the package namespace before this API existed
-(`pywrkr.worker`, `pywrkr.make_url`, …) still import in 2.0 but emit a `DeprecationWarning`
-pointing at their real module (`pywrkr.workers` or `pywrkr.backends`); they will be removed in a
-future release.
+changes to those names require a major release. Everything else is an implementation detail. The
+worker internals that were once reachable from the package namespace (`pywrkr.worker`,
+`pywrkr.make_url`, …) were removed in 3.0 and now raise `AttributeError`; they live in
+`pywrkr.workers` and `pywrkr.backends`.
 
 The package ships a `py.typed` marker, so type checkers see the annotations.
 
@@ -1040,10 +1039,9 @@ mean, percentiles included: the baseline p95 is the mean of the runs' p95 values
 over all their requests. A step's `error_rate` is the exception and is pooled (total errors divided
 by total attempts), so a short run does not weigh as much as a long one. A key that only some of
 the files have (for example `p99.9`, recorded only by runs with enough samples) is averaged over
-the files that have it, and so is a step that only some of
-the runs have is averaged over the runs that have it, `step_stats.<step>.baseline_runs` records
-how many, and the output notes it (a `--fail-on` rule on such a step says "baseline from 2 of 3
-runs"). The files' configs are also compared with each other. A field on which they disagree is
+the files that have it. A step that only some of the runs have is averaged over those runs:
+`step_stats.<step>.baseline_runs` records how many, and the output notes it (a `--fail-on` rule on
+such a step says "baseline from 2 of 3 runs"). The files' configs are also compared with each other. A field on which they disagree is
 reported once, with each file's value and the current run's, and fails with `--strict-config`. A
 field they agree on, or that only some of them recorded, is compared with the current run as for a
 single file. A `--url-file` result in the glob is an error.
@@ -1052,7 +1050,7 @@ If one of the files holds `NaN` or `Infinity` for a metric, that metric is not m
 #### GitHub Action
 
 ```yaml
-- uses: kurok/pywrkr@v2
+- uses: kurok/pywrkr@v4.0.0
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1069,7 +1067,7 @@ with twenty pushes has one report, not twenty.
 Gate on a baseline instead of, or alongside, absolute thresholds:
 
 ```yaml
-- uses: kurok/pywrkr@v2
+- uses: kurok/pywrkr@v4.0.0
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1085,7 +1083,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `url` | — | Target URL. Omit only if `args` supplies its own target. |
 | `args` | `""` | Any other pywrkr flags, e.g. `-c 50 -d 30 --rate 200`. |
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
-| `baseline` | `""` | Results file or glob to compare against. |
+| `baseline` | `""` | Results file or glob to compare against. It must not name or match the `save-baseline` or `results-file` path: the Action reads it after the run, so the run would be compared with itself and always pass ([#439](https://github.com/kurok/pywrkr/issues/439)). |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
 | `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. It must not be the same file as `results-file` (exit `64`). With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
@@ -1103,7 +1101,7 @@ Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-fail
 downstream step can tell "no data" from "zero".
 
 ```yaml
-- uses: kurok/pywrkr@v2
+- uses: kurok/pywrkr@v4.0.0
   id: perf
   with: { url: http://localhost:8080/, args: -c 50 -d 30, soft-fail: "true" }
 - run: echo "p95 was ${{ steps.perf.outputs.p95 }}s at ${{ steps.perf.outputs.rps }} req/s"

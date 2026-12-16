@@ -29,6 +29,7 @@ RUN_NAMES = [
 ]
 # Keys each mode adds on top of a plain run's.
 MODE_KEYS = {
+    "threshold-check": {"thresholds"},
     "rate-limited": {"rate_limit_waits", "target_rps"},
     "traffic-profile-sine": {"rate_limit_waits", "target_rps", "traffic_profile"},
     "latency-breakdown": {"latency_breakdown"},
