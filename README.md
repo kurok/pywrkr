@@ -1083,7 +1083,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `url` | — | Target URL. Omit only if `args` supplies its own target. |
 | `args` | `""` | Any other pywrkr flags, e.g. `-c 50 -d 30 --rate 200`. |
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
-| `baseline` | `""` | Results file or glob to compare against. It must not name or match the `save-baseline` or `results-file` path: the Action reads it after the run, so the run would be compared with itself and always pass ([#439](https://github.com/kurok/pywrkr/issues/439)). |
+| `baseline` | `""` | Results file or glob to compare against. It must not name or match the `save-baseline` or `results-file` path: the Action reads it after the run, so the run would be compared with itself. The step fails before any request when it does. |
 | `fail-on` | `""` | Regression rules, one per line (`p95 > +10%`). Requires `baseline`. |
 | `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. It must not be the same file as `results-file` (exit `64`). With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |

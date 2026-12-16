@@ -25,7 +25,10 @@ inputs:
     required: false
     default: ""
   baseline:
-    description: Baseline results file or glob to compare this run against.
+    description: >-
+      Baseline results file or glob to compare this run against. It must not
+      name or match the `save-baseline` or `results-file` path: the run would
+      be compared with itself, so the step fails before any request.
     required: false
     default: ""
   fail-on:
@@ -160,6 +163,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        # Before any request: the baseline is read after the run has written its files.
         "$PYWRKR_PY" "$ACTION_PATH/action/check_baseline.py"
         CMD=("$PYWRKR_BIN")
         if [ -n "$PYWRKR_URL" ]; then CMD+=("$PYWRKR_URL"); fi

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Behaviour change:** the GitHub Action now fails before any request when its `baseline` input names or matches the `save-baseline` or `results-file` path, also through a glob, a symlink or a hard link, and also when the file does not exist yet. The Action reads the baseline after the run has written those files, so the run used to be compared with itself and the gate passed (or, with a glob, the run was part of its own average). Save to a path that `baseline` does not match. (#439)
+
 ## [4.0.0] - 2026-12-15
 
 ### Changed
