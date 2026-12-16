@@ -8,7 +8,6 @@ never pass `summary` or the GitHub Action that calls it.
 
 from __future__ import annotations
 
-import json
 import unittest
 
 from pywrkr.ci import endpoint_outcomes, render_markdown, summary_outputs
