@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The `--html-report` file now carries the SLO verdicts. A run with `--threshold` gets an "SLO Thresholds" card after the run details with each expression, the measured value as the terminal prints it (`not measured` when the metric could not be measured) and a PASS or FAIL status in text, then `Thresholds: ALL PASSED` or `Thresholds: SOME FAILED`, and the same percentile sample-size notes as the terminal. The verdicts are the ones in `--json`. A run without thresholds has no card. With `--url-file` the HTML file, and so its verdicts, covers only the last endpoint (#449): use the terminal summary, `--json` or the exit code for the whole run. `generate_gatling_html_report` takes a new optional `threshold_results` argument and, when it is left out, evaluates `config.thresholds` as `build_results_dict(..., include_thresholds=True)` does. (#444)
+- `-v 3` prints the status code of every request and `-v 4` prints its method, URL, status, size and latency, to stderr, as documented. Both were silently dropped before, because the per-request lines are logged at `DEBUG` and the root logger stays at `WARNING`. The lines go to a dedicated `pywrkr.requests` logger, so no other pywrkr or third-party log lines appear, and this also works on distributed `--worker` nodes, which take the verbosity from the master. (#452)
 
 ## [4.0.1] - 2026-12-16
 

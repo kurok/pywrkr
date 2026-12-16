@@ -419,7 +419,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--no-keepalive` | Disable keep-alive |
 | | `--no-read-body` | Release the connection instead of reading the response body (opt-in; changes what latency and `total_bytes` measure — see [Skipping the Response Body](#skipping-the-response-body)) |
 | `-l` | `--verify-length` | Verify response Content-Length consistency |
-| `-v` | `--verbosity` | 0=quiet (default; 1 is the same), 2=warnings, 3=status codes, 4=headers+body info (0-4) |
+| `-v` | `--verbosity` | 0=quiet (default; 1 is the same), 2=warnings, 3=status code per request, 4=method, URL, status, size, latency per request (stderr) (0-4) |
 | | `--timeout` | Request timeout in seconds (default: 30) |
 | `-e` | `--csv` | Write CSV percentile table to file |
 | `-w` | `--html` | Print results as HTML table |

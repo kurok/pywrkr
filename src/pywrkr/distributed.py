@@ -71,7 +71,7 @@ from pywrkr.reporting import (
 )
 from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
-from pywrkr.workers import run_benchmark, run_user_simulation
+from pywrkr.workers import apply_verbosity_logging, run_benchmark, run_user_simulation
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pywrkr.streaming import Snapshot
@@ -2249,6 +2249,9 @@ async def run_worker_node(
                 await _send_msg(writer, {"type": "error", "error": refusal})
             return 1
         logger.info("Worker: received config. Target: %s", loggable_url(config.url))
+        # --worker exits main() before the CLI's own call, so the process that
+        # issues the requests applies the master's verbosity here.
+        apply_verbosity_logging(config.verbosity)
         # The master exports the merged cluster result. A worker pushing its own
         # partial, untagged stats to the same collector would duplicate or
         # collide with it, and its exit code is never seen. The interval stays:

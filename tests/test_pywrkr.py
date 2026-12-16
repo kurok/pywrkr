@@ -1024,11 +1024,14 @@ class TestBenchmarkIntegration(AioHTTPTestCase):
             )
             buf = StringIO()
             with patch("sys.stdout", buf):
-                with self.assertLogs("pywrkr.workers", level=logging.DEBUG) as log_ctx:
-                    stats, _ = await pywrkr.run_benchmark(config)
-            if level >= 3:
-                has_tag = any(f"[v{level}]" in msg for msg in log_ctx.output)
-                self.assertTrue(has_tag, f"Expected [v{level}] in log output")
+                if level >= 3:
+                    with self.assertLogs("pywrkr.requests", level=logging.DEBUG) as log_ctx:
+                        stats, _ = await pywrkr.run_benchmark(config)
+                    has_tag = any(f"[v{level}]" in msg for msg in log_ctx.output)
+                    self.assertTrue(has_tag, f"Expected [v{level}] in log output")
+                else:
+                    with self.assertNoLogs("pywrkr.requests", level=logging.DEBUG):
+                        stats, _ = await pywrkr.run_benchmark(config)
 
     async def test_post_file(self):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
