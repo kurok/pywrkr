@@ -27,6 +27,7 @@ from pywrkr.compare import (
     _json_payload,
     _read_document,
     compare_results,
+    is_autofind_result,
     malformed_result_field,
     render_report,
 )
@@ -99,6 +100,11 @@ def load_multi_baseline(path: str) -> dict:
             like a ``--url-file`` result, or has two endpoints with one key.
     """
     data = _read_document(path)
+    if is_autofind_result(data):
+        raise ResultsError(
+            f"{path}: is an --autofind result; --url-file needs a baseline saved by a "
+            "--url-file run"
+        )
     if data.get("mode") != "multi_url":
         raise ResultsError(
             f"{path}: is a single-run result; --url-file needs a baseline saved by a --url-file run"
