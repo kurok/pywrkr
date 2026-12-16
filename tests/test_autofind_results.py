@@ -159,7 +159,7 @@ def test_step_without_samples_is_not_measured_and_shows_no_latency():
 
 
 def test_a_step_interrupted_before_any_sample_says_interrupted():
-    steps = [_step(1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, interrupted=True, measured=False)]
+    steps = [_step(1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, passed=False, interrupted=True, measured=False)]
     lines = render_markdown(_doc(steps, None, interrupted=True)).splitlines()
     assert "| 1 | 0.00 | - | - | - | 0.00% | interrupted |" in lines
 

@@ -87,19 +87,19 @@ outputs:
     description: '"true" when every threshold passed. With --url-file, on every endpoint. With --autofind, when a sustainable user count was found.'
     value: ${{ steps.summary.outputs.passed }}
   p50:
-    description: Median latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users.
+    description: Median latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users; empty when that is empty.
     value: ${{ steps.summary.outputs.p50 }}
   p95:
-    description: 95th percentile latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users.
+    description: 95th percentile latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users; empty when that is empty.
     value: ${{ steps.summary.outputs.p95 }}
   p99:
-    description: 99th percentile latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users.
+    description: 99th percentile latency in seconds. With --url-file, the worst endpoint's. With --autofind, the step at max-sustainable-users; empty when that is empty.
     value: ${{ steps.summary.outputs.p99 }}
   rps:
-    description: Achieved requests per second. With --url-file, total requests over the summed endpoint durations. With --autofind, the step at max-sustainable-users.
+    description: Achieved requests per second. With --url-file, total requests over the summed endpoint durations. With --autofind, the step at max-sustainable-users; empty when that is empty.
     value: ${{ steps.summary.outputs.rps }}
   error-rate:
-    description: Error rate as a percentage. With --url-file, total errors over total requests. With --autofind, the step at max-sustainable-users.
+    description: Error rate as a percentage. With --url-file, total errors over total requests. With --autofind, the step at max-sustainable-users; empty when that is empty.
     value: ${{ steps.summary.outputs.error_rate }}
   total-requests:
     description: Total requests completed. With --autofind, the sum over the steps.
