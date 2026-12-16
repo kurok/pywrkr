@@ -19,8 +19,15 @@ from pywrkr.workers import StepResult, _write_autofind_json
 
 def _step(users: int) -> StepResult:
     return StepResult(
-        users=users, rps=100.0, p50=0.01, p95=0.02, p99=0.03, error_rate=0.0,
-        total_requests=100, total_errors=0, passed=users <= 8,
+        users=users,
+        rps=100.0,
+        p50=0.01,
+        p95=0.02,
+        p99=0.03,
+        error_rate=0.0,
+        total_requests=100,
+        total_errors=0,
+        passed=users <= 8,
     )
 
 
@@ -43,9 +50,17 @@ class TestAutofindJsonHeader(unittest.TestCase):
         config = self._write()["config"]
         self.assertEqual(config["mode"], "autofind")
         self.assertEqual(config["url_host"], "example.test:8080")
-        for key in ("connections", "keep_alive", "timeout_sec", "start_users",
-                    "max_users", "step_multiplier", "step_duration",
-                    "max_error_rate", "max_p95"):
+        for key in (
+            "connections",
+            "keep_alive",
+            "timeout_sec",
+            "start_users",
+            "max_users",
+            "step_multiplier",
+            "step_duration",
+            "max_error_rate",
+            "max_p95",
+        ):
             self.assertIn(key, config)
 
     def test_url_in_config_is_redacted_like_everywhere_else(self):
@@ -71,6 +86,5 @@ class TestAutofindJsonHeader(unittest.TestCase):
     def test_config_and_top_level_share_their_header_keys(self):
         """Same header keys as a single-run file, so a consumer needs one path."""
         data = self._write()
-        single_run_header = {"schema_version", "pywrkr_version", "started_at",
-                             "config", "tags"}
+        single_run_header = {"schema_version", "pywrkr_version", "started_at", "config", "tags"}
         self.assertTrue(single_run_header <= set(data))
