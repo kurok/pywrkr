@@ -2842,9 +2842,7 @@ def _print_console_results(
     if stats.content_encodings:
         # Without this the figure reads as network throughput, and a compressed
         # origin looks like a bandwidth win (#450).
-        decoded = ", ".join(
-            f"{enc} ({n:,})" for enc, n in sorted(stats.content_encodings.items())
-        )
+        decoded = ", ".join(f"{enc} ({n:,})" for enc, n in sorted(stats.content_encodings.items()))
         print(f"  Body Encoding:     {decoded} — transfer counts the decoded body", file=out)
 
     if stats.ws is not None:
