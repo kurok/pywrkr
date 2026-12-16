@@ -563,11 +563,12 @@ entry has the full single-run shape, including the `connections` (or `-u` users)
 block it ran with. The top level carries the shared `config` (without `url` and `url_host`, which
 differ per endpoint) and summed `total_requests` and `total_errors`. `compare`, `summary --baseline`
 and `summary --fail-on` take a single-run file and refuse this one (exit `64`); plain `summary`, and
-so the GitHub Action, still accepts it, evaluating `--threshold` against each endpoint and reporting
-a `Thresholds per endpoint` table (the headline metrics are the worst endpoint's latency and the
-summed counters, since the top level deliberately has no latency fields). A `--url-file` run can use the file as its own `--baseline`,
-and `--save-baseline` writes this same document with a top-level `schema_version`. See
-[Multi-URL Mode](#multi-url-mode).
+so the GitHub Action, still accepts it: `--threshold` is evaluated against each endpoint and any
+endpoint that breaches fails the run, and the report has an `Endpoints` table with one row per
+endpoint (the headline rows are the worst endpoint's latency, total errors over total requests, and
+total requests over the summed endpoint durations, each labelled as such). A `--url-file` run can
+use the file as its own `--baseline`, and `--save-baseline` writes this same document with a
+top-level `schema_version`. See [Multi-URL Mode](#multi-url-mode).
 
 `interrupted` is always present: `true` when SIGINT/SIGTERM cut the run short (the numbers are
 partial, the exit code is `130`), `false` otherwise, including a run that simply reached its
@@ -1111,6 +1112,12 @@ Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-fail
 `rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`. Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a
 downstream step can tell "no data" from "zero".
+
+For a `--url-file` run (several endpoints, one after another) the outputs are one number for the
+whole run: `p50`, `p95` and `p99` are the worst endpoint's value (the slowest p95, not an
+average), `rps` is total requests divided by the summed endpoint durations, `error-rate` is total
+errors divided by total requests, and `total-requests` is the sum. `passed` is `false` when any
+endpoint breaches a threshold.
 
 ```yaml
 - uses: kurok/pywrkr@v4.0.2
@@ -2067,8 +2074,10 @@ With two or more entries, `--html-report r.html` and `-e r.csv` write `r-1.html`
 
 The `--json` file lists each endpoint under `endpoints`. `compare` and `--baseline` (including
 `summary --baseline` and `summary --fail-on`) take a single-run file, so they refuse a `--url-file`
-result (exit `64`); plain `summary` and the GitHub Action still accept it and report the summed
-totals. Extract one endpoint with `jq` (the array index is 0-based; the `index` field in each entry
+result (exit `64`); plain `summary` and the GitHub Action still accept it: `--threshold` is
+evaluated per endpoint (any endpoint that breaches fails the run, exit `2`), and the report shows
+the endpoint count, the total requests and one row per endpoint. Without `--threshold` they only
+report. Extract one endpoint with `jq` (the array index is 0-based; the `index` field in each entry
 is 1-based) and use that file instead:
 
 ```bash

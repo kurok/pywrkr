@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from pywrkr.compare import (
     ComparisonReport,
@@ -100,6 +100,16 @@ def evaluate_from_results(
     return outcomes
 
 
+def _endpoint_label(index: int, endpoint: dict) -> str:
+    """``#{index} {method} {url}``, as the terminal and the JSON name an endpoint.
+
+    The URL in a ``--url-file`` result is already redacted; it is used as is.
+    """
+    position = endpoint.get("index") if isinstance(endpoint.get("index"), int) else index
+    parts = [f"#{position}", endpoint.get("method"), endpoint.get("url") or f"endpoint {position}"]
+    return " ".join(str(part) for part in parts if part)
+
+
 def endpoint_outcomes(
     results: dict, thresholds: "Iterable[Threshold] | None"
 ) -> "list[tuple[str, list[ThresholdOutcome]]]":
@@ -110,48 +120,45 @@ def endpoint_outcomes(
     nothing and every latency threshold reported "not measured" — a passing
     multi-URL run could never pass ``summary`` or the GitHub Action (#459).
     Each endpoint is a complete single-run document, so the same evaluator runs
-    on it.
-
-    A verdict the run already recorded (``endpoints[i].thresholds``, written by
-    #409) is reused rather than recomputed, so the summary reports exactly the
-    gate that set the exit code.
+    on it. Without thresholds every endpoint has no outcomes, and ``summary``
+    only reports, as it does for a single run.
     """
-    rows: list[tuple[str, list[ThresholdOutcome]]] = []
     wanted = list(thresholds or ())
+    rows: list[tuple[str, list[ThresholdOutcome]]] = []
     for index, endpoint in enumerate(results.get("endpoints") or (), 1):
         if not isinstance(endpoint, dict):
             continue
-        label = str(endpoint.get("url") or f"endpoint {index}")
-        recorded = endpoint.get("thresholds")
-        if not wanted and isinstance(recorded, list) and recorded:
-            rows.append((label, _recorded_outcomes(recorded)))
-            continue
-        rows.append((label, evaluate_from_results(endpoint, wanted)))
+        rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 
 
-def _recorded_outcomes(recorded: "Sequence[Mapping[str, Any]]") -> list[ThresholdOutcome]:
-    """Turn the ``thresholds`` block a run wrote back into outcomes."""
-    outcomes: list[ThresholdOutcome] = []
-    for entry in recorded:
-        if not isinstance(entry, dict) or "expression" not in entry:
-            continue
-        threshold = Threshold(
-            metric=str(entry.get("metric") or ""),
-            operator=str(entry.get("operator") or "<"),
-            value=float(entry.get("value") or 0.0),
-            raw_expr=str(entry["expression"]),
-            step=entry.get("step"),
+def _cell(text: str) -> str:
+    """Make *text* safe inside a markdown table cell."""
+    return text.replace("|", "\\|")
+
+
+def _endpoint_table_lines(results: dict) -> list[str]:
+    """One row per endpoint of a ``--url-file`` result, with its own numbers."""
+    endpoints = [e for e in (results.get("endpoints") or ()) if isinstance(e, dict)]
+    if not endpoints:
+        return []
+
+    def shown(endpoint: dict, metric: str) -> str:
+        value = metric_value(endpoint, metric)
+        return "n/a" if value is None else format_value(value, metric_unit(metric))
+
+    lines = ["", "### Endpoints", ""]
+    lines.append("| # | Method | URL | Requests | Error rate | Latency p95 | Throughput (req/s) |")
+    lines.append("| ---: | --- | --- | ---: | ---: | ---: | ---: |")
+    for position, endpoint in enumerate(endpoints, 1):
+        index = endpoint.get("index") if isinstance(endpoint.get("index"), int) else position
+        lines.append(
+            f"| {index} | {_cell(str(endpoint.get('method') or ''))} "
+            f"| `{_cell(str(endpoint.get('url') or ''))}` "
+            f"| {shown(endpoint, 'total_requests')} | {shown(endpoint, 'error_rate')} "
+            f"| {shown(endpoint, 'p95')} | {shown(endpoint, 'rps')} |"
         )
-        actual = entry.get("actual")
-        outcomes.append(
-            ThresholdOutcome(
-                threshold=threshold,
-                actual=None if actual is None else float(actual),
-                passed=bool(entry.get("passed")),
-            )
-        )
-    return outcomes
+    return lines
 
 
 def _endpoint_threshold_lines(
@@ -159,27 +166,28 @@ def _endpoint_threshold_lines(
 ) -> list[str]:
     """The per-endpoint threshold table for a ``--url-file`` summary."""
     lines = ["", "### Thresholds per endpoint", ""]
-    failed = [label for label, outcomes in endpoint_rows if any(not o.passed for o in outcomes)]
     lines.append("| Endpoint | Threshold | Measured | Status |")
     lines.append("| --- | --- | ---: | --- |")
+    notes: list[str] = []
     for label, outcomes in endpoint_rows:
-        if not outcomes:
-            continue
         for outcome in outcomes:
             unit = metric_unit(outcome.threshold.metric)
             actual = (
                 "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
             )
             status = "✅ pass" if outcome.passed else "❌ **fail**"
-            lines.append(f"| `{label}` | `{outcome.expression}` | {actual} | {status} |")
-    lines.append("")
-    if failed:
-        lines.append(
-            f"**Failed:** {len(failed)} of {len(endpoint_rows)} endpoint(s) breached a "
-            f"threshold — {', '.join(f'`{label}`' for label in failed)}."
-        )
-    else:
-        lines.append(f"**Passed:** all checks green on {len(endpoint_rows)} endpoint(s).")
+            lines.append(
+                f"| `{_cell(label)}` | `{_cell(outcome.expression)}` | {actual} | {status} |"
+            )
+            note = (
+                percentile_sample_note(outcome.threshold.metric)
+                if outcome.actual is None and not outcome.passed and outcome.threshold.step is None
+                else None
+            )
+            if note is not None and note not in notes:
+                notes.append(note)
+    for note in notes:
+        lines.extend(["", f"Note: {note}."])
     return lines
 
 
@@ -206,34 +214,53 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
     }
 
 
-#: Metrics that add up across the endpoints of a --url-file run. A per-seconds
-#: rate summed over endpoints is the run's rate; everything else is a latency or
-#: an error percentage, where the worst endpoint is the number that matters.
-__ADDITIVE_METRICS = frozenset(
-    {"rps", "requests_per_sec", "total_requests", "total_errors", "total_bytes", "transfer_rate"}
-)
+#: Counters that add up across the endpoints of a --url-file run.
+_SUMMED_METRICS = frozenset({"total_requests", "total_errors", "total_bytes"})
+
+#: Rates of a --url-file run, as the counter they divide by the summed duration.
+_RATE_NUMERATORS = {"rps": "total_requests", "transfer_rate": "total_bytes"}
 
 
 def _multi_url_metric(results: dict, metric: str) -> "float | None":
-    """One number for a --url-file run: summed for counters, worst for latencies.
+    """One number for a --url-file run.
 
     The top-level document has no latency fields on purpose (they differ per
     endpoint), so a summary that only read the top level left `p50`/`p95`/`rps`
-    empty. Reporting the worst endpoint is the honest single number: it is the
-    one that decides whether the run met its SLO (#459).
+    empty (#459). Counters are summed. Endpoints run one after another, so a
+    rate is the summed count over the summed endpoint durations; adding the
+    per-endpoint rates would overstate it by the number of endpoints. The error
+    rate is total errors over total requests. A latency has no sum: the worst
+    endpoint is the number that decides whether the run met its SLO.
     """
-    values = [
-        value
-        for value in (
-            metric_value(endpoint, metric)
-            for endpoint in (results.get("endpoints") or ())
-            if isinstance(endpoint, dict)
-        )
-        if value is not None
-    ]
-    if not values:
-        return None
-    return sum(values) if metric in __ADDITIVE_METRICS else max(values)
+    endpoints = [e for e in (results.get("endpoints") or ()) if isinstance(e, dict)]
+    values = [metric_value(endpoint, metric) for endpoint in endpoints]
+    if metric in _SUMMED_METRICS:
+        present = [v for v in values if v is not None]
+        return sum(present) if present else None
+    if metric in _RATE_NUMERATORS:
+        counts = [metric_value(e, _RATE_NUMERATORS[metric]) for e in endpoints]
+        durations = [metric_value(e, "duration") for e in endpoints]
+        if not endpoints or None in counts or None in durations:
+            return None
+        seconds = sum(d for d in durations if d is not None)
+        return sum(c for c in counts if c is not None) / seconds if seconds > 0 else None
+    if metric == "error_rate":
+        requests = _multi_url_metric(results, "total_requests")
+        errors = _multi_url_metric(results, "total_errors")
+        return None if not requests or errors is None else errors / requests * 100
+    worst = [v for v in values if v is not None]
+    return max(worst) if worst else None
+
+
+def _multi_url_label(label: str, metric: str) -> str:
+    """Say in the row's label how a --url-file run's single number is made."""
+    if metric in _SUMMED_METRICS:
+        return label
+    if metric == "error_rate":
+        return f"{label} (errors / requests, all endpoints)"
+    if metric in _RATE_NUMERATORS:
+        return label.replace(")", ", all endpoints)") if label.endswith(")") else label
+    return f"{label} (worst endpoint)"
 
 
 def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
@@ -268,14 +295,29 @@ def render_markdown(
     lines.append(f"## {title}")
     lines.append("")
 
+    multi = results.get("mode") == "multi_url"
     config = results.get("config") or {}
-    descriptors = [d for d in (target or config_value(config, "url_host"), config.get("mode")) if d]
+    if multi:
+        # The mode key ("duration") says nothing about a --url-file run; name
+        # the endpoints and the requests instead.
+        count = results.get("endpoint_count")
+        if not isinstance(count, int):
+            count = len([e for e in (results.get("endpoints") or ()) if isinstance(e, dict)])
+        total = _multi_url_metric(results, "total_requests")
+        descriptors = [target] if target else []
+        descriptors.append(f"{count} endpoint{'' if count == 1 else 's'}")
+        if total is not None:
+            descriptors.append(f"{int(total):,} requests")
+    else:
+        descriptors = [
+            d for d in (target or config_value(config, "url_host"), config.get("mode")) if d
+        ]
     if config.get("users"):
         descriptors.append(f"{config['users']} users")
     elif config.get("connections"):
         descriptors.append(f"{config['connections']} connections")
     if config.get("duration"):
-        descriptors.append(f"{config['duration']:g}s")
+        descriptors.append(f"{config['duration']:g}s" + (" per endpoint" if multi else ""))
     if descriptors:
         lines.append("`" + "` · `".join(str(d) for d in descriptors) + "`")
         lines.append("")
@@ -283,17 +325,20 @@ def render_markdown(
     lines.append("| Metric | Value |")
     lines.append("| --- | ---: |")
     for label, metric in _SUMMARY_ROWS:
-        row = _row(label, results, metric)
+        row = _row(_multi_url_label(label, metric) if multi else label, results, metric)
         if row is not None:
             lines.append(f"| {row[0]} | {row[1]} |")
 
-    if endpoint_rows:
+    if multi:
+        lines.extend(_endpoint_table_lines(results))
+
+    if endpoint_rows and any(rows for _, rows in endpoint_rows):
         lines.extend(_endpoint_threshold_lines(endpoint_rows))
 
-    # The per-endpoint table below already names every expression and its
+    # The per-endpoint table above already names every expression and its
     # measured value; a flat list next to it repeated each one without saying
     # which endpoint it belonged to.
-    if outcomes and not endpoint_rows:
+    if outcomes and endpoint_rows is None:
         lines.append("")
         lines.append("### Thresholds")
         lines.append("")
@@ -354,7 +399,7 @@ def render_markdown(
             f"> :warning: metrics export failed ({err.get('exporter')} "
             f"{err.get('endpoint')}): {err.get('error')}"
         )
-    final_line = _verdict_line(outcomes, comparison)
+    final_line = _verdict_line(outcomes, comparison, endpoint_rows)
     if results.get("export_errors") and not final_line.startswith("**Failed:**"):
         final_line = "**Export failed:** no gate fired, but the metrics could not be exported."
     lines.append("")
@@ -364,9 +409,25 @@ def render_markdown(
 
 
 def _verdict_line(
-    outcomes: "Sequence[ThresholdOutcome]", comparison: "ComparisonReport | None"
+    outcomes: "Sequence[ThresholdOutcome]",
+    comparison: "ComparisonReport | None",
+    endpoint_rows: "Sequence[tuple[str, list[ThresholdOutcome]]] | None" = None,
 ) -> str:
-    """The one line a reviewer actually reads."""
+    """The one line a reviewer actually reads.
+
+    For a --url-file result (*endpoint_rows* given) it names the endpoints that
+    breached a threshold.
+    """
+    if endpoint_rows is not None and comparison is None:
+        failed = [label for label, rows in endpoint_rows if any(not o.passed for o in rows)]
+        if failed:
+            return (
+                f"**Failed:** {len(failed)} of {len(endpoint_rows)} endpoint(s) breached a "
+                f"threshold — {', '.join(f'`{label}`' for label in failed)}."
+            )
+        if outcomes:
+            return f"**Passed:** all checks green on {len(endpoint_rows)} endpoint(s)."
+        return "_No thresholds or baseline configured — reporting only._"
     breached = [o for o in outcomes if not o.passed]
     unknown = comparison.unevaluated if comparison is not None else 0
     fired = (

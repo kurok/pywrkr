@@ -84,22 +84,22 @@ inputs:
 
 outputs:
   passed:
-    description: '"true" when every threshold passed.'
+    description: '"true" when every threshold passed. With --url-file, on every endpoint.'
     value: ${{ steps.summary.outputs.passed }}
   p50:
-    description: Median latency in seconds.
+    description: Median latency in seconds. With --url-file, the worst endpoint's.
     value: ${{ steps.summary.outputs.p50 }}
   p95:
-    description: 95th percentile latency in seconds.
+    description: 95th percentile latency in seconds. With --url-file, the worst endpoint's.
     value: ${{ steps.summary.outputs.p95 }}
   p99:
-    description: 99th percentile latency in seconds.
+    description: 99th percentile latency in seconds. With --url-file, the worst endpoint's.
     value: ${{ steps.summary.outputs.p99 }}
   rps:
-    description: Achieved requests per second.
+    description: Achieved requests per second. With --url-file, total requests over the summed endpoint durations.
     value: ${{ steps.summary.outputs.rps }}
   error-rate:
-    description: Error rate as a percentage.
+    description: Error rate as a percentage. With --url-file, total errors over total requests.
     value: ${{ steps.summary.outputs.error_rate }}
   total-requests:
     description: Total requests completed.
