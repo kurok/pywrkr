@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-16
+
+Documentation only: the pywrkr code is the same as in 4.0.0.
+
+### Changed
+
+- The README's GitHub Action examples use `kurok/pywrkr@v4.0.1` instead of `@v2`, its first example uses `--html-report` instead of the wrong `-w report.html`, and the "Stability" section says that the old package-level aliases were removed in 3.0. The Action's `baseline` input now warns against naming the same file as `save-baseline` or `results-file` (#439). (#442)
+- `SECURITY.md` lists 4.0.x as the supported version. (#442)
+- The sample outputs in `examples/` were regenerated with 4.0.0. (#442)
+
 ## [4.0.0] - 2026-12-15
 
 ### Changed

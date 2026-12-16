@@ -267,7 +267,7 @@ docker pull ghcr.io/kurok/pywrkr:latest
 docker pull docker.io/ryabikov/pywrkr:latest
 ```
 
-Both registries carry the same tags — `latest`, the release version (`4.0.0`), the minor line
+Both registries carry the same tags — `latest`, the release version (`4.0.1`), the minor line
 (`4.0`) and the commit (`sha-…`). Run it like the CLI:
 
 ```bash
@@ -500,7 +500,7 @@ Use `--json results.json` to save structured results:
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "4.0.0",
+  "pywrkr_version": "4.0.1",
   "started_at": "2026-12-13T10:15:02+02:00",
   "duration_sec": 124.15,
   "connections": 300,
@@ -1050,7 +1050,7 @@ If one of the files holds `NaN` or `Infinity` for a metric, that metric is not m
 #### GitHub Action
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.0
+- uses: kurok/pywrkr@v4.0.1
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1067,7 +1067,7 @@ with twenty pushes has one report, not twenty.
 Gate on a baseline instead of, or alongside, absolute thresholds:
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.0
+- uses: kurok/pywrkr@v4.0.1
   with:
     url: http://localhost:8080/
     args: -c 50 -d 30
@@ -1101,7 +1101,7 @@ Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-fail
 downstream step can tell "no data" from "zero".
 
 ```yaml
-- uses: kurok/pywrkr@v4.0.0
+- uses: kurok/pywrkr@v4.0.1
   id: perf
   with: { url: http://localhost:8080/, args: -c 50 -d 30, soft-fail: "true" }
 - run: echo "p95 was ${{ steps.perf.outputs.p95 }}s at ${{ steps.perf.outputs.rps }} req/s"
