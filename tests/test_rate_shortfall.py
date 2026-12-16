@@ -814,15 +814,15 @@ class TestShapedAdvice(unittest.TestCase):
         print_results(_stats(100), 4.0, 4, 0.0, config, file=out)
         return out.getvalue()
 
-    def test_ramp_does_not_suggest_more_connections(self):
+    def test_ramp_gets_the_flat_advice(self):
         text = self._text(rate_ramp=400.0)
-        self.assertIn("Lower --rate or try fewer --connections", text)
-        self.assertNotIn("Raise --connections", text)
+        self.assertIn("Raise --connections (or lower --rate)", text)
+        self.assertNotIn("fewer --connections", text)
 
-    def test_profile_does_not_suggest_more_connections(self):
+    def test_profile_gets_the_flat_advice(self):
         text = self._text(traffic_profile=_profile("step:200,200"))
-        self.assertIn("Lower --rate or try fewer --connections", text)
-        self.assertNotIn("Raise --connections", text)
+        self.assertIn("Raise --connections (or lower --rate)", text)
+        self.assertNotIn("fewer --connections", text)
 
     def test_flat_rate_still_suggests_more_connections(self):
         config = BenchmarkConfig(url="http://h/", connections=4, duration=4.0, rate=400.0)
