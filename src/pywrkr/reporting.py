@@ -3271,14 +3271,6 @@ def _rate_advice(config: BenchmarkConfig) -> str:
     """What actually raises the achieved rate in this mode."""
     if getattr(config, "users", None) is not None:
         return "Raise --users (or lower --think-time)"
-    if (
-        getattr(config, "traffic_profile", None) is not None
-        or getattr(config, "rate_ramp", None) is not None
-    ):
-        # Waiting workers book their slots at the rate in force while they wait,
-        # which is the low one, so more connections make a ramp or profile
-        # slower, not faster.
-        return "Lower --rate or try fewer --connections"
     return "Raise --connections (or lower --rate)"
 
 

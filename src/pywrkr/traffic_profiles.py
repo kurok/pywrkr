@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import csv
 import math
 import time
@@ -32,6 +33,23 @@ class TrafficProfile:
         """Return a human-readable description of this profile."""
         return self.name
 
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        """The next time after *elapsed* at which the rate jumps or changes slope.
+
+        The rate limiter integrates the rate segment by segment and never steps
+        over a breakpoint, so a phase shorter than its sampling step (a 30 ms
+        spike, a zero phase) is neither lost nor extended. ``None`` means "none
+        known": a smooth curve, or a custom profile that does not say. A custom
+        profile with a zero phase should name the end of it: a long zero stretch
+        is crossed with growing steps, which can skip a short phase after it.
+        """
+        return None
+
+    #: True when the rate is a straight line between two breakpoints (and after
+    #: the last one). The limiter then solves each segment at once instead of
+    #: sampling it.
+    piecewise_linear: bool = False
+
     #: True when the profile sets absolute requests per second instead of
     #: scaling the base ``--rate``. In a cluster the base rate is split between
     #: the workers but an absolute level is not, so every worker runs the full
@@ -54,6 +72,14 @@ class TrafficProfile:
         for i in range(steps):
             total += self.rate_at((i + 0.5) * window / steps, duration, base_rate)
         return total / steps
+
+
+_EDGE_EPS = 1e-9
+
+
+def _next_multiple(elapsed: float, period: float) -> float:
+    """Smallest multiple of *period* that is after *elapsed* (past rounding noise)."""
+    return (math.floor(elapsed / period + _EDGE_EPS) + 1) * period
 
 
 def _on_off_time(window: float, period: float, on_dur: float) -> float:
@@ -101,6 +127,7 @@ class StepProfile(TrafficProfile):
     """
 
     name = "step"
+    piecewise_linear = True
     absolute = True
 
     def __init__(self, levels: list[float]):
@@ -120,6 +147,12 @@ class StepProfile(TrafficProfile):
         idx = max(0, min(int(elapsed / duration * n), n - 1))
         return self.levels[idx]
 
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        if duration <= 0 or len(self.levels) < 2:
+            return None
+        nxt = _next_multiple(elapsed, duration / len(self.levels))
+        return nxt if nxt < duration - _EDGE_EPS else None
+
     def describe(self) -> str:
         return f"step (levels={','.join(f'{lv:.0f}' for lv in self.levels)})"
 
@@ -133,6 +166,7 @@ class SawtoothProfile(TrafficProfile):
     """
 
     name = "sawtooth"
+    piecewise_linear = True
 
     def __init__(self, cycles: float = 3.0, min_factor: float = 0.1):
         if not (0 <= min_factor <= 1):
@@ -149,6 +183,11 @@ class SawtoothProfile(TrafficProfile):
         factor = self.min_factor + (1.0 - self.min_factor) * cycle_pos
         return base_rate * factor
 
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        if duration <= 0 or self.cycles == 0:
+            return None
+        return _next_multiple(elapsed, duration / abs(self.cycles))
+
     def describe(self) -> str:
         return f"sawtooth (cycles={self.cycles}, min={self.min_factor:.0%})"
 
@@ -162,6 +201,7 @@ class SquareProfile(TrafficProfile):
     """
 
     name = "square"
+    piecewise_linear = True
 
     def __init__(self, cycles: float = 3.0, low_factor: float = 0.2):
         if not (0 <= low_factor <= 1):
@@ -174,6 +214,11 @@ class SquareProfile(TrafficProfile):
             return base_rate
         cycle_pos = (elapsed / duration * self.cycles) % 1.0
         return base_rate if cycle_pos < 0.5 else base_rate * self.low_factor
+
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        if duration <= 0 or self.cycles == 0:
+            return None
+        return _next_multiple(elapsed, duration / abs(self.cycles) / 2.0)
 
     def describe(self) -> str:
         return f"square (cycles={self.cycles}, low={self.low_factor:.0%})"
@@ -198,6 +243,7 @@ class SpikeProfile(TrafficProfile):
     """
 
     name = "spike"
+    piecewise_linear = True
 
     def __init__(
         self,
@@ -226,6 +272,13 @@ class SpikeProfile(TrafficProfile):
         if phase < self.spike_dur:
             return base_rate * self.multiplier
         return base_rate * self.baseline
+
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        k = math.floor(elapsed / self.interval + _EDGE_EPS)
+        end_of_spike = k * self.interval + self.spike_dur
+        if end_of_spike > elapsed + _EDGE_EPS:
+            return end_of_spike
+        return (k + 1) * self.interval
 
     def average_rate(
         self, window: float, duration: float, base_rate: float, steps: int = 10_000
@@ -271,6 +324,15 @@ class BusinessHoursProfile(TrafficProfile):
             factor = 0.05
         return base_rate * factor
 
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        if duration <= 0:
+            return None
+        for hour in (6.0, 9.0, 17.0, 21.0):
+            at = duration * hour / 24.0
+            if at > elapsed + _EDGE_EPS:
+                return at
+        return None
+
     def describe(self) -> str:
         return "business-hours (24h curve compressed to test duration)"
 
@@ -295,6 +357,8 @@ class CsvProfile(TrafficProfile):
     """
 
     name = "csv"
+
+    piecewise_linear = True
 
     def __init__(self, filepath: str):
         self.filepath = filepath
@@ -424,6 +488,10 @@ class CsvProfile(TrafficProfile):
 
         return base_rate * raw if self._is_multiplier else raw
 
+    def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
+        i = bisect.bisect_right(self._times, elapsed + _EDGE_EPS)
+        return self._times[i] if i < len(self._times) else None
+
     def describe(self) -> str:
         mode = "multiplier" if self._is_multiplier else "absolute RPS"
         count = len(self._times)
@@ -544,6 +612,16 @@ class RateLimiter:
         # Gap that follows the last reserved slot, so the send span covers the
         # whole slot and not just the distance between the first and the last.
         self._last_interval: float = 0.0
+        # When requests were actually released, for send_span(). The scheduled
+        # slot can run ahead of the clock (that is what makes a ramp follow its
+        # curve), so a span taken from the schedule hides a client-bound run: one
+        # connection at 100 rps asking for 20 requests "spans" 0.2 s on paper and
+        # 1 s in reality. See send_span(). (#475)
+        self._first_release: float | None = None
+        self._last_release: float | None = None
+        #: Largest gap between a slot's due time and the moment it was released:
+        #: non-zero means the caller (the client) could not keep to the schedule.
+        self._max_late: float = 0.0
         self.waits: int = 0  # how many times we actually slept
 
     def _current_rate(self, now: float) -> float:
@@ -569,15 +647,29 @@ class RateLimiter:
     def send_span(self) -> float | None:
         """Seconds the limiter spent releasing requests, or None if it released none.
 
-        From the first slot to the last reserved slot plus one interval, so
-        ``n`` requests at a steady ``r`` rps span ``n / r`` seconds. A request
-        count run (``-n``) is measured over this, not over the wall clock: the
-        clock also covers the wait for the last responses, which is the
-        server's time and not the limiter's.
+        From the first release to the last plus one interval, so ``n`` requests
+        at a steady ``r`` rps span ``n / r`` seconds. A request count run (``-n``)
+        is measured over this, not over the wall clock: the clock also covers the
+        wait for the last responses, which is the server's time and not the
+        limiter's. It is the *actual* release times, not the schedule: a run the
+        client cannot keep up with spans what it really took, so a shortfall is
+        still visible.
         """
-        if self._start_time is None or self._last_interval <= 0:
+        first, last = self._first_release, self._last_release
+        if first is None or last is None or self._last_interval <= 0:
             return None
-        return (self._last_time - self._start_time) + self._last_interval
+        if self._start_time is None:  # pragma: no cover - set with the first release
+            return None
+        scheduled = (self._last_time - self._start_time) + self._last_interval
+        # The schedule is the answer while the limiter kept to it. If a slot was
+        # released more than a slot late, the client could not keep up (one
+        # connection, 20 requests at 100 rps: the schedule says 0.2 s, the sends
+        # take 1 s) and the span the requests really took is what counts — that is
+        # the shortfall `--fail-on-rate` has to see (#475). A few milliseconds of
+        # scheduling jitter on a busy runner does not qualify.
+        if self._max_late > self._last_interval:
+            return (last - first) + self._last_interval
+        return scheduled
 
     async def _sleep(
         self,
@@ -595,6 +687,18 @@ class RateLimiter:
         except asyncio.TimeoutError:
             return True
         return False
+
+    #: Longest stretch of unused schedule a late caller may still claim. A stalled
+    #: server or a blocked loop leaves the schedule behind the clock; without a
+    #: bound the whole backlog goes out at once when it clears, a burst that
+    #: neither the rate nor a zero-rate phase allows (#475 review).
+    _MAX_CREDIT = 0.1
+
+    def _is_flat(self) -> bool:
+        """True when the rate is one fixed number, so a slot is just ``1 / rate``."""
+        if self.traffic_profile is not None:
+            return False
+        return not (self.end_rate is not None and self.ramp_duration and self.ramp_duration > 0)
 
     async def acquire(
         self,
@@ -624,48 +728,190 @@ class RateLimiter:
         now = time.monotonic()
         if deadline is not None and now >= deadline:
             return False
+        flat = self._is_flat()
         if self._start_time is None:
             self._start_time = now
             self._last_time = now
-            return True
+            # The first request of a flat run goes out at once. A shaped run
+            # does too, unless its curve is at 0 right now: then it takes its
+            # slot like any other, so a profile that starts at 0 sends nothing
+            # at t=0.
+            if flat or self._current_rate(now) > 0:
+                self._note_release()
+                return True
 
-        rate = self._current_rate(now)
-        if rate <= 0:
-            # When an active traffic profile legitimately calls for 0 RPS (a
-            # SineProfile trough, a StepProfile/CsvProfile level of 0), that
-            # phase means "emit nothing now" -- pause instead of removing all
-            # throttling.  Sleep a small bounded quantum (never past the end of
-            # the test) so a 0-rate phase actually suppresses traffic.
-            #
+        if flat:
+            rate = self.start_rate
             # A fixed rate of 0 with no profile keeps its historical meaning of
-            # "no rate limiting" and returns immediately.
-            if self.traffic_profile is not None:
-                self.waits += 1
-                elapsed = now - (self._start_time or now)
-                remaining = self.duration - elapsed
-                pause = min(0.1, remaining) if self.duration > 0 else 0.1
-                if deadline is not None:
-                    pause = min(pause, deadline - now)
-                if pause > 0:
-                    if not await self._sleep(pause, stop_event):
-                        return False
-                if deadline is not None and time.monotonic() >= deadline:
-                    return False
-            return True
-        interval = 1.0 / rate
-        target = self._last_time + interval
-        if deadline is not None and target >= deadline:
-            # Refuse without reserving, so the slot does not push later
-            # callers further out for nothing.
-            return False
-        # Reserve our slot immediately so the next caller gets the
-        # slot after ours -- this is safe without a lock because
-        # there is no await between the read and the write.
-        self._last_time = max(target, now)
+            # "no rate limiting".
+            if rate <= 0:
+                self._note_release()
+                return True
+            interval = 1.0 / rate
+            target = self._last_time + interval
+            if deadline is not None and target >= deadline:
+                return False
+        else:
+            # One slot is the point on the curve at which exactly one more
+            # request has accrued since the previous slot, evaluated *along* the
+            # curve and not at the rate that happens to hold when we ask. Booking
+            # 1/rate(now) ahead made N connections reserve the next N seconds at
+            # the starting rate, so a ramp was never followed (#475).
+            found = self._advance_one_slot(self._last_time, deadline)
+            # None: the curve gives no further slot before the deadline or the
+            # end of the run (a zero tail). Refuse without reserving.
+            if found is None or (deadline is not None and found >= deadline):
+                return False
+            target = found
+            interval = max(target - self._last_time, 0.0)
+        # Reserve our slot immediately so the next caller gets the slot after
+        # ours -- there is no await between the read and the write. The schedule
+        # follows the curve, so a caller that woke a little late leaves the
+        # token it did not use for the next one, but only up to _MAX_CREDIT:
+        # more than that is a stall, and sending the backlog at once would be a
+        # burst, not the rate.
+        self._last_time = max(target, now - self._MAX_CREDIT)
+        self._max_late = max(self._max_late, max(0.0, now - target))
+        # The gap this slot covered, for send_span().
         self._last_interval = interval
         wait = target - now
         if wait > 0:
             self.waits += 1
             if not await self._sleep(wait, stop_event):
                 return False
+        self._note_release()
         return True
+
+    def _note_release(self) -> None:
+        """Record when a request was actually let through."""
+        now = time.monotonic()
+        if self._first_release is None:
+            self._first_release = now
+        self._last_release = now
+
+    #: Sampling step of the slot search on a curved profile. Breakpoints of the
+    #: profile cut it shorter, so it only has to follow the smooth parts finely.
+    _SLOT_STEP = 0.02
+    #: How far a search with neither a deadline nor a duration may look. A
+    #: profile that ends at 0 then refuses instead of walking for ever.
+    _NO_LIMIT_HORIZON = 30.0
+
+    def _next_breakpoint(self, t: float) -> float | None:
+        """Next absolute time after *t* where the rate jumps or bends, if known."""
+        start = self._start_time if self._start_time is not None else t
+        elapsed = t - start
+        if self.traffic_profile is not None:
+            nxt = self.traffic_profile.next_breakpoint(elapsed, self.duration)
+        elif self.ramp_duration and elapsed < self.ramp_duration - _EDGE_EPS:
+            nxt = self.ramp_duration
+        else:
+            nxt = None
+        return None if nxt is None else start + nxt
+
+    def _advance_one_slot(self, t0: float, deadline: float | None = None) -> float | None:
+        """Time at which one more request has accrued after *t0*, along the curve.
+
+        Integrates the rate segment by segment until the accumulated tokens reach
+        1. A segment ends at the next breakpoint of the profile, so a zero phase
+        ends and a short spike starts at the right time. A stretch at zero accrues
+        nothing and is crossed with growing steps (a custom profile that reports
+        no breakpoints is bisected back to where the rate returned).
+
+        Returns None when no slot falls before *deadline*, before the end of the
+        run (``duration``) or, with neither known, within ``_NO_LIMIT_HORIZON``:
+        the caller then refuses. The search never walks past that limit, so a
+        profile ending at 0 cannot hang the event loop (#475 review).
+        """
+        start = self._start_time if self._start_time is not None else t0
+        limit = math.inf if deadline is None else deadline
+        if self.duration:
+            limit = min(limit, start + self.duration)
+        if math.isinf(limit):
+            limit = t0 + self._NO_LIMIT_HORIZON
+        profile = self.traffic_profile
+        # A ramp, and every profile made of straight lines, is solved one whole
+        # segment at a time; a curved one is sampled.
+        linear = profile is None or profile.piecewise_linear
+        step = math.inf if linear else self._SLOT_STEP
+        # A profile that names no breakpoints (a smooth curve, a custom class)
+        # may still hide an edge inside a step, so its steps are checked at both
+        # ends. Profiles that name their breakpoints cannot.
+        blind = profile is not None and (
+            type(profile).next_breakpoint is TrafficProfile.next_breakpoint
+        )
+        need = 1.0
+        t = t0
+        h = step
+        zero_run = False  # the last step was skipped as zero without a breakpoint
+        while t < limit:
+            nb = self._next_breakpoint(t)
+            end = t + h
+            cut = nb is not None and nb < end
+            if cut:
+                end = nb  # type: ignore[assignment]
+            if end > limit:
+                end = limit
+                cut = True
+            mid = 0.5 * (t + end)
+            rate = self._current_rate(mid)
+            if rate > 0 and zero_run:
+                # The rate came back inside a long skipped step: find where.
+                t, h, zero_run = self._edge(t, mid), step, False
+                continue
+            if rate <= 0:
+                if blind and not cut and self._current_rate(end) > 0:
+                    t, h, zero_run = self._edge(mid, end), step, False
+                    continue
+                if blind and not zero_run and self._current_rate(t) > 0:
+                    # The rate fell to 0 before the middle of the step.
+                    end = self._edge(t, mid)
+                    rate = self._current_rate(0.5 * (t + end))
+                    if rate > 0:
+                        tokens = rate * (end - t)
+                        if tokens >= need:
+                            return self._slot_in_segment(t, end, rate, need)
+                        need -= tokens
+                    t, h, zero_run = end, step, True
+                    continue
+                zero_run = not cut
+                h = step if cut else min(h * 2.0, 3600.0)
+                t = end
+                continue
+            if blind and not cut and self._current_rate(end) <= 0:
+                end = self._edge(mid, end)
+            tokens = rate * (end - t)
+            if tokens >= need:
+                return self._slot_in_segment(t, end, rate, need)
+            need -= tokens
+            t = end
+            h = step
+        return None
+
+    def _slot_in_segment(self, t: float, end: float, mid_rate: float, need: float) -> float:
+        """When *need* tokens have accrued between *t* and *end*.
+
+        The rate is taken as a straight line through the segment. Using its
+        middle value alone put every slot as if the curve ran half a segment
+        early: a rising slope sent too much and a falling one too little.
+        """
+        span = end - t
+        slope = (mid_rate - self._current_rate(t + 0.25 * span)) / (0.25 * span)
+        r0 = max(mid_rate - slope * 0.5 * span, 0.0)
+        # r0 * x + slope * x**2 / 2 = need, in the form without cancellation.
+        total = r0 + math.sqrt(max(r0 * r0 + 2.0 * slope * need, 0.0))
+        return t + min(2.0 * need / total, span) if total > 0 else end
+
+    def _edge(self, lo: float, hi: float) -> float:
+        """Where the rate changes between *lo* and *hi*, which differ in sign.
+
+        The curve is at 0 on one side and above 0 on the other; bisect to a
+        microsecond. Used only where a profile did not name its breakpoints.
+        """
+        up = self._current_rate(hi) > 0
+        while hi - lo > 1e-6:
+            m = 0.5 * (lo + hi)
+            if (self._current_rate(m) > 0) == up:
+                hi = m
+            else:
+                lo = m
+        return hi if up else lo

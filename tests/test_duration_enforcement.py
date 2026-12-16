@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestServer
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep
 from pywrkr.traffic_profiles import RateLimiter, StepProfile, parse_traffic_profile
 from pywrkr.workers import _calc_effective_timeout, run_benchmark, run_user_simulation
+from tests.test_rate_curve import guard
 
 
 class TestAcquireDeadline(unittest.IsolatedAsyncioTestCase):
@@ -51,8 +52,10 @@ class TestAcquireDeadline(unittest.IsolatedAsyncioTestCase):
     async def test_zero_rate_phase_returns_false_after_deadline(self):
         profile = StepProfile(levels=[0.0, 0.0])
         rl = RateLimiter(rate=10, traffic_profile=profile, duration=60)
-        self.assertIs(await rl.acquire(), True)
+        guard(rl, 1_000)  # a runaway search raises: nothing can interrupt it
+        # Not even the first request goes out while the curve is at 0 (#475).
         t0 = time.monotonic()
+        self.assertIs(await rl.acquire(time.monotonic() + 0.05), False)
         self.assertIs(await rl.acquire(time.monotonic() + 0.05), False)
         self.assertLess(time.monotonic() - t0, 1.0)
 
