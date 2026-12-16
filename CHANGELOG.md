@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `--autofind` result file now carries the same header keys as the single-run and `--url-file` files: `schema_version`, a `config` block (`mode: "autofind"`, `url`, `url_host`, `connections`, `keep_alive`, `timeout_sec`, and the ramp knobs `start_users`/`max_users`/`step_multiplier`/`step_duration`/`max_error_rate`/`max_p95`), and the run's `--tag`s. Without them a consumer had to special-case the one artefact people compare across environments, and `--tag` was silently dropped. (#460)
+
 ### Fixed
 
 - The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)

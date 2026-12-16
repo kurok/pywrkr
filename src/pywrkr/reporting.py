@@ -999,6 +999,15 @@ def _pywrkr_version() -> str:
     return __version__
 
 
+def _url_host(url: str) -> str | None:
+    """The ``host[:port]`` of *url* as written, without userinfo; ``None`` if absent.
+
+    Shared by the single-run and ``--autofind`` writers so ``compare`` and
+    ``summary`` read the same ``url_host`` from both.
+    """
+    return urlparse(url).netloc.rpartition("@")[2] or None
+
+
 def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
     """Capture the load shape a run was asked for.
 
@@ -1022,7 +1031,7 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         "duration": config.duration,
         "num_requests": config.num_requests,
         "rate": config.rate,
-        "url_host": urlparse(config.url).netloc.rpartition("@")[2] or None,
+        "url_host": _url_host(config.url),
         # The full target, redacted like every other report sink (no userinfo,
         # no query string). Unlike url_host it tells two endpoints of one host apart.
         "url": loggable_url(config.url, keep_query_names=True),

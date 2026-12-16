@@ -554,9 +554,14 @@ fragments are removed and query values are redacted, names kept, as in every rep
 a name is shown only if it looks like a short identifier, otherwise it and bare parameters show as
 `<redacted>`; a secret passed as a parameter name that looks like an ordinary word can still appear, so put secrets in values or headers), `keep_alive`, `threads` and `timeout_sec`. `threads`
 is the number of worker groups (`-t`), not OS threads; it is `null` in user-simulation and WebSocket
-modes, which ignore it, and `compare` does not compare a `null`. The autofind JSON also carries
-`pywrkr_version` and `started_at`. The
-example shows the new keys with the existing ones abridged.
+modes, which ignore it, and `compare` does not compare a `null`. The autofind JSON carries the
+single-run header keys `schema_version`, `pywrkr_version`, `started_at`, `tags` (always present
+here, `{}` when there are none) and a `config` block (`mode: "autofind"`, `url`, `url_host`,
+`connections`, `keep_alive`, `threads` (always `null`), `timeout_sec`, `read_body`, plus
+`start_users`, `max_users`, `step_multiplier`, `step_duration`, `max_error_rate`, `max_p95`),
+followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`,
+`max_sustainable_users` and the `steps` list. The example shows the new keys with the
+existing ones abridged.
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
