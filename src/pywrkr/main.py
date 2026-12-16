@@ -33,6 +33,7 @@ from pywrkr.compare import (
     EXIT_REGRESSION,
     ResultsError,
     compare_results,
+    is_autofind_result,
     load_baseline,
     load_results,
     parse_fail_on,
@@ -906,6 +907,15 @@ def _run_summary(args: argparse.Namespace) -> None:
         print("Error: --fail-on requires --baseline", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
+    if is_autofind_result(results) and (thresholds or args.baseline):
+        print(
+            f"Error: {args.results}: is an --autofind result; --threshold, --baseline and "
+            "--fail-on take a single-run file. Save a normal run at the user count you chose "
+            "(-u N, without --autofind) instead.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_USAGE)
+
     if results.get("mode") == "multi_url" and (args.baseline or args.fail_on):
         endpoints = results.get("endpoints")
         count = len(endpoints) if isinstance(endpoints, list) else results.get("endpoint_count")
@@ -966,9 +976,9 @@ def _run_summary(args: argparse.Namespace) -> None:
         EXIT_EXPORT_FAILED if results.get("export_errors") else 0,
     ]
     # An --autofind file has no threshold of its own: its verdict is whether a
-    # sustainable user count was found, which is what the run itself exits on
-    # (0 found, 2 not; an interrupted ramp is inconclusive and does not gate).
-    if ci.is_autofind_result(results) and not results.get("interrupted"):
+    # sustainable user count was found (0) or not (2). An interrupted ramp is
+    # inconclusive and does not gate here; the run itself exited 130.
+    if is_autofind_result(results) and not results.get("interrupted"):
         if not isinstance(results.get("max_sustainable_users"), int):
             codes.append(EXIT_THRESHOLD)
     code = combine_exit_codes(*codes)

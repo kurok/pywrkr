@@ -503,9 +503,38 @@ WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocke
     p99             4.85s
 ```
 
+### Transfer and compressed responses
+
+`Total Transfer`, `Transfer/sec`, `total_bytes` and `transfer_per_sec_bytes` count the **decoded**
+body: the HTTP client inflates a `Content-Encoding: gzip`/`br` body before pywrkr counts it, so
+against a compressing origin these figures are larger than what crossed the network, by the
+compression ratio. They are not network throughput. The `--threshold` and `--fail-on` metrics
+`total_bytes` and `transfer_rate` use the same decoded counts.
+
+When a response is compressed the report says so, next to the transfer figures:
+
+```
+  Total Transfer:    488.28KB
+  Body Encoding:     gzip: 100 (transfer counts the decoded body)
+  Wire Body:         3.91KB (100 responses, headers excluded)
+```
+
+- `Wire Body` / `total_wire_bytes` is the sum of the declared `Content-Length` of the responses
+  that have a body: the compressed **body** bytes only, without headers, framing or TLS, so it is
+  below the network total. A chunked response declares no length, so `wire_bytes_responses` (also
+  printed as `N of M responses`) says how many responses the sum covers, and `not measurable` is
+  shown when none declared one.
+- `content_encodings` in `--json` is a count per encoding, `{}` when no response was compressed.
+  `identity` counts as no encoding. HEAD, 1xx, 204 and 304 responses carry no body and add to
+  neither figure.
+- In a distributed run the workers send these fields too. A worker that predates them is shown as
+  `unknown` (`encoding_unknown_responses` in `--json`), not as uncompressed.
+- To measure network bytes, ask the server not to compress: `-H "Accept-Encoding: identity"`.
+  The response is then sent as-is, and `Total Transfer` equals the body bytes on the wire.
+
 ### JSON Output
 
-Use `--json results.json` to save structured results:
+Use `--json results.json` to save structured results. A single-run report looks like this:
 
 ```json
 {
@@ -563,14 +592,13 @@ followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`
 `max_sustainable_users` and the `steps` list. The example shows the new keys with the
 existing ones abridged.
 
-An `--autofind` file is not a single-run file. `compare`, `--baseline` and `summary --baseline`
-name it as such (`is an --autofind result (2 steps, 1s each, 2 users)`) and say what to use instead
-— a normal run at the user count you want to compare; `summary` renders it: the header names the
-ramp (`1-3 users`, `1s per step`) rather than the offered pool size, a table lists each step's
-users, req/s, p50/p95/p99, error rate and verdict, and `Max sustainable users: N` closes it. The
-exit code mirrors the run itself — `0` when a sustainable count was found, `2` when none was, `0`
-for an interrupted ramp, which the report calls inconclusive — and `--github-output` carries
-`max_sustainable_users` and `passed`.
+An `--autofind` file holds a load ramp, not the metrics of one run, so `compare` and `--baseline`
+(also with `--url-file`) refuse it with exit `64` and say it is an `--autofind` result. To use them,
+save a normal run at the user count you chose (`-u N`, without `--autofind`). `summary` renders it:
+the ramp, one row per step in run order, and the maximum sustainable user count. It exits `0` when a
+count was found, `2` when none was, and `0` for an interrupted ramp, which it reports as
+inconclusive (the run itself exits `130`, or `1` when every request failed). This holds for files
+from every pywrkr version.
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
@@ -1123,7 +1151,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `title` | `pywrkr performance report` | Heading used in the report. |
 
 Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-failed` / `usage-error` / `error`), `p50`, `p95`, `p99`,
-`rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`. Latencies are in seconds and
+`rps`, `error-rate`, `total-requests`, `max-sustainable-users`, `results-file`, `summary-file`. Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a
 downstream step can tell "no data" from "zero".
 
@@ -1132,6 +1160,12 @@ whole run: `p50`, `p95` and `p99` are each the highest value among the endpoints
 p50 and p99 may come from different endpoints than p95), `rps` is total requests divided by the
 summed endpoint durations, `error-rate` is total errors divided by total requests, and
 `total-requests` is the sum. `passed` is `false` when any endpoint breaches a threshold.
+
+For an `--autofind` run `max-sustainable-users` is the user count found (empty when none was, or the
+ramp was interrupted), the latencies, `rps` and `error-rate` are those of the step at that count,
+`total-requests` is the sum over the steps, and `passed` is `true` only when a count was found. The
+`thresholds` and `baseline` inputs do not apply to a ramp and fail the step (verdict `usage-error`);
+use `--max-p95` and `--max-error-rate` in `args`.
 
 ```yaml
 - uses: kurok/pywrkr@v4.0.2
@@ -1172,7 +1206,10 @@ pywrkr summary results.json \
 | `--github-output` | Append `key=value` action outputs to this file (usually `$GITHUB_OUTPUT`) |
 
 It re-reads the results file rather than re-running anything, and exits `0` / `2` / `3` on the same
-rules as the main command.
+rules as the main command. For an `--autofind` result file it exits `0`
+when a sustainable user count was found (or the ramp was interrupted) and `2` when none was, and
+refuses `--threshold`, `--baseline` and `--fail-on` with exit `64`: the file has no metrics of one
+run.
 
 ### WebSocket Benchmarking
 
@@ -1632,7 +1669,8 @@ can carry the next response, so there was never bandwidth to save.
 If you want it anyway, what it does is honest about itself:
 
 - `total_bytes` and `transfer_per_sec_bytes` count only what was read, and `--json` records
-  `config.read_body: false` so a zero is never ambiguous.
+  `config.read_body: false` so a zero is never ambiguous. A compressed body that is
+  read is counted decoded; see [Transfer and compressed responses](#transfer-and-compressed-responses).
 - `pywrkr compare` warns when one run read bodies and the other did not, instead of reporting the
   transfer-rate collapse as a regression.
 - **Anything that inspects the body reads it regardless**: a step with an `extract` rule or a body
@@ -1896,7 +1934,9 @@ pywrkr \
 - `error_rate` — error percentage (e.g., `error_rate < 1%` or `error_rate < 1`)
 - `rps` — requests per second
 - `total_requests`, `total_errors` — request and error counts
-- `total_bytes` — bytes received; `transfer_rate` — bytes received per second
+- `total_bytes` — decoded body bytes received (a gzip body is counted after decompression, see
+  [Transfer and compressed responses](#transfer-and-compressed-responses)); `transfer_rate` — the same
+  per second
 - `duration` — run time in seconds
 - Aliases: `mean_latency` (`avg_latency`), `p50_latency` (`p50`), `requests_per_sec` (`rps`)
 

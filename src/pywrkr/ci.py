@@ -200,23 +200,25 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
 
     multi = results.get("mode") == "multi_url"
     if is_autofind_result(results):
-        # A ramp has no single p95: report the verdict, and the last step that
-        # passed, which is what a workflow branches on (#473).
+        # A ramp has no single p95: report the verdict, and the step at the
+        # sustainable user count, which is what a workflow branches on (#473).
         sustainable = results.get("max_sustainable_users")
         steps = [s for s in (results.get("steps") or ()) if isinstance(s, dict)]
-        last_good = next((s for s in reversed(steps) if s.get("passed")), None)
+        found = next((s for s in steps if sustainable and s.get("users") == sustainable), {})
+
+        def _step(key: str, digits: int = 4) -> str:
+            value = found.get(key)
+            return "" if value is None else f"{value:.{digits}f}"
+
         return {
-            "max_sustainable_users": "" if sustainable is None else str(sustainable),
-            "users": "" if sustainable is None else str(sustainable),
-            "rps": "" if not last_good else f"{last_good.get('rps') or 0:.2f}",
-            "p95": "" if not last_good else f"{last_good.get('p95') or 0:.4f}",
-            "error_rate": "" if not last_good else f"{last_good.get('error_rate') or 0:.4f}",
-            "steps": str(len(steps)),
+            "p50": _step("p50"),
+            "p95": _step("p95"),
+            "p99": _step("p99"),
+            "rps": _step("rps", 2),
+            "error_rate": _step("error_rate"),
             "total_requests": str(sum(int(s.get("total_requests") or 0) for s in steps)),
-            # Mirrors the run: a ramp that found no sustainable count is a
-            # failure (exit 2 in the run itself), and an interrupted ramp is
-            # inconclusive.
-            "passed": "true" if isinstance(sustainable, int) else "false",
+            "max_sustainable_users": "" if sustainable is None else str(sustainable),
+            "passed": "false" if sustainable is None else "true",
         }
 
     def _value(metric: str) -> "float | None":
@@ -295,6 +297,18 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
     if value is None:
         return None
     return label, format_value(value, metric_unit(metric))
+
+
+def _export_error_lines(results: dict) -> list[str]:
+    """One warning per failed metrics export."""
+    lines: list[str] = []
+    for err in results.get("export_errors") or ():
+        lines.append("")
+        lines.append(
+            f"> :warning: metrics export failed ({err.get('exporter')} "
+            f"{err.get('endpoint')}): {err.get('error')}"
+        )
+    return lines
 
 
 def _autofind_header(results: dict, target: str | None) -> list[str]:
@@ -400,6 +414,7 @@ def render_markdown(
         header = _autofind_header(results, target)
         lines.append("`" + "` · `".join(str(d) for d in header) + "`")
         lines.extend(_autofind_lines(results))
+        lines.extend(_export_error_lines(results))
         return "\n".join(lines) + "\n"
 
     if descriptors:
@@ -477,12 +492,7 @@ def render_markdown(
                 mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
                 lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
 
-    for err in results.get("export_errors") or ():
-        lines.append("")
-        lines.append(
-            f"> :warning: metrics export failed ({err.get('exporter')} "
-            f"{err.get('endpoint')}): {err.get('error')}"
-        )
+    lines.extend(_export_error_lines(results))
     final_line = _verdict_line(outcomes, comparison, endpoint_rows)
     if results.get("export_errors") and not final_line.startswith("**Failed:**"):
         final_line = "**Export failed:** no gate fired, but the metrics could not be exported."

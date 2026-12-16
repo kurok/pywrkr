@@ -104,6 +104,9 @@ outputs:
   total-requests:
     description: Total requests completed.
     value: ${{ steps.summary.outputs.total_requests }}
+  max-sustainable-users:
+    description: The user count an --autofind run found. Empty for every other run, and when none was found.
+    value: ${{ steps.summary.outputs.max_sustainable_users }}
   results-file:
     description: Path to the JSON results file.
     value: ${{ steps.run.outputs.results-file }}
