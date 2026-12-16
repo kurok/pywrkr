@@ -561,42 +561,61 @@ class RateLimiter:
             self._last_time = now
             return True
 
-        rate = self._current_rate(now)
-        if rate <= 0:
-            # When an active traffic profile legitimately calls for 0 RPS (a
-            # SineProfile trough, a StepProfile/CsvProfile level of 0), that
-            # phase means "emit nothing now" -- pause instead of removing all
-            # throttling.  Sleep a small bounded quantum (never past the end of
-            # the test) so a 0-rate phase actually suppresses traffic.
-            #
-            # A fixed rate of 0 with no profile keeps its historical meaning of
-            # "no rate limiting" and returns immediately.
-            if self.traffic_profile is not None:
-                self.waits += 1
-                elapsed = now - (self._start_time or now)
-                remaining = self.duration - elapsed
-                pause = min(0.1, remaining) if self.duration > 0 else 0.1
-                if deadline is not None:
-                    pause = min(pause, deadline - now)
-                if pause > 0:
-                    if not await self._sleep(pause, stop_event):
-                        return False
-                if deadline is not None and time.monotonic() >= deadline:
-                    return False
+        # A fixed rate of 0 with no profile keeps its historical meaning of "no
+        # rate limiting".
+        if self.start_rate <= 0 and self.traffic_profile is None and self.end_rate is None:
             return True
-        interval = 1.0 / rate
-        target = self._last_time + interval
+
+        # One slot is the point on the curve at which exactly one more request
+        # has accrued since the previous slot -- evaluated *along* the curve, not
+        # at the rate that happens to hold when we ask. Booking 1/rate(now) ahead
+        # made N connections reserve the next N seconds at the starting rate, so
+        # a ramp or a profile was never followed (#475).
+        target = self._advance_one_slot(self._last_time)
         if deadline is not None and target >= deadline:
-            # Refuse without reserving, so the slot does not push later
-            # callers further out for nothing.
+            # Refuse without reserving, so the slot does not push later callers
+            # further out for nothing.
             return False
-        # Reserve our slot immediately so the next caller gets the
-        # slot after ours -- this is safe without a lock because
-        # there is no await between the read and the write.
-        self._last_time = max(target, now)
+        # Reserve our slot immediately so the next caller gets the slot after
+        # ours -- there is no await between the read and the write. The schedule
+        # follows the curve, so a caller that woke late leaves the token it did
+        # not use for the next one: resetting the schedule to `now` (the old
+        # max(target, now)) dropped that credit and under-issued, which is what
+        # made -c 4 lose a third of a ramp (#475).
+        self._last_time = target
         wait = target - now
         if wait > 0:
             self.waits += 1
             if not await self._sleep(wait, stop_event):
                 return False
         return True
+
+    #: Longest step the slot search takes. Small enough that a linear segment is
+    #: sampled finely, large enough that a long wait costs a handful of steps.
+    _SLOT_STEP = 0.05
+
+    def _advance_one_slot(self, t0: float) -> float:
+        """Time at which one more request has accrued after *t0*, along the curve.
+
+        Integrates the rate from *t0* until the accumulated tokens reach 1, then
+        returns that time. A zero-rate stretch accrues nothing, so the search
+        walks across it: with a profile that means "send nothing now", which is
+        what the curve says and what a zero-rate phase must do (#475).
+        """
+        if self._start_time is None:
+            return t0 + (1.0 / self.start_rate if self.start_rate > 0 else 0.0)
+        step = self._SLOT_STEP
+        token = 0.0
+        t = t0
+        while token < 1.0:
+            rate = self._current_rate(t)
+            if rate <= 0:
+                # Nothing accrues here; walk to the next sample.
+                t += step
+                if self.duration and t > (self._start_time + self.duration):
+                    return t
+                continue
+            this = min(step, (1.0 - token) / rate)
+            token += rate * this
+            t += this
+        return t

@@ -1701,6 +1701,8 @@ pywrkr --rate 100 --rate-ramp 1000 -d 60 http://localhost:8080/
 
 At `--rate 500`, the tool sends one request every 2ms. If the server cannot keep up (latency exceeds the interval), requests queue up -- this is expected and useful for identifying saturation points.
 
+The rate is a *schedule*, not a per-request sleep: each slot is the point at which one more request has accrued along the curve, computed from the previous slot, so a ramp or a traffic profile is followed at any `-c` — the number of connections bounds how many slots can be in flight, not the rate. A phase where the curve asks for 0 requests/s (a `step:levels=200,0,200` middle level, a `sine` trough) sends nothing except a request whose slot straddled the boundary.
+
 **Comparison with default "max throughput" mode:**
 
 | Mode | Use Case |
