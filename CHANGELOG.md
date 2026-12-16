@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A release tag now publishes the versioned container images (for example `4.1.0` and `4.1`). `docker-publish` waited for the release event, which GitHub does not send for a release that another workflow creates, so each release needed a manual run.
+
 ## [4.1.0] - 2026-12-16
 
 Ramps and traffic profiles send the load they ask for at any connection count, a `--rate` run reports its actual rate and can fail on a shortfall (`--fail-on-rate`), and `summary` reads `--autofind` and `--url-file` results.
