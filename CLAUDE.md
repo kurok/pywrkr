@@ -87,7 +87,7 @@ Branches MUST use one of these prefixes — other names are **rejected** by GitH
 - **No approving review** required (0 approvals since 2026-11-08); a PR can merge itself once checks are green
 - **All review threads must be resolved** before merge
 - **Required linear history** — squash or rebase merges only
-- **Required status checks**: `test (ubuntu-latest, 3.14)` and `test (macos-latest, 3.15)` must pass
+- **Required status checks**: `test (ubuntu-latest, 3.14)` must pass
 - **CodeQL** analysis must pass (high_or_higher security threshold)
 - No force pushes or branch deletion on `main`
 - Admin bypass is available for maintainers
@@ -98,7 +98,7 @@ All jobs run on `push` to main and on every PR:
 
 1. **lint** — ruff format check + ruff lint
 2. **pre-commit** — trailing whitespace, EOF fixer, YAML/JSON check, ruff
-3. **test** — each OS with the Python its users get: ubuntu-latest × 3.14 (Ubuntu 26.04 LTS python3), macos-latest × 3.15 (Homebrew python3 on macOS 27); coverage (85% threshold) from Ubuntu
+3. **test** — ubuntu-latest × 3.14 (Ubuntu 26.04 LTS python3), with coverage (85% threshold). macOS is not tested here: see `macos-tests.yml` below
 4. **typecheck** — mypy with configured overrides
 5. **security** — bandit + pip-audit
 6. **test-otel** — the OTel export tests with the `[otel]` extra installed
@@ -106,6 +106,8 @@ All jobs run on `push` to main and on every PR:
 8. **all-checks-pass** — gate job that fails unless every job above succeeded
 
 Separate workflows: `codeql.yml` (CodeQL, `security-and-quality` queries), `action-test.yml` (the GitHub Action), `docker-publish.yml`, `release.yml`/`publish.yml` (releases).
+
+**macOS tests** (`macos-tests.yml`, macos-latest × 3.15, Homebrew's python3) run only for a release: `publish.yml` calls them on a `v*` tag and builds and publishes to PyPI only after they pass. To check `main` before tagging: `gh workflow run macos-tests.yml --ref main`. If GitHub has no macOS runner, re-run the failed jobs of the publish run.
 
 Coverage uploads to Codecov from the Ubuntu/3.14 job.
 

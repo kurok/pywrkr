@@ -19,7 +19,15 @@ permissions:
   contents: read
 
 jobs:
+  # First, and before the build: nothing is built or published unless it passes,
+  # and its dependencies never run next to the finished distributions. If no
+  # runner picks it up, re-run the failed jobs of this workflow run.
+  macos-tests:
+    uses: ./.github/workflows/macos-tests.yml
+
   release-build:
+    needs:
+      - macos-tests
     runs-on: ubuntu-latest
 
     steps:
