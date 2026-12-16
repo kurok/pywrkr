@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-12-16
+
+The `--html-report` file shows the SLO verdicts and the full latency breakdown, and `-v 3` / `-v 4` print the per-request detail again.
+
 ### Changed
 
 - The `--html-report` Latency Breakdown card now has a table below the chart of averages: Avg, Min, p50, p95 and Max for DNS Lookup, TCP Connect, TLS Handshake, TTFB, Transfer and Total, and the new and reused connection counts, formatted as the terminal formats them. A phase that was not measured shows `n/a` instead of `0`, in the table and in the terminal (a DNS, connect or TLS phase counts as not measured when no sampled request had it); it is left out of the chart. The card shows whenever breakdown data exists, and spans the full width. aiohttp reports TCP connect and TLS as one step, so TLS Handshake is always `n/a` and, on an https or wss target, both outputs now say that TCP Connect includes the TLS handshake. `--json` values are unchanged. (#445)
