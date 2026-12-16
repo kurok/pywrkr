@@ -321,21 +321,29 @@ def _format_http_versions(http_versions: "Mapping[str, int]") -> str:
 
 
 def _format_wire_bytes(stats: WorkerStats) -> str:
-    """The wire-byte sum and its coverage, e.g. ``7.65KB (144 of 144 responses)``."""
+    """The compressed body bytes and their coverage, e.g. ``7.65KB (144 of 144 responses)``."""
     if not stats.wire_bytes_responses:
+        if stats.encoding_unknown_responses:
+            return "unknown (a worker that does not report it)"
         return "not measurable (no Content-Length on any response)"
     coverage = (
         f"{stats.wire_bytes_responses:,} of {stats.total_requests:,} responses"
         if stats.wire_bytes_responses != stats.total_requests
         else f"{stats.wire_bytes_responses:,} responses"
     )
-    return f"{format_bytes(stats.total_wire_bytes)} ({coverage})"
+    return f"{format_bytes(stats.total_wire_bytes)} ({coverage}, headers excluded)"
 
 
-def _format_content_encodings(encodings: "Mapping[str, int]") -> str:
-    """``gzip: 1,990``, plus what it means for the byte counters (#450)."""
-    listed = ", ".join(f"{enc}: {n:,}" for enc, n in sorted(encodings.items()))
-    return f"{listed} (transfer counts the decoded body)"
+def _format_content_encodings(stats: WorkerStats) -> str:
+    """``gzip: 1,990``, plus what it means for the byte counters (#450).
+
+    Responses from a worker that does not report the encoding are listed as
+    unknown: they are not known to be uncompressed.
+    """
+    parts = [f"{enc}: {n:,}" for enc, n in sorted(stats.content_encodings.items())]
+    if stats.encoding_unknown_responses:
+        parts.append(f"unknown: {stats.encoding_unknown_responses:,}")
+    return f"{', '.join(parts)} (transfer counts the decoded body)"
 
 
 # ---------------------------------------------------------------------------
@@ -1129,11 +1137,15 @@ def build_results_dict(
         # can tell that total_bytes is the decoded size rather than the bytes
         # that crossed the wire. Empty for an uncompressed run (#450).
         "content_encodings": dict(stats.content_encodings),
-        # Wire body bytes summed from Content-Length, and how many responses that
-        # covers: a chunked response has no declared length. The report prints the
-        # coverage instead of implying the sum is every request (#450).
+        # Compressed body bytes (headers excluded) summed from Content-Length, and
+        # how many responses that covers: a chunked response has no declared
+        # length. The report prints the coverage instead of implying the sum is
+        # every request (#450).
         "total_wire_bytes": stats.total_wire_bytes,
         "wire_bytes_responses": stats.wire_bytes_responses,
+        # Responses from a distributed worker that does not report encodings:
+        # unknown, not uncompressed.
+        "encoding_unknown_responses": stats.encoding_unknown_responses,
         "content_length_errors": stats.content_length_errors,
         # Scenario correlation counters (always present so CI consumers can rely
         # on the key; 0 for non-scenario runs).
@@ -1695,9 +1707,9 @@ def _run_details_html(
     rows.append(("Total Transfer", format_bytes(stats.total_bytes)))
     if stats.http_versions:
         rows.append(("HTTP Versions", _format_http_versions(stats.http_versions)))
-    if stats.content_encodings:
-        rows.append(("Content-Encoding", _format_content_encodings(stats.content_encodings)))
-        rows.append(("Wire Transfer", _format_wire_bytes(stats)))
+    if stats.content_encodings or stats.encoding_unknown_responses:
+        rows.append(("Content-Encoding", _format_content_encodings(stats)))
+        rows.append(("Wire Body", _format_wire_bytes(stats)))
     for label, key in (
         ("Content-Len Errs", "content_length_errors"),
         ("Extract Failures", "extract_failures"),
@@ -2857,12 +2869,11 @@ def _print_console_results(
             print(f"  Rate Limit Waits:  {rate_limiter.waits:,}", file=out)
     print(f"  Transfer/sec:      {format_bytes(transfer_rate)}/s", file=out)
     print(f"  Total Transfer:    {format_bytes(stats.total_bytes)}", file=out)
-    if stats.content_encodings:
+    if stats.content_encodings or stats.encoding_unknown_responses:
         # Without this the figure reads as network throughput, and a compressed
         # origin looks like a bandwidth win (#450).
-        decoded = ", ".join(f"{enc} ({n:,})" for enc, n in sorted(stats.content_encodings.items()))
-        print(f"  Body Encoding:     {decoded} — transfer counts the decoded body", file=out)
-        print(f"  Wire Transfer:     {_format_wire_bytes(stats)}", file=out)
+        print(f"  Body Encoding:     {_format_content_encodings(stats)}", file=out)
+        print(f"  Wire Body:         {_format_wire_bytes(stats)}", file=out)
 
     if stats.ws is not None:
         print_websocket_stats(stats.ws, duration, file=out)

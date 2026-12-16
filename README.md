@@ -503,6 +503,35 @@ WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocke
     p99             4.85s
 ```
 
+### Transfer and compressed responses
+
+`Total Transfer`, `Transfer/sec`, `total_bytes` and `transfer_per_sec_bytes` count the **decoded**
+body: the HTTP client inflates a `Content-Encoding: gzip`/`br` body before pywrkr counts it, so
+against a compressing origin these figures are larger than what crossed the network, by the
+compression ratio. They are not network throughput. The `--threshold` and `--fail-on` metrics
+`total_bytes` and `transfer_rate` use the same decoded counts.
+
+When a response is compressed the report says so, next to the transfer figures:
+
+```
+  Total Transfer:    488.28KB
+  Body Encoding:     gzip: 100 (transfer counts the decoded body)
+  Wire Body:         3.91KB (100 responses, headers excluded)
+```
+
+- `Wire Body` / `total_wire_bytes` is the sum of the declared `Content-Length` of the responses
+  that have a body: the compressed **body** bytes only, without headers, framing or TLS, so it is
+  below the network total. A chunked response declares no length, so `wire_bytes_responses` (also
+  printed as `N of M responses`) says how many responses the sum covers, and `not measurable` is
+  shown when none declared one.
+- `content_encodings` in `--json` is a count per encoding, `{}` when no response was compressed.
+  `identity` counts as no encoding. HEAD, 1xx, 204 and 304 responses carry no body and add to
+  neither figure.
+- In a distributed run the workers send these fields too. A worker that predates them is shown as
+  `unknown` (`encoding_unknown_responses` in `--json`), not as uncompressed.
+- To measure network bytes, ask the server not to compress: `-H "Accept-Encoding: identity"`.
+  The response is then sent as-is, and `Total Transfer` equals the body bytes on the wire.
+
 ### JSON Output
 
 Use `--json results.json` to save structured results:
@@ -1623,13 +1652,8 @@ can carry the next response, so there was never bandwidth to save.
 If you want it anyway, what it does is honest about itself:
 
 - `total_bytes` and `transfer_per_sec_bytes` count only what was read, and `--json` records
-  `config.read_body: false` so a zero is never ambiguous. A compressed response
-  (`Content-Encoding: gzip`/`br`) is decoded by the client before it is counted, so these are
-  *decoded* sizes, not the bytes on the wire; `--json` records `content_encodings` (a count per
-  encoding, `{}` when none) and the report prints a `Body Encoding` line saying so. The wire size is
-  reported separately when the response declares it: `--json` carries `total_wire_bytes` and
-  `wire_bytes_responses` (a chunked response declares no length, so the sum can cover fewer
-  responses than the run made, and the console prints the coverage). (#450)
+  `config.read_body: false` so a zero is never ambiguous. Compressed responses are counted
+  decoded either way; see [Transfer and compressed responses](#transfer-and-compressed-responses).
 - `pywrkr compare` warns when one run read bodies and the other did not, instead of reporting the
   transfer-rate collapse as a regression.
 - **Anything that inspects the body reads it regardless**: a step with an `extract` rule or a body
@@ -1893,7 +1917,9 @@ pywrkr \
 - `error_rate` — error percentage (e.g., `error_rate < 1%` or `error_rate < 1`)
 - `rps` — requests per second
 - `total_requests`, `total_errors` — request and error counts
-- `total_bytes` — bytes received; `transfer_rate` — bytes received per second
+- `total_bytes` — decoded body bytes received (a gzip body is counted after decompression, see
+  [Transfer and compressed responses](#transfer-and-compressed-responses)); `transfer_rate` — the same
+  per second
 - `duration` — run time in seconds
 - Aliases: `mean_latency` (`avg_latency`), `p50_latency` (`p50`), `requests_per_sec` (`rps`)
 

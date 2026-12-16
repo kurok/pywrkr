@@ -47,7 +47,7 @@ class TestWireBytes(unittest.TestCase):
         stats.total_requests = 10
         stats.total_wire_bytes = 540
         stats.wire_bytes_responses = 4
-        self.assertEqual(_format_wire_bytes(stats), "540.00B (4 of 10 responses)")
+        self.assertEqual(_format_wire_bytes(stats), "540.00B (4 of 10 responses, headers excluded)")
 
     def test_formatter_full_coverage_does_not_say_of(self):
         from pywrkr.reporting import _format_wire_bytes
@@ -56,7 +56,7 @@ class TestWireBytes(unittest.TestCase):
         stats.total_requests = 4
         stats.total_wire_bytes = 216
         stats.wire_bytes_responses = 4
-        self.assertEqual(_format_wire_bytes(stats), "216.00B (4 responses)")
+        self.assertEqual(_format_wire_bytes(stats), "216.00B (4 responses, headers excluded)")
 
     def test_formatter_says_when_nothing_was_measurable(self):
         from pywrkr.reporting import _format_wire_bytes
@@ -96,17 +96,125 @@ class TestConsole(unittest.TestCase):
         stats = WorkerStats()
         stats.total_requests = 4
         stats.content_encodings["gzip"] += 4
+        stats.total_wire_bytes, stats.wire_bytes_responses = 216, 4
         text = self._print(stats)
         self.assertIn("Body Encoding:", text)
-        self.assertIn("gzip (4)", text)
+        self.assertIn("gzip: 4", text)
         self.assertIn("decoded body", text)
         # The wire figure sits next to it, with its coverage.
-        self.assertIn("Wire Transfer:", text)
+        self.assertIn("Wire Body:", text)
+        self.assertIn("headers excluded", text)
 
     def test_uncompressed_run_is_unchanged(self):
         stats = WorkerStats()
         stats.total_requests = 1
         self.assertNotIn("Body Encoding:", self._print(stats))
+
+
+class TestHeaderValue(unittest.TestCase):
+    def test_plain_dict_with_lower_case_keys(self):
+        """What the httpx backend hands over, and what HTTP/2 mandates."""
+        from pywrkr.backends import header_value
+
+        self.assertEqual(header_value({"content-encoding": "gzip"}, "Content-Encoding"), "gzip")
+        self.assertEqual(header_value({"Content-Length": "5"}, "content-length"), "5")
+        self.assertIsNone(header_value({"x": "1"}, "Content-Length"))
+
+    def test_case_insensitive_mapping(self):
+        from multidict import CIMultiDict
+
+        from pywrkr.backends import header_value
+
+        self.assertEqual(header_value(CIMultiDict({"content-length": "7"}), "Content-Length"), "7")
+
+
+class TestHtmlRows(unittest.TestCase):
+    def _rows(self, stats: WorkerStats) -> str:
+        from pywrkr.reporting import _run_details_html
+
+        config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=1, duration=1.0)
+        results = build_results_dict(stats, 1.0, 1, config)
+        return _run_details_html(stats, results, config, 1, False, False)
+
+    def test_rows_present_for_a_compressed_run(self):
+        stats = WorkerStats()
+        stats.total_requests = 3
+        stats.content_encodings["gzip"] += 3
+        stats.total_wire_bytes, stats.wire_bytes_responses = 162, 3
+        html = self._rows(stats)
+        self.assertIn("Content-Encoding", html)
+        self.assertIn("gzip: 3", html)
+        self.assertIn("Wire Body", html)
+        self.assertIn("162.00B", html)
+
+    def test_rows_absent_for_an_uncompressed_run(self):
+        stats = WorkerStats()
+        stats.total_requests = 3
+        html = self._rows(stats)
+        self.assertNotIn("Content-Encoding", html)
+        self.assertNotIn("Wire Body", html)
+
+
+class TestResponsesWithoutBody(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, handler, method="GET", **kwargs):
+        app = web.Application()
+        app.router.add_route("*", "/", handler)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                method=method,
+                num_requests=3,
+                connections=1,
+                duration=None,
+                _quiet=True,
+                **kwargs,
+            )
+            stats, _ = await run_benchmark(config)
+        return stats
+
+    async def test_head_counts_no_wire_bytes_or_encoding(self):
+        async def handler(request):
+            return web.Response(
+                status=200,
+                headers={"Content-Encoding": "gzip", "Content-Length": "5000"},
+            )
+
+        stats = await self._run(handler, method="HEAD")
+        self.assertEqual(stats.total_requests, 3)
+        self.assertEqual(stats.total_wire_bytes, 0)
+        self.assertEqual(stats.wire_bytes_responses, 0)
+        self.assertEqual(dict(stats.content_encodings), {})
+
+    async def test_304_counts_no_wire_bytes_or_encoding(self):
+        async def handler(request):
+            return web.Response(
+                status=304,
+                headers={"Content-Encoding": "gzip", "Content-Length": "5000"},
+            )
+
+        stats = await self._run(handler)
+        self.assertEqual(stats.total_requests, 3)
+        self.assertEqual(stats.total_wire_bytes, 0)
+        self.assertEqual(stats.wire_bytes_responses, 0)
+        self.assertEqual(dict(stats.content_encodings), {})
+
+    async def test_204_counts_nothing(self):
+        async def handler(request):
+            return web.Response(status=204, headers={"Content-Encoding": "gzip"})
+
+        stats = await self._run(handler)
+        self.assertEqual(dict(stats.content_encodings), {})
+        self.assertEqual(stats.wire_bytes_responses, 0)
+
+    def test_body_predicate(self):
+        from pywrkr.workers import _response_has_body
+
+        self.assertTrue(_response_has_body("GET", 200))
+        self.assertTrue(_response_has_body("POST", 404))
+        self.assertFalse(_response_has_body("head", 200))
+        self.assertFalse(_response_has_body("GET", 100))
+        self.assertFalse(_response_has_body("GET", 204))
+        self.assertFalse(_response_has_body("GET", 304))
 
 
 class TestLiveRun(unittest.IsolatedAsyncioTestCase):
@@ -142,8 +250,90 @@ class TestLiveRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats.total_bytes, 3 * 5000)
         # The wire length comes from Content-Length, so it is the compressed size.
         self.assertEqual(stats.wire_bytes_responses, 3)
-        self.assertLess(stats.total_wire_bytes, stats.total_bytes)
+        self.assertEqual(stats.total_wire_bytes, 3 * len(payload))
         results = build_results_dict(stats, 1.0, 1, None)
         self.assertIn("gzip", results["content_encodings"])
         # Serialisable, so --json can write it.
         json.dumps(results)
+
+    async def _serve(self, handler, num_requests=4, **kwargs):
+        app = web.Application()
+        app.router.add_get("/", handler)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                num_requests=num_requests,
+                connections=1,
+                duration=None,
+                _quiet=True,
+                **kwargs,
+            )
+            stats, _ = await run_benchmark(config)
+        return stats
+
+    async def test_encoding_name_is_normalised(self):
+        import gzip as _gzip
+
+        payload = _gzip.compress(b"q" * 100)
+
+        async def handler(request):
+            return web.Response(body=payload, headers={"Content-Encoding": " GZip "})
+
+        stats = await self._serve(handler, num_requests=2)
+        self.assertEqual(dict(stats.content_encodings), {"gzip": 2})
+
+    async def test_identity_is_no_encoding(self):
+        async def handler(request):
+            return web.Response(body=b"x" * 50, headers={"Content-Encoding": "identity"})
+
+        stats = await self._serve(handler, num_requests=2)
+        self.assertEqual(dict(stats.content_encodings), {})
+        self.assertNotIn("Body Encoding:", self._text(stats))
+
+    def _text(self, stats: WorkerStats) -> str:
+        out = io.StringIO()
+        config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=1, duration=1.0)
+        print_results(stats, 1.0, 1, 0.0, config, file=out)
+        return out.getvalue()
+
+    async def test_chunked_gzip_has_no_wire_length(self):
+        import gzip as _gzip
+
+        payload = _gzip.compress(b"c" * 4000)
+
+        async def handler(request):
+            resp = web.StreamResponse(headers={"Content-Encoding": "gzip"})
+            resp.enable_chunked_encoding()
+            await resp.prepare(request)
+            await resp.write(payload)
+            await resp.write_eof()
+            return resp
+
+        stats = await self._serve(handler, num_requests=3)
+        self.assertEqual(dict(stats.content_encodings), {"gzip": 3})
+        self.assertEqual(stats.total_bytes, 3 * 4000)
+        self.assertEqual(stats.wire_bytes_responses, 0)
+        self.assertEqual(stats.total_wire_bytes, 0)
+        self.assertIn("not measurable", self._text(stats))
+
+    async def test_mixed_gzip_and_plain_run(self):
+        import gzip as _gzip
+
+        payload = _gzip.compress(b"m" * 3000)
+        calls = {"n": 0}
+
+        async def handler(request):
+            calls["n"] += 1
+            if calls["n"] % 2:
+                return web.Response(body=payload, headers={"Content-Encoding": "gzip"})
+            return web.Response(body=b"p" * 100)
+
+        stats = await self._serve(handler, num_requests=4)
+        self.assertEqual(stats.total_requests, 4)
+        self.assertEqual(dict(stats.content_encodings), {"gzip": 2})
+        self.assertEqual(stats.total_bytes, 2 * 3000 + 2 * 100)
+        # Plain responses declare a Content-Length too, so they are wire bytes.
+        self.assertEqual(stats.wire_bytes_responses, 4)
+        self.assertEqual(stats.total_wire_bytes, 2 * len(payload) + 2 * 100)
+        text = self._text(stats)
+        self.assertIn("gzip: 2", text)
