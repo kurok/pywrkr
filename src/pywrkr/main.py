@@ -33,6 +33,7 @@ from pywrkr.compare import (
     EXIT_REGRESSION,
     ResultsError,
     compare_results,
+    is_autofind_result,
     load_baseline,
     load_results,
     parse_fail_on,
@@ -449,6 +450,18 @@ def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     """Add rate limiting and traffic shaping options to the parser."""
     parser.add_argument(
         "--rate", type=float, default=None, help="Target requests per second (constant rate mode)"
+    )
+    parser.add_argument(
+        "--fail-on-rate",
+        type=float,
+        default=None,
+        metavar="PERCENT",
+        help=(
+            "Fail the run (exit 1) when the achieved rate is below PERCENT%% of the "
+            "--rate target, e.g. --fail-on-rate 95. Off by default: a run that carried "
+            "less load than asked for is reported, but does not fail the build unless "
+            "you ask it to. Requires --rate"
+        ),
     )
     parser.add_argument(
         "--rate-ramp",
@@ -893,6 +906,15 @@ def _run_summary(args: argparse.Namespace) -> None:
         results = ci.load_results(args.results)
     except (OSError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+
+    if is_autofind_result(results):
+        print(
+            f"Error: {args.results}: is an --autofind result; summary needs metrics from a "
+            "single run. Save a normal run at the user count you chose (-u N, without "
+            "--autofind) instead.",
+            file=sys.stderr,
+        )
         sys.exit(EXIT_USAGE)
 
     try:
@@ -1653,6 +1675,15 @@ def _validate_load_params(
     if args.rate is not None and args.rate <= 0:
         parser.error("--rate must be greater than 0")
 
+    if args.fail_on_rate is not None:
+        if args.rate is None:
+            parser.error("--fail-on-rate requires --rate (there is no target to fall short of)")
+        if not 0 < args.fail_on_rate <= 100:
+            parser.error(
+                f"--fail-on-rate must be between 0 and 100 (a percentage of --rate), "
+                f"got {args.fail_on_rate:g}"
+            )
+
     duration = args.duration
     if args.users is None and args.num_requests is None and duration is None:
         duration = DEFAULT_DURATION
@@ -2062,6 +2093,7 @@ def _parse_and_validate_args(
         random_param=args.random_param,
         live_dashboard=args.live,
         rate=args.rate,
+        fail_on_rate=args.fail_on_rate,
         rate_ramp=args.rate_ramp,
         traffic_profile=None,
         scenario=scenario,

@@ -142,6 +142,7 @@
     "connections": 5,
     "users": null,
     "duration": 5.0,
+    "fail_on_rate": null,
     "num_requests": null,
     "rate": null,
     "url_host": "127.0.0.1:8080",

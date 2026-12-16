@@ -437,6 +437,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | `-R` | `--random-param` | Append unique `_cb=<uuid>` query param per request (cache-buster) |
 | | `--rate` | Target requests per second (constant rate mode) |
 | | `--rate-ramp` | Linearly ramp rate from `--rate` to this value over the duration |
+| | `--fail-on-rate` | Fail the run (exit `1`) when the achieved rate is below this percentage of the target, e.g. `--fail-on-rate 95`. Requires `--rate`. Off by default: a shortfall is always reported, but only fails the run when you ask it to. The target is `--rate`, the `--rate-ramp` midpoint, or the `--traffic-profile` integrated over the run, measured over the `-d` send window (in-flight drain excluded); a threshold breach `2` still outranks it |
 | | `--traffic-profile` | Traffic shaping profile: `sine`, `step`, `sawtooth`, `square`, `spike`, `business-hours`, or `csv:file.csv` |
 | | `--html-report` | Generate interactive Gatling-style HTML report to file: run details, an SLO Thresholds card (PASS/FAIL per `--threshold`, as in the terminal and `--json`), charts, and with `--latency-breakdown` a per-phase table. With two or more `--url-file` entries it writes `name-N.ext` per endpoint (N = the endpoint's 1-based `index` in `--json`), each with that endpoint's own verdicts; one entry keeps the path as given |
 | | `--live` | Live TUI dashboard during benchmark (requires `pywrkr[tui]`) |
@@ -534,7 +535,7 @@ When a response is compressed the report says so, next to the transfer figures:
 
 ### JSON Output
 
-Use `--json results.json` to save structured results:
+Use `--json results.json` to save structured results. A single-run report looks like this:
 
 ```json
 {
@@ -591,6 +592,11 @@ here, `{}` when there are none) and a `config` block (`mode: "autofind"`, `url`,
 followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`,
 `max_sustainable_users` and the `steps` list. The example shows the new keys with the
 existing ones abridged.
+
+An `--autofind` file holds a load ramp, not the metrics of one run, so `compare`, `--baseline`
+(also with `--url-file`) and `summary` refuse it with exit `64` and say it is an `--autofind`
+result; this holds for files from every pywrkr version. To use those commands, save a normal run at
+the user count you chose (`-u N`, without `--autofind`).
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
@@ -1135,7 +1141,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `save-baseline` | `""` | Also write this run's results here, to commit or cache. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched, so delete it first if a later step commits or caches it. It must not be the same file as `results-file` (exit `64`). With `--url-file` in `args` it holds every endpoint. `--baseline` and `--fail-on` put in `args` with `--url-file` gate each endpoint and can fail the step, but the `verdict` output stays `pass` (the `baseline` input still goes through `summary`, which refuses a `--url-file` result). |
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
-| `soft-fail` | `false` | Report a breach without failing the step. |
+| `soft-fail` | `false` | Report a breach without failing the step. Applies to a `summary` that rejects its inputs (exit `64`) too: the job stays green; the log has the exact error and the job summary the general reason. |
 | `html-report` | `""` | Also write a standalone HTML report here. With two or more `--url-file` entries in `args` it writes `name-N.ext` per endpoint (`r-1.html`, `r-2.html` for `r.html`), not `name.ext`. |
 | `results-file` | `pywrkr-results.json` | Where the JSON results go. |
 | `summary-file` | `pywrkr-report.md` | Where the rendered markdown goes. |
@@ -1143,7 +1149,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `title` | `pywrkr performance report` | Heading used in the report. |
 
 Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-failed` / `usage-error` / `error`), `p50`, `p95`, `p99`,
-`rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`. Latencies are in seconds and
+`rps`, `error-rate`, `total-requests`, `results-file`, `summary-file`, `summary-exit-code` (the exit code of `pywrkr summary`). Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a
 downstream step can tell "no data" from "zero".
 
@@ -1192,7 +1198,8 @@ pywrkr summary results.json \
 | `--github-output` | Append `key=value` action outputs to this file (usually `$GITHUB_OUTPUT`) |
 
 It re-reads the results file rather than re-running anything, and exits `0` / `2` / `3` on the same
-rules as the main command.
+rules as the main command. An `--autofind` result file is refused with exit `64`: it has no metrics
+of one run, so save a normal run at the user count you chose (`-u N`) instead.
 
 ### WebSocket Benchmarking
 
@@ -1712,7 +1719,7 @@ The rate is a *schedule*, not a per-request sleep: each slot is the point at whi
 | `--rate N --rate-ramp M` | Find breaking point; gradual load increase |
 | `--rate N --traffic-profile P` | Realistic traffic patterns (sine, spikes, CSV replay) |
 
-Results include "Target RPS" vs "Actual RPS" and "Rate Limit Waits" count (how many times the limiter had to slow down a worker).
+Results include "Target RPS" vs "Actual RPS" and "Rate Limit Waits" count (how many times the limiter had to slow down a worker). "Actual RPS" is measured over the `-d` send window (for `-n`, over the rate limiter's send span), so a run that spends extra time draining in-flight requests does not look short (the report prints `Rate Window: 1.000s of 1.335s (in-flight drain excluded)` when the two differ). When the target is missed by more than 10 % — or by more than `--fail-on-rate` allows — the report says so after the totals: `WARNING: achieved 43.00 rps of the 200.00 target (78% of the requested load was not sent). Raise --connections (or lower --rate) if the target matters.` In `-u` mode it suggests `--users` or a lower `--think-time` instead, since `--connections` does not apply. For a `--rate-ramp` or `--traffic-profile` run the target is the average the limiter intended, `target_rps` in the JSON stays the base `--rate`, and `rate_shortfall_pct` is measured against `rate_verdict.target_rps`; the warning then suggests lowering `--rate` or trying fewer `--connections`, because waiting workers book their slots at the low rate and more connections make it worse. An absolute profile (`step` levels, a CSV of rates) runs in full on every worker, so a distributed master multiplies its target by the number of workers. `--fail-on-rate 95` makes the shortfall fail the run (exit `1`), in single-node and distributed runs alike, with a threshold breach `2` still taking precedence; an interrupted run is not judged. The `--json` file records `rate_verdict` (window, target, achieved, shortfall, tolerance, `passed`, `fail_on_rate`, `floor_failed`) alongside `target_rps`, `rate_achieved` and `rate_shortfall_pct`, and `config.fail_on_rate`.
 
 ### Traffic Profiles
 
