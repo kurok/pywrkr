@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The HTML report (`--html-report`) carries an **SLO Thresholds** block: every configured `--threshold` with the measured value in its own unit and PASS/FAIL, plus a `N of M threshold(s) failed` headline. The terminal and the JSON both had this; the HTML report — the artefact attached to a PR or uploaded as a CI artifact — had no trace of the gate, so a run that breached its SLO read as a clean one. Rendered only when thresholds were configured. (#444)
+
 ## [4.0.1] - 2026-12-16
 
 Fixes the GitHub Action and the documentation. The pywrkr package code is the same as in 4.0.0.

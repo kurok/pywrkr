@@ -45,6 +45,8 @@
                     text-transform: uppercase; letter-spacing: 0.5px; }
   .chart-card.full { grid-column: 1 / -1; }
   .errors-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  .errors-table td.green, p.green { color: var(--green); font-weight: 600; }
+  .errors-table td.red, p.red { color: var(--accent); font-weight: 600; }
   .errors-table th, .errors-table td { padding: 8px 12px; text-align: left;
                                         border-bottom: 1px solid var(--border); }
   .errors-table th { color: var(--muted); font-size: 0.8em; text-transform: uppercase; }
@@ -103,6 +105,9 @@ $banner_html
 
 <!-- Run details -->
 $run_details_html
+
+<!-- SLO thresholds -->
+$slo_html
 
 <!-- Charts -->
 <div class="charts">

@@ -1466,6 +1466,12 @@ def generate_gatling_html_report(
         "run_details_html": _run_details_html(
             stats, results, config, connections, all_failed, len(finite_lat) > 1
         ),
+        "slo_html": _slo_html(
+            list(config.thresholds) if config is not None else [],
+            stats,
+            duration,
+            results.get("export_errors", []),
+        ),
         "hist_svg": hist_svg,
         "pct_svg": pct_svg,
         "rps_svg": rps_svg,
@@ -1477,6 +1483,56 @@ def generate_gatling_html_report(
 
     template = _load_template("gatling_report.html")
     return template.safe_substitute(context)
+
+
+def _slo_html(
+    thresholds: list,
+    stats: WorkerStats,
+    duration: float,
+    export_errors: "Sequence[Mapping[str, str]]",
+) -> str:
+    """The SLO block: every configured threshold with what was measured.
+
+    The report is the artefact attached to a PR or uploaded as a CI artifact, so
+    a run whose gate failed must not read as a green one. Rendered only when
+    thresholds were configured, exactly as the terminal table is (#444).
+    """
+    if not thresholds:
+        return ""
+    outcomes = evaluate_thresholds(thresholds, stats, duration)
+    rows = []
+    for threshold, actual, passed in outcomes:
+        # Same formatting as the console table, so the two never disagree about
+        # a measured value or about "not measured".
+        shown = format_threshold_actual(
+            threshold.metric, None if actual is None or not math.isfinite(actual) else actual
+        )
+        css = "green" if passed else "red"
+        status = "PASS" if passed else "FAIL"
+        rows.append(
+            "<tr>"
+            f"<td>{_html_escape(threshold.raw_expr)}</td>"
+            f"<td>{_html_escape(shown)}</td>"
+            f'<td class="{css}">{status}</td>'
+            "</tr>"
+        )
+    failed = sum(1 for _, actual, passed in outcomes if not passed)
+    headline = (
+        f"All {len(outcomes)} threshold(s) passed"
+        if not failed
+        else f"{failed} of {len(outcomes)} threshold(s) failed"
+    )
+    css = "green" if not failed else "red"
+    return (
+        '<div class="chart-card full" style="margin-bottom:28px">\n'
+        "  <h3>SLO Thresholds</h3>\n"
+        f'  <p class="{css}"><strong>{_html_escape(headline)}</strong></p>\n'
+        '  <table class="errors-table">\n'
+        "    <tr><th>Expression</th><th>Measured</th><th>Status</th></tr>\n"
+        f"    {''.join(rows)}\n"
+        "  </table>\n"
+        "</div>\n"
+    )
 
 
 def _banner_html(
