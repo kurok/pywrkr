@@ -90,6 +90,7 @@ class TestSummaryFallback(unittest.TestCase):
         rel_summary: str = "summary.md",
         stale: "str | None" = None,
         block_dir: bool = False,
+        make_dir: bool = True,
     ) -> "tuple[int, str, dict, str]":
         script = _step("Render summary")["run"]
         with tempfile.TemporaryDirectory() as d:
@@ -105,8 +106,11 @@ class TestSummaryFallback(unittest.TestCase):
             gh_out = tmp / "gh_out"
             fake = tmp / "pywrkr"
             body = ["#!/bin/sh"]
+            # Like pywrkr: the results must still be there when it reads them.
+            body.append(f'[ -s "{tmp / "results.json"}" ] || exit 64')
             if writes_file:
-                body.append(f'mkdir -p "$(dirname "{summary}")"')
+                if make_dir:
+                    body.append(f'mkdir -p "$(dirname "{summary}")"')
                 body.append(f'printf "## t\\n" > "{summary}"')
             body.append(f"exit {pywrkr_rc}")
             fake.write_text("\n".join(body) + "\n")
@@ -195,6 +199,22 @@ class TestSummaryFallback(unittest.TestCase):
         self.assertNotIn("OLD RESULT", text)
         self.assertIn("rejected its command line or inputs", text)
         self.assertEqual(outputs["verdict"], "usage-error")
+
+    def test_a_summary_file_that_is_also_the_input_is_read_first(self):
+        rc, text, outputs, err = self._run_render(
+            pywrkr_rc=0, writes_file=True, rel_summary="results.json"
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(outputs["verdict"], "pass")
+        self.assertIn("## t", text)
+
+    def test_a_missing_summary_folder_is_created_for_pywrkr(self):
+        rc, text, outputs, err = self._run_render(
+            pywrkr_rc=0, writes_file=True, rel_summary="reports/deep/s.md", make_dir=False
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(outputs["verdict"], "pass")
+        self.assertIn("## t", text)
 
     def test_a_real_summary_is_not_overwritten(self):
         rc, text, outputs, err = self._run_render(pywrkr_rc=0, writes_file=True)
@@ -319,6 +339,8 @@ class TestActionTestCoversIt(unittest.TestCase):
         self.assertGreaterEqual(len(bad), 2)
         soft = [s for s in bad if str((s.get("with") or {}).get("soft-fail")) == "true"]
         self.assertEqual(len(soft), 1)
+        # The job summary is the step that crashed, so the soft-fail case needs it.
+        self.assertNotIn("job-summary", soft[0]["with"])
 
 
 if __name__ == "__main__":
