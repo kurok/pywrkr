@@ -3,6 +3,7 @@
 
 import asyncio
 import collections
+import gzip
 import json
 import os
 import tempfile
@@ -379,6 +380,9 @@ class TestStatsPlumbing(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+GZIP_BODY = gzip.compress(b"z" * 5000)
+
+
 class _H2Server:
     """A hypercorn server speaking cleartext HTTP/2 (h2c) on an ephemeral port.
 
@@ -411,6 +415,13 @@ class _H2Server:
             await self._shutdown.wait()
             return
         body = b'{"ok": true}'
+        extra: list[tuple[bytes, bytes]] = []
+        if scope.get("path") == "/gzip":
+            body = GZIP_BODY
+            extra = [(b"content-encoding", b"gzip")]
+        if scope.get("path") == "/vary":
+            # Declared lengths alternate between 100 and 101.
+            body = b"v" * (100 + self.protocols.count("2") % 2)
         await send(
             {
                 "type": "http.response.start",
@@ -418,6 +429,7 @@ class _H2Server:
                 "headers": [
                     (b"content-type", b"application/json"),
                     (b"content-length", str(len(body)).encode()),
+                    *extra,
                 ],
             }
         )
@@ -489,6 +501,14 @@ class _H2Server:
         return f"http://127.0.0.1:{self.port}/"
 
     @property
+    def gzip_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/gzip"
+
+    @property
+    def vary_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/vary"
+
+    @property
     def hang_url(self) -> str:
         return f"http://127.0.0.1:{self.port}/hang"
 
@@ -506,7 +526,7 @@ class TestHttp2Integration(unittest.IsolatedAsyncioTestCase):
 
     def _config(self, **kwargs):
         defaults = {"connections": 4, "duration": 1.0, "threads": 1, "timeout_sec": 5}
-        return pywrkr.BenchmarkConfig(url=self.server.url, **{**defaults, **kwargs})
+        return pywrkr.BenchmarkConfig(**{"url": self.server.url, **defaults, **kwargs})
 
     async def _run(self, **kwargs):
         with patch("sys.stdout", new_callable=StringIO) as out:
@@ -620,6 +640,27 @@ class TestHttp2Integration(unittest.IsolatedAsyncioTestCase):
         with open(path, encoding="utf-8") as handle:
             results = json.load(handle)
         self.assertEqual(results["http_versions"], {"2": 20})
+
+    async def test_verify_length_compares_declared_lengths_over_http2(self):
+        common = {"http2": True, "verify_content_length": True, "connections": 1, "duration": None}
+        # The compressed size differs from the decoded one, which is not an error.
+        stats, _, _ = await self._run(url=self.server.gzip_url, num_requests=4, **common)
+        self.assertEqual(stats.content_length_errors, 0)
+        # Half of the responses declare another length than the first one.
+        stats, _, _ = await self._run(url=self.server.vary_url, num_requests=10, **common)
+        self.assertEqual(stats.content_length_errors, 5)
+
+    async def test_gzip_response_is_recorded_despite_lower_case_headers(self):
+        """httpx hands over lower-case header names; the lookup must not miss (#450)."""
+        stats, _, text = await self._run(
+            http2=True, url=self.server.gzip_url, num_requests=4, duration=None
+        )
+        self.assertEqual(dict(stats.http_versions), {"2": 4})
+        self.assertEqual(dict(stats.content_encodings), {"gzip": 4})
+        self.assertEqual(stats.total_bytes, 4 * 5000)
+        self.assertEqual(stats.total_wire_bytes, 4 * len(GZIP_BODY))
+        self.assertEqual(stats.wire_bytes_responses, 4)
+        self.assertIn("Body Encoding:", text)
 
 
 @requires_http2

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
 import socket
@@ -23,6 +24,7 @@ from pywrkr.config import (
     SSLConfig,
     Threshold,
     WorkerStats,
+    merge_stats,
 )
 from pywrkr.distributed import (
     _deserialize_config,
@@ -36,6 +38,7 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from pywrkr.reporting import build_results_dict, print_results
 
 
 class TestConfigSerialization(unittest.TestCase):
@@ -1410,3 +1413,66 @@ class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
                 data = json.load(f)
         self.assertEqual(code, 1)
         self.assertEqual(data["crashed_workers"], 1)
+
+
+class TestContentEncodingOnTheWire(unittest.TestCase):
+    """content_encodings and the wire bytes cross the master/worker boundary (#450)."""
+
+    def _stats(self):
+        stats = WorkerStats()
+        stats.total_requests = 6
+        stats.content_encodings["gzip"] += 4
+        stats.total_wire_bytes, stats.wire_bytes_responses = 216, 4
+        return stats
+
+    def test_round_trip(self):
+        restored = _deserialize_stats(json.loads(json.dumps(_serialize_stats(self._stats()))))
+        self.assertEqual(dict(restored.content_encodings), {"gzip": 4})
+        self.assertEqual(restored.total_wire_bytes, 216)
+        self.assertEqual(restored.wire_bytes_responses, 4)
+        self.assertEqual(restored.encoding_unknown_responses, 0)
+
+    def test_older_worker_is_unknown_not_uncompressed(self):
+        payload = _serialize_stats(self._stats())
+        for key in (
+            "content_encodings",
+            "total_wire_bytes",
+            "wire_bytes_responses",
+            "encoding_unknown_responses",
+        ):
+            del payload[key]
+        restored = _deserialize_stats(payload)
+        self.assertEqual(restored.encoding_unknown_responses, 6)
+        results = build_results_dict(restored, 1.0, 1, None)
+        self.assertEqual(results["encoding_unknown_responses"], 6)
+
+    def test_unknown_is_said_in_the_console(self):
+        payload = _serialize_stats(self._stats())
+        del payload["content_encodings"]
+        out = io.StringIO()
+        config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=1, duration=1.0)
+        print_results(_deserialize_stats(payload), 1.0, 1, 0.0, config, file=out)
+        self.assertIn("unknown: 6", out.getvalue())
+
+    def test_merge_keeps_unknown_apart_from_known(self):
+        old = self._stats()
+        payload = _serialize_stats(old)
+        del payload["content_encodings"]
+        merged = merge_stats([_deserialize_stats(payload), self._stats()])
+        self.assertEqual(dict(merged.content_encodings), {"gzip": 4})
+        self.assertEqual(merged.encoding_unknown_responses, 6)
+        self.assertEqual(merged.total_wire_bytes, 216)
+
+    def test_invalid_values_are_rejected(self):
+        for key, bad in (
+            ("content_encodings", []),
+            ("content_encodings", {"gzip": -1}),
+            ("content_encodings", {"gzip": "x"}),
+            ("total_wire_bytes", -5),
+            ("wire_bytes_responses", "many"),
+            ("encoding_unknown_responses", float("inf")),
+        ):
+            payload = _serialize_stats(self._stats())
+            payload[key] = bad
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                _deserialize_stats(payload)

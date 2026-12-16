@@ -85,6 +85,23 @@ class BackendResponse:
     http_version: str
 
 
+def header_value(headers: Mapping[str, str], name: str) -> "str | None":
+    """One header's value, whatever the case of its name (HTTP names are case-insensitive).
+
+    aiohttp hands over a case-insensitive mapping; the httpx backend copies its
+    headers into a plain dict whose keys are lower-case (and HTTP/2 mandates
+    lower-case). A plain ``.get("Content-Encoding")`` therefore misses every
+    HTTP/2 response, so callers go through here (#450).
+    """
+    if type(headers) is dict:
+        wanted = name.lower()
+        for key, value in headers.items():
+            if key.lower() == wanted:
+                return value
+        return None
+    return headers.get(name)
+
+
 # ---------------------------------------------------------------------------
 # Interface
 # ---------------------------------------------------------------------------
