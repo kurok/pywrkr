@@ -408,6 +408,6 @@ def test_directory_output_path_fails_as_in_single_url_mode(
         argv = ["--url-file", str(url_file), "-n", "4", *argv]
     code, _, err = run_cli(argv, capsys)
     assert code == 1
-    assert f"cannot write {kind}" in err
+    assert err.count(f"cannot write {kind}") == 1  # once, not once per endpoint
     assert "Is a directory" in err
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("reports")) == ["reports"]
