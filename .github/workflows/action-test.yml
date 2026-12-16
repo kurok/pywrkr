@@ -222,11 +222,13 @@ jobs:
           test "$OUTCOME" = "failure"
           test "$VERDICT" = "usage-error"
           test "$SUMMARY_RC" = "64"
-          # The reason is on disk, so "Job summary" has something to cat.
+          # The reason is on disk, so "Job summary" has something to cat. That
+          # the job-summary and verdict steps then run (rather than being skipped
+          # by the failed cat) is pinned by tests/test_action_usage_error.py,
+          # which executes the step scripts; $GITHUB_STEP_SUMMARY is per step, so
+          # a later step cannot read what the action appended.
           test -s usage-error.md
           grep -q 'rejected its command line or inputs' usage-error.md
-          # ... and reached the job summary, which is what the reviewer reads.
-          grep -q 'rejected its command line or inputs' "$GITHUB_STEP_SUMMARY"
 
       # 8. The same, with soft-fail: the job stays green and says why.
       - name: Summary rejects an invalid threshold expression, soft-fail
