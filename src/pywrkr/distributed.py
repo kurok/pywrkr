@@ -65,6 +65,7 @@ from pywrkr.reporting import (
     preload_baseline,
     print_results,
     print_threshold_results,
+    rate_verdict,
     run_baseline_gate,
     run_observability_exports,
     started_at_now,
@@ -578,6 +579,7 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
         "random_param": config.random_param,
         "rate": config.rate,
         "rate_ramp": config.rate_ramp,
+        "fail_on_rate": config.fail_on_rate,
         "traffic_profile": _serialize_traffic_profile(config.traffic_profile),
         "latency_breakdown": config.latency_breakdown,
         "users": config.users,
@@ -635,6 +637,7 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         random_param=data.get("random_param", False),
         rate=data.get("rate"),
         rate_ramp=data.get("rate_ramp"),
+        fail_on_rate=data.get("fail_on_rate"),
         traffic_profile=_deserialize_traffic_profile(data.get("traffic_profile")),
         latency_breakdown=data.get("latency_breakdown", False),
         users=data.get("users"),
@@ -675,6 +678,9 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "template_errors": stats.template_errors,
         # Additive: absent from older workers, whose crashes then stay unknown (0).
         "crashed_workers": stats.crashed_workers,
+        # Additive: absent from older workers, which leaves a -n run's rate
+        # window unknown on the master.
+        "rate_span": stats.rate_span,
         "latencies": list(stats.latencies),
         "latencies_total_seen": getattr(stats.latencies, "total_seen", len(stats.latencies)),
         "error_types": dict(stats.error_types),
@@ -781,6 +787,11 @@ def _deserialize_stats(data: dict) -> WorkerStats:
     if ws.crashed_workers < 0:
         # It would cancel out another worker's crash in the merged total.
         raise ValueError(f"crashed_workers must not be negative, got {ws.crashed_workers}")
+    if data.get("rate_span") is not None:
+        span = _field_number(data, "rate_span")
+        if span <= 0:
+            raise ValueError(f"rate_span must be greater than 0, got {span}")
+        ws.rate_span = float(span)
     lat_items = _field_sequence(data, "latencies")
     lat_seen = int(_field_number(data, "latencies_total_seen", len(lat_items)))
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
@@ -1879,6 +1890,14 @@ async def run_master(
         thresholds=config.thresholds,
         rate=config.rate,
         rate_ramp=config.rate_ramp,
+        # The profile decides the average the cluster was asked for; without it
+        # the master judged a shaped run against the flat --rate. Absolute
+        # levels run in full on every worker, so the node count scales them.
+        traffic_profile=config.traffic_profile,
+        rate_nodes=len(all_stats),
+        # The floor travels with the merged report so the master's verdict, its
+        # JSON and its console warning all describe the same gate (#451).
+        fail_on_rate=config.fail_on_rate,
         # The gate belongs to the merged cluster result, not to any one worker
         # (each of which saw only its own share of the load).
         baseline=config.baseline,
@@ -1996,6 +2015,25 @@ async def run_master(
             "Master: %d connection(s) or virtual user(s) crashed on the workers; "
             "see the workers' logs.",
             merged.crashed_workers,
+        )
+        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
+
+    # --fail-on-rate, against the merged cluster stats and the cluster's own
+    # --rate. Without this the master exited 0 while every worker and the report
+    # said the target was missed (#451 review).
+    rate_check = rate_verdict(
+        report_config,
+        merged.total_requests,
+        actual_duration,
+        interrupted=interrupted,
+        send_span=merged.rate_span,
+    )
+    if rate_check is not None and rate_check.floor_failed:
+        logger.error(
+            "Master: achieved %.2f rps of the %.2f target, below the --fail-on-rate %s%% floor.",
+            rate_check.achieved_rps,
+            rate_check.target_rps,
+            f"{rate_check.fail_on_rate:g}",
         )
         exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
 

@@ -63,6 +63,7 @@ from pywrkr.reporting import (
     print_autofind_summary,
     print_results,
     print_threshold_results,
+    rate_verdict,
     run_baseline_gate,
     run_observability_exports,
     started_at_now,
@@ -1721,6 +1722,9 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
+    # The limiter's own send span: the window a -n rate run is judged over, and
+    # what a distributed worker reports to its master.
+    merged.rate_span = rate_limiter.send_span() if rate_limiter is not None else None
     merged.crashed_workers = crashed_workers
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
@@ -1822,6 +1826,28 @@ async def _finalize_run(
 
     # A crashed worker means load/data was silently dropped.
     if merged.crashed_workers:
+        codes.append(EXIT_FAILED)
+
+    # --fail-on-rate: the run carried less load than asked for, so the numbers
+    # describe a load that was never applied. Off unless the caller opts in —
+    # combine_exit_codes puts a threshold breach (2) above it, so a specific SLO
+    # verdict still wins. The assessment is shared with the report and the JSON,
+    # so the number that fails the run is the number on screen (#451).
+    rate_check = rate_verdict(
+        config,
+        merged.total_requests,
+        actual_duration,
+        interrupted=interrupted,
+        send_span=merged.rate_span,
+    )
+    if rate_check is not None and rate_check.floor_failed:
+        logger.error(
+            "Achieved %.2f rps of the %.2f %starget, below the --fail-on-rate %s%% floor.",
+            rate_check.achieved_rps,
+            rate_check.target_rps,
+            "average " if rate_check.target_rps != config.rate else "",
+            f"{rate_check.fail_on_rate:g}",
+        )
         codes.append(EXIT_FAILED)
 
     # An unwritable --json/--csv/--html-report was reported by print_results;
