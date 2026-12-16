@@ -23,10 +23,9 @@ def main() -> int:
         print("pr_comment: not enough context to comment; skipping", file=sys.stderr)
         return 0
 
-    with open(body_file, "r", encoding="utf-8") as handle:
-        body = handle.read()
-
     try:
+        with open(body_file, "r", encoding="utf-8") as handle:
+            body = handle.read()
         action = upsert_pr_comment(
             repo,
             int(number),

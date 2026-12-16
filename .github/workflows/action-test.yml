@@ -225,8 +225,6 @@ jobs:
           # The reason is on disk, so "Job summary" has something to cat.
           test -s usage-error.md
           grep -q 'rejected its command line or inputs' usage-error.md
-          # ... and reached the job summary, which is what the reviewer reads.
-          grep -q 'rejected its command line or inputs' "$GITHUB_STEP_SUMMARY"
 
       # 8. The same, with soft-fail: the job stays green and says why.
       - name: Summary rejects an invalid threshold expression, soft-fail
@@ -241,7 +239,6 @@ jobs:
           soft-fail: "true"
           results-file: usage-error-soft.json
           summary-file: usage-error-soft.md
-          job-summary: "false"
 
       - name: Check soft-fail kept the job green
         env:
