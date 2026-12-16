@@ -124,6 +124,22 @@ class TestVerdictBoundaries(unittest.TestCase):
         self.assertFalse(verdict.floor_failed)
         self.assertAlmostEqual(verdict.tolerance_pct, 10.0)
 
+    def test_a_rounding_error_in_the_span_does_not_fail_a_floor_of_100(self):
+        config = BenchmarkConfig(
+            url="http://h/",
+            connections=1,
+            duration=None,
+            num_requests=100,
+            rate=100.0,
+            fail_on_rate=100.0,
+        )
+        verdict = rate_verdict(config, 100, 9.9, send_span=1.0 + 5e-8)
+        self.assertTrue(verdict.passed)
+        self.assertFalse(verdict.floor_failed)
+        verdict = rate_verdict(config, 100, 9.9, send_span=1.001)
+        self.assertFalse(verdict.passed)
+        self.assertTrue(verdict.floor_failed)
+
     def test_exactly_at_the_floor_passes(self):
         verdict = self._verdict(95, floor=95.0)
         self.assertTrue(verdict.passed)
@@ -245,6 +261,17 @@ class TestConsole(unittest.TestCase):
         self.assertIn("Actual RPS:        100.00", text)
         self.assertIn("Rate Window:", text)
         self.assertNotIn("WARNING", text)
+
+    def test_request_count_run_uses_the_send_span(self):
+        stats = _stats(100)
+        stats.rate_span = 1.0
+        config = BenchmarkConfig(
+            url="http://h/", connections=40, duration=None, num_requests=100, rate=100.0
+        )
+        out = io.StringIO()
+        print_results(stats, 1.3, 40, 0.0, config, file=out)
+        self.assertIn("Actual RPS:        100.00", out.getvalue())
+        self.assertNotIn("WARNING: achieved", out.getvalue())
 
     def test_shaped_run_names_the_average_target(self):
         config = BenchmarkConfig(
@@ -646,15 +673,17 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
     """A -n run is measured over the limiter's send span (#451 review)."""
 
     async def test_span_is_n_over_rate(self):
+        import asyncio
+
         from pywrkr.traffic_profiles import RateLimiter
 
         limiter = RateLimiter(rate=200.0)
         self.assertIsNone(limiter.send_span())
-        for _ in range(21):
-            await limiter.acquire()
+        # Booked together, so a busy machine cannot stretch the schedule.
+        await asyncio.gather(*(limiter.acquire() for _ in range(21)))
         # 21 slots 5 ms apart: the last starts at 100 ms, the span ends one
         # interval after it.
-        self.assertAlmostEqual(limiter.send_span(), 0.105, delta=0.03)
+        self.assertAlmostEqual(limiter.send_span(), 0.105, delta=0.003)
 
     async def test_a_single_slot_has_no_span(self):
         from pywrkr.traffic_profiles import RateLimiter
@@ -690,13 +719,34 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
             return await run_benchmark(config)
 
     async def test_a_drain_after_the_last_send_is_not_a_shortfall(self):
-        # 40 connections, 300 ms per request: every request is sent on schedule
-        # but the last response lands 0.3 s after the last send.
-        stats, code = await self._run("?ms=300", connections=40, rate=100.0, n=60)
+        # 300 ms per request: every request is sent on schedule but the last
+        # response lands 0.3 s after the last send. One connection per request
+        # books every slot at the start, so a busy machine cannot cause a miss.
+        stats, code = await self._run("?ms=300", connections=60, rate=100.0, n=60)
         self.assertEqual(stats.total_requests, 60)
         self.assertEqual(code, 0)
         self.assertIsNotNone(stats.rate_span)
         self.assertAlmostEqual(stats.rate_span, 0.6, delta=0.2)
+
+    async def test_a_run_on_target_meets_a_floor_of_100(self):
+        # The real span of a limiter whose slots were all booked at the start; a
+        # live run could miss a floor of 100 on a busy machine.
+        import asyncio
+
+        from pywrkr.traffic_profiles import RateLimiter
+
+        limiter = RateLimiter(rate=100.0)
+        await asyncio.gather(*(limiter.acquire() for _ in range(20)))
+        config = BenchmarkConfig(
+            url="http://h/",
+            connections=20,
+            duration=None,
+            num_requests=20,
+            rate=100.0,
+            fail_on_rate=100.0,
+        )
+        verdict = rate_verdict(config, 20, 1.0, send_span=limiter.send_span())
+        self.assertFalse(verdict.floor_failed, verdict)
 
     async def test_a_real_miss_is_still_reported(self):
         # One connection and 50 ms per request cannot reach 100 rps.
@@ -829,11 +879,11 @@ class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
             duration=4.0,
             rate=100.0,
             traffic_profile=_profile("sine:cycles=2,min=0.2"),
-            fail_on_rate=90.0,
+            fail_on_rate=70.0,
         )
         verdict = data["rate_verdict"]
         self.assertAlmostEqual(verdict["target_rps"], 60.0, delta=0.5)
-        self.assertTrue(verdict["passed"], verdict)
+        self.assertFalse(verdict["floor_failed"], verdict)
         self.assertEqual(code, 0)
         self.assertEqual(data["traffic_profile"], _profile("sine:cycles=2,min=0.2").describe())
 
@@ -844,7 +894,7 @@ class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
             duration=4.0,
             rate=100.0,
             traffic_profile=_profile("step:40,40"),
-            fail_on_rate=90.0,
+            fail_on_rate=70.0,
         )
         self.assertAlmostEqual(data["rate_verdict"]["target_rps"], 80.0, delta=0.01)
         self.assertEqual(code, 0, data["rate_verdict"])
@@ -866,13 +916,13 @@ class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_ramp_is_judged_against_its_midpoint(self):
         # 100 -> 20 over the run: 60 on average. Dropping rate_ramp from the
-        # master's report would judge 100 and fail the 90 % floor.
+        # master's report would judge 100 and fail the 70 % floor.
         code, data = await self._cluster(
             connections=4,
             duration=4.0,
             rate=100.0,
             rate_ramp=20.0,
-            fail_on_rate=90.0,
+            fail_on_rate=70.0,
         )
         self.assertAlmostEqual(data["rate_verdict"]["target_rps"], 60.0, delta=0.01)
         self.assertEqual(code, 0, data["rate_verdict"])

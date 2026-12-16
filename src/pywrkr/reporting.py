@@ -3245,6 +3245,9 @@ def rate_verdict(
     if target is None or target <= 0:
         return None
     achieved = total_requests / window
+    # The send span is a sum of intervals, so a -n run exactly on target comes out
+    # a hair below it and failed --fail-on-rate 100. Compare with that error allowed.
+    comparable = achieved * (1.0 + 1e-6)
     floor = getattr(config, "fail_on_rate", None)
     # Warn on the 10 % rule, and never below the floor: a floor *stricter* than
     # 10 % tightens the warning (a failed run must not be silent), while a looser
@@ -3258,9 +3261,9 @@ def rate_verdict(
         achieved_rps=achieved,
         shortfall_pct=rate_shortfall(target, achieved),
         tolerance_pct=(1.0 - tolerance_ratio) * 100.0,
-        passed=achieved >= target * tolerance_ratio,
+        passed=comparable >= target * tolerance_ratio,
         fail_on_rate=floor,
-        floor_failed=floor is not None and achieved < target * (floor / 100.0),
+        floor_failed=floor is not None and comparable < target * (floor / 100.0),
     )
 
 
