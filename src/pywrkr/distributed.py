@@ -678,6 +678,9 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "template_errors": stats.template_errors,
         # Additive: absent from older workers, whose crashes then stay unknown (0).
         "crashed_workers": stats.crashed_workers,
+        # Additive: absent from older workers, which leaves a -n run's rate
+        # window unknown on the master.
+        "rate_span": stats.rate_span,
         "latencies": list(stats.latencies),
         "latencies_total_seen": getattr(stats.latencies, "total_seen", len(stats.latencies)),
         "error_types": dict(stats.error_types),
@@ -766,6 +769,11 @@ def _deserialize_stats(data: dict) -> WorkerStats:
     if ws.crashed_workers < 0:
         # It would cancel out another worker's crash in the merged total.
         raise ValueError(f"crashed_workers must not be negative, got {ws.crashed_workers}")
+    if data.get("rate_span") is not None:
+        span = _field_number(data, "rate_span")
+        if span <= 0:
+            raise ValueError(f"rate_span must be greater than 0, got {span}")
+        ws.rate_span = float(span)
     lat_items = _field_sequence(data, "latencies")
     lat_seen = int(_field_number(data, "latencies_total_seen", len(lat_items)))
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
@@ -1848,6 +1856,11 @@ async def run_master(
         thresholds=config.thresholds,
         rate=config.rate,
         rate_ramp=config.rate_ramp,
+        # The profile decides the average the cluster was asked for; without it
+        # the master judged a shaped run against the flat --rate. Absolute
+        # levels run in full on every worker, so the node count scales them.
+        traffic_profile=config.traffic_profile,
+        rate_nodes=len(all_stats),
         # The floor travels with the merged report so the master's verdict, its
         # JSON and its console warning all describe the same gate (#451).
         fail_on_rate=config.fail_on_rate,
@@ -1979,6 +1992,7 @@ async def run_master(
         merged.total_requests,
         actual_duration,
         interrupted=interrupted,
+        send_span=merged.rate_span,
     )
     if rate_check is not None and rate_check.floor_failed:
         logger.error(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import unittest
+import unittest.mock
 
 from pywrkr.config import BenchmarkConfig, WorkerStats
 from pywrkr.reporting import (
@@ -64,13 +65,23 @@ class TestVerdictWindow(unittest.TestCase):
         self.assertEqual(verdict.shortfall_pct, 0.0)
         self.assertTrue(verdict.passed)
 
-    def test_no_duration_falls_back_to_actual(self):
+    def test_request_count_run_is_measured_over_the_send_span(self):
         config = BenchmarkConfig(
             url="http://h/", connections=1, num_requests=50, duration=None, rate=50.0
         )
-        verdict = rate_verdict(config, 50, 2.0)
+        # The wall clock (2.0 s) includes the wait for the last responses.
+        verdict = rate_verdict(config, 50, 2.0, send_span=1.0)
+        self.assertAlmostEqual(verdict.achieved_rps, 50.0)
+        self.assertTrue(verdict.passed)
+        verdict = rate_verdict(config, 50, 2.0, send_span=2.0)
         self.assertAlmostEqual(verdict.achieved_rps, 25.0)
         self.assertFalse(verdict.passed)
+
+    def test_request_count_run_without_a_span_gets_no_verdict(self):
+        config = BenchmarkConfig(
+            url="http://h/", connections=1, num_requests=50, duration=None, rate=50.0
+        )
+        self.assertIsNone(rate_verdict(config, 50, 2.0))
 
     def test_interrupted_run_is_not_assessed(self):
         config = BenchmarkConfig(url="http://h/", connections=1, duration=10.0, rate=100.0)
@@ -255,7 +266,7 @@ class TestHtmlRow(unittest.TestCase):
 
 
 class TestFailOnRateGate(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, *, rate, fail_on_rate, slow_s):
+    async def _run(self, *, rate, fail_on_rate, slow_s, **config_kw):
         import asyncio
 
         from aiohttp import web
@@ -278,6 +289,7 @@ class TestFailOnRateGate(unittest.IsolatedAsyncioTestCase):
                 rate=rate,
                 fail_on_rate=fail_on_rate,
                 _quiet=True,
+                **config_kw,
             )
             return await run_benchmark(config)
 
@@ -292,6 +304,17 @@ class TestFailOnRateGate(unittest.IsolatedAsyncioTestCase):
     async def test_off_by_default(self):
         _, code = await self._run(rate=200.0, fail_on_rate=None, slow_s=0.05)
         self.assertEqual(code, 0)
+
+    async def test_a_threshold_breach_still_outranks_the_floor(self):
+        from pywrkr.reporting import parse_threshold
+
+        _, code = await self._run(
+            rate=200.0,
+            fail_on_rate=95,
+            slow_s=0.05,
+            thresholds=[parse_threshold("p50 < 1ms")],
+        )
+        self.assertEqual(code, 2)
 
 
 class TestFlagValidation(unittest.TestCase):
@@ -335,7 +358,7 @@ class TestDistributedRoundTrip(unittest.TestCase):
 class TestDistributedFloor(unittest.IsolatedAsyncioTestCase):
     """The master must apply the floor to the merged cluster stats (#451 review)."""
 
-    async def _run(self, *, rate, fail_on_rate, slow_s):
+    async def _run(self, *, rate, fail_on_rate, slow_s, **config_kw):
         import asyncio
         import socket
 
@@ -363,6 +386,7 @@ class TestDistributedFloor(unittest.IsolatedAsyncioTestCase):
                 rate=rate,
                 fail_on_rate=fail_on_rate,
                 _quiet=True,
+                **config_kw,
             )
             ready = asyncio.Event()
             master = asyncio.create_task(run_master(config, "127.0.0.1", port, 1, ready=ready))
@@ -383,7 +407,493 @@ class TestDistributedFloor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 0)
 
     async def test_a_threshold_breach_still_outranks_the_floor(self):
-        _, code = await self._run(rate=100.0, fail_on_rate=95, slow_s=0.05)
-        # Covered above; kept explicit so the precedence stays asserted even if
-        # the cluster timing shifts.
+        from pywrkr.reporting import parse_threshold
+
+        # Both gates fail: p50 of a 50 ms endpoint is far over 1 ms, and the
+        # rate is far under target. The threshold's 2 wins over the floor's 1.
+        _, code = await self._run(
+            rate=100.0,
+            fail_on_rate=95,
+            slow_s=0.05,
+            thresholds=[parse_threshold("p50 < 1ms")],
+        )
+        self.assertEqual(code, 2)
+
+
+def _profile(spec):
+    from pywrkr.traffic_profiles import parse_traffic_profile
+
+    return parse_traffic_profile(spec)
+
+
+class TestAverageTargetIsExact(unittest.TestCase):
+    """The intended average is exact enough to judge a run against (#451 review).
+
+    64 samples lined up with the period of a spike or square profile, so the
+    default spike at --rate 100 (really 116 on average) gave 140 at -d 80 and
+    20 at -d 320.
+    """
+
+    def _target(self, spec, duration, rate=100.0, **kw):
+        config = BenchmarkConfig(
+            url="http://h/",
+            connections=1,
+            duration=duration,
+            rate=rate,
+            traffic_profile=_profile(spec) if spec else None,
+            **kw,
+        )
+        return rate_verdict(config, 1, duration).target_rps
+
+    def test_default_spike_is_116_whatever_the_duration(self):
+        # 2 s at 5x and 8 s at 0.2x in every 10 s: (2*500 + 8*20) / 10.
+        for duration in (80.0, 320.0, 10.0, 33.0):
+            with self.subTest(duration=duration):
+                expected = (
+                    # whole periods, then the part of the last one
+                    (int(duration // 10) * 1160 + _spike_part(duration % 10)) / duration
+                )
+                self.assertAlmostEqual(self._target("spike", duration), expected, places=6)
+        self.assertAlmostEqual(self._target("spike", 80.0), 116.0, places=6)
+        self.assertAlmostEqual(self._target("spike", 320.0), 116.0, places=6)
+
+    def test_spike_with_a_short_interval(self):
+        self.assertAlmostEqual(self._target("spike:interval=1,spike_dur=0.2", 8.0), 116.0, places=6)
+
+    def test_square(self):
+        # Half the time at 100, half at 20 (default low=0.2).
+        self.assertAlmostEqual(self._target("square", 40.0), 60.0, places=6)
+        self.assertAlmostEqual(self._target("square:cycles=2.5,low=0", 40.0), 60.0, places=6)
+
+    def test_sawtooth(self):
+        # min 10 %: mean factor 0.55 over whole cycles.
+        self.assertAlmostEqual(self._target("sawtooth", 30.0), 55.0, places=2)
+
+    def test_sine(self):
+        # min 20 % over whole cycles: the mean is the midpoint, 60 %.
+        self.assertAlmostEqual(self._target("sine:cycles=2,min=0.2", 8.0), 60.0, places=2)
+
+    def test_step(self):
+        self.assertAlmostEqual(self._target("step:10,20,60", 9.0), 30.0, places=2)
+
+    def test_csv(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "p.csv")
+            with open(path, "w") as f:
+                f.write("time,rate\n0,100\n10,300\n")
+            # Linear from 100 to 300 over the run, then held: mean 200.
+            self.assertAlmostEqual(self._target(f"csv:{path}", 10.0), 200.0, places=2)
+
+    def test_ramp(self):
+        self.assertAlmostEqual(self._target(None, 10.0, rate_ramp=300.0), 200.0, places=6)
+
+    def test_flat(self):
+        self.assertAlmostEqual(self._target(None, 10.0), 100.0, places=6)
+
+
+def _spike_part(rem):
+    """Mean-rate numerator for the last, partial 10 s period of the default spike."""
+    return min(rem, 2.0) * 500 + (rem - min(rem, 2.0)) * 20
+
+
+class TestAbsoluteProfilesInACluster(unittest.TestCase):
+    """Every node runs an absolute profile's full levels (#451 review)."""
+
+    def _target(self, spec, nodes, tmp=None):
+        config = BenchmarkConfig(
+            url="http://h/",
+            connections=1,
+            duration=4.0,
+            rate=100.0,
+            traffic_profile=_profile(spec),
+            rate_nodes=nodes,
+        )
+        return rate_verdict(config, 1, 4.0).target_rps
+
+    def test_step_levels_add_up_over_the_nodes(self):
+        self.assertAlmostEqual(self._target("step:40,40", 1), 40.0, places=6)
+        self.assertAlmostEqual(self._target("step:40,40", 2), 80.0, places=6)
+
+    def test_a_multiplier_profile_is_not_multiplied(self):
+        # The base rate is already split between the nodes.
+        self.assertAlmostEqual(self._target("square", 1), 60.0, places=6)
+        self.assertAlmostEqual(self._target("square", 2), 60.0, places=6)
+
+    def test_csv_of_absolute_rates_is_multiplied_a_multiplier_csv_is_not(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            absolute = os.path.join(tmp, "abs.csv")
+            with open(absolute, "w") as f:
+                f.write("time,rate\n0,50\n4,50\n")
+            factor = os.path.join(tmp, "mul.csv")
+            with open(factor, "w") as f:
+                f.write("time,multiplier\n0,0.5\n4,0.5\n")
+            self.assertAlmostEqual(self._target(f"csv:{absolute}", 3), 150.0, places=6)
+            self.assertAlmostEqual(self._target(f"csv:{factor}", 3), 50.0, places=6)
+
+    def test_absolute_flag(self):
+        self.assertTrue(_profile("step:1,2").absolute)
+        for spec in ("sine", "sawtooth", "square", "spike", "business-hours"):
+            self.assertFalse(_profile(spec).absolute, spec)
+
+
+class TestInterruptedRunIsNotJudged(unittest.TestCase):
+    """A run a signal cut short carries a partial load (#451 review)."""
+
+    def _config(self):
+        return BenchmarkConfig(
+            url="http://h/", connections=10, duration=20.0, rate=100.0, fail_on_rate=95.0
+        )
+
+    def test_console_has_no_warning(self):
+        out = io.StringIO()
+        print_results(_stats(40), 3.0, 10, 0.0, self._config(), file=out, interrupted=True)
+        text = out.getvalue()
+        self.assertIn("Interrupted:", text)
+        self.assertNotIn("WARNING", text)
+        self.assertNotIn("not sent", text)
+
+    def test_the_same_run_not_interrupted_does_warn(self):
+        out = io.StringIO()
+        print_results(_stats(40), 3.0, 10, 0.0, self._config(), file=out)
+        self.assertIn("WARNING", out.getvalue())
+
+    def test_json_has_no_verdict(self):
+        results = build_results_dict(_stats(40), 3.0, 10, self._config(), interrupted=True)
+        self.assertTrue(results["interrupted"])
+        self.assertNotIn("rate_verdict", results)
+        self.assertNotIn("rate_shortfall_pct", results)
+        self.assertNotIn("rate_achieved", results)
+
+
+class TestInterruptedRunDoesNotFail(unittest.IsolatedAsyncioTestCase):
+    """Neither the single-node gate nor the master logs a floor breach on an interrupt."""
+
+    async def test_single_node_logs_no_floor_breach(self):
+        import asyncio
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        from pywrkr.config import Interrupt
+        from pywrkr.workers import run_benchmark
+
+        async def handler(request):
+            await asyncio.sleep(0.05)
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", handler)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                connections=1,
+                duration=30.0,
+                rate=100.0,
+                fail_on_rate=95.0,
+                _quiet=True,
+            )
+            interrupt = Interrupt()
+            task = asyncio.create_task(run_benchmark(config, interrupt=interrupt))
+            await asyncio.sleep(1.0)
+            interrupt.interrupted.set()
+            with self.assertNoLogs("pywrkr.workers", level="ERROR"):
+                _, code = await asyncio.wait_for(task, timeout=30)
+        self.assertEqual(code, 130)
+
+    async def test_master_logs_no_floor_breach(self):
+        import asyncio
+        import tempfile
+
+        from pywrkr.distributed import run_master
+        from tests.test_distributed import _free_port, _recv_msg, _result_msg, _send_msg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = f"{tmp}/m.json"
+            port = _free_port()
+            ready = asyncio.Event()
+            config = BenchmarkConfig(
+                url="http://127.0.0.1:9/",
+                duration=30,
+                rate=100.0,
+                fail_on_rate=95.0,
+                json_output=out_json,
+            )
+            task = asyncio.create_task(run_master(config, "127.0.0.1", port, 1, ready=ready))
+            await asyncio.wait_for(ready.wait(), timeout=10)
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            await _recv_msg(reader)
+            await _send_msg(writer, _result_msg(40, interrupted=True))
+            with (
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO),
+                self.assertNoLogs("pywrkr.distributed", level="ERROR"),
+            ):
+                _, code = await asyncio.wait_for(task, timeout=15)
+            writer.close()
+            with open(out_json) as f:
+                data = json.load(f)
+        self.assertEqual(code, 130)
+        self.assertTrue(data["interrupted"])
+        self.assertNotIn("rate_verdict", data)
+
+
+class TestSendSpan(unittest.IsolatedAsyncioTestCase):
+    """A -n run is measured over the limiter's send span (#451 review)."""
+
+    async def test_span_is_n_over_rate(self):
+        from pywrkr.traffic_profiles import RateLimiter
+
+        limiter = RateLimiter(rate=200.0)
+        self.assertIsNone(limiter.send_span())
+        for _ in range(21):
+            await limiter.acquire()
+        # 21 slots 5 ms apart: the last starts at 100 ms, the span ends one
+        # interval after it.
+        self.assertAlmostEqual(limiter.send_span(), 0.105, delta=0.03)
+
+    async def test_a_single_slot_has_no_span(self):
+        from pywrkr.traffic_profiles import RateLimiter
+
+        limiter = RateLimiter(rate=100.0)
+        await limiter.acquire()
+        self.assertIsNone(limiter.send_span())
+
+    async def _run(self, url_query, *, connections, rate, n, floor=90):
+        import asyncio
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        from pywrkr.workers import run_benchmark
+
+        async def handler(request):
+            await asyncio.sleep(int(request.query.get("ms", "0")) / 1000)
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", handler)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/{url_query}",
+                connections=connections,
+                duration=None,
+                num_requests=n,
+                rate=rate,
+                fail_on_rate=floor,
+                _quiet=True,
+            )
+            return await run_benchmark(config)
+
+    async def test_a_drain_after_the_last_send_is_not_a_shortfall(self):
+        # 40 connections, 300 ms per request: every request is sent on schedule
+        # but the last response lands 0.3 s after the last send.
+        stats, code = await self._run("?ms=300", connections=40, rate=100.0, n=60)
+        self.assertEqual(stats.total_requests, 60)
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(stats.rate_span)
+        self.assertAlmostEqual(stats.rate_span, 0.6, delta=0.2)
+
+    async def test_a_real_miss_is_still_reported(self):
+        # One connection and 50 ms per request cannot reach 100 rps.
+        stats, code = await self._run("?ms=50", connections=1, rate=100.0, n=20)
+        self.assertEqual(stats.total_requests, 20)
         self.assertEqual(code, 1)
+
+
+class TestRateSpanOnTheWire(unittest.TestCase):
+    def test_round_trip(self):
+        from pywrkr.distributed import _deserialize_stats, _serialize_stats
+
+        stats = WorkerStats()
+        stats.rate_span = 1.25
+        payload = json.loads(json.dumps(_serialize_stats(stats)))
+        self.assertEqual(_deserialize_stats(payload).rate_span, 1.25)
+
+    def test_absent_means_unknown(self):
+        from pywrkr.distributed import _deserialize_stats, _serialize_stats
+
+        payload = json.loads(json.dumps(_serialize_stats(WorkerStats())))
+        payload.pop("rate_span")
+        self.assertIsNone(_deserialize_stats(payload).rate_span)
+
+    def test_validated_like_the_other_numbers(self):
+        from pywrkr.distributed import _deserialize_stats, _serialize_stats
+
+        for bad in ("1.0", True, float("inf"), -1.0, 0, [1.0]):
+            with self.subTest(bad=bad):
+                payload = json.loads(json.dumps(_serialize_stats(WorkerStats())))
+                payload["rate_span"] = bad
+                with self.assertRaises(ValueError):
+                    _deserialize_stats(payload)
+
+    def test_merge_takes_the_longest_and_needs_every_node(self):
+        from pywrkr.config import merge_stats
+
+        def with_span(span):
+            ws = WorkerStats()
+            ws.rate_span = span
+            return ws
+
+        self.assertEqual(merge_stats([with_span(1.0), with_span(1.5)]).rate_span, 1.5)
+        # An older worker sends none: the cluster's span is unknown, so the
+        # master gives no -n verdict rather than a wrong one.
+        self.assertIsNone(merge_stats([with_span(1.0), with_span(None)]).rate_span)
+
+    def test_no_verdict_for_n_when_a_node_is_too_old(self):
+        from pywrkr.config import merge_stats
+
+        old = WorkerStats()
+        new = WorkerStats()
+        new.rate_span = 1.0
+        merged = merge_stats([new, old])
+        config = BenchmarkConfig(
+            url="http://h/", connections=1, duration=None, num_requests=10, rate=100.0
+        )
+        self.assertIsNone(rate_verdict(config, 10, 5.0, send_span=merged.rate_span))
+
+
+class TestShapedAdvice(unittest.TestCase):
+    def _text(self, **kw):
+        config = BenchmarkConfig(url="http://h/", connections=4, duration=4.0, rate=100.0, **kw)
+        out = io.StringIO()
+        print_results(_stats(100), 4.0, 4, 0.0, config, file=out)
+        return out.getvalue()
+
+    def test_ramp_does_not_suggest_more_connections(self):
+        text = self._text(rate_ramp=400.0)
+        self.assertIn("Lower --rate or try fewer --connections", text)
+        self.assertNotIn("Raise --connections", text)
+
+    def test_profile_does_not_suggest_more_connections(self):
+        text = self._text(traffic_profile=_profile("step:200,200"))
+        self.assertIn("Lower --rate or try fewer --connections", text)
+        self.assertNotIn("Raise --connections", text)
+
+    def test_flat_rate_still_suggests_more_connections(self):
+        config = BenchmarkConfig(url="http://h/", connections=4, duration=4.0, rate=400.0)
+        out = io.StringIO()
+        print_results(_stats(100), 4.0, 4, 0.0, config, file=out)
+        self.assertIn("Raise --connections", out.getvalue())
+
+
+class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
+    """Two real workers: the master judges the cluster against the shaped target."""
+
+    async def _cluster(self, *, slow_s=0.0, **config_kw):
+        import asyncio
+        import tempfile
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        from pywrkr.distributed import run_master, run_worker_node
+
+        async def handler(request):
+            if slow_s:
+                await asyncio.sleep(slow_s)
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", handler)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = f"{tmp}/m.json"
+            async with TestServer(app) as server:
+                port = _free_port()
+                config = BenchmarkConfig(
+                    url=f"http://127.0.0.1:{server.port}/",
+                    json_output=out_json,
+                    _quiet=True,
+                    **config_kw,
+                )
+                ready = asyncio.Event()
+                master = asyncio.create_task(run_master(config, "127.0.0.1", port, 2, ready=ready))
+                await asyncio.wait_for(ready.wait(), timeout=10)
+                workers = [
+                    asyncio.create_task(run_worker_node("127.0.0.1", port)) for _ in range(2)
+                ]
+                with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+                    _, code = await asyncio.wait_for(master, timeout=60)
+                await asyncio.wait_for(asyncio.gather(*workers), timeout=20)
+            with open(out_json) as f:
+                return code, json.load(f)
+
+    async def test_a_sine_profile_on_target_passes(self):
+        # Two workers at a sine averaging 60 rps each side of 100: on target.
+        code, data = await self._cluster(
+            connections=4,
+            duration=4.0,
+            rate=100.0,
+            traffic_profile=_profile("sine:cycles=2,min=0.2"),
+            fail_on_rate=90.0,
+        )
+        verdict = data["rate_verdict"]
+        self.assertAlmostEqual(verdict["target_rps"], 60.0, delta=0.5)
+        self.assertTrue(verdict["passed"], verdict)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["traffic_profile"], _profile("sine:cycles=2,min=0.2").describe())
+
+    async def test_a_step_profile_is_scaled_by_the_workers_that_ran(self):
+        # step:40,40 runs 40 rps on each worker: 80 for the cluster.
+        code, data = await self._cluster(
+            connections=8,
+            duration=4.0,
+            rate=100.0,
+            traffic_profile=_profile("step:40,40"),
+            fail_on_rate=90.0,
+        )
+        self.assertAlmostEqual(data["rate_verdict"]["target_rps"], 80.0, delta=0.01)
+        self.assertEqual(code, 0, data["rate_verdict"])
+
+    async def test_a_step_profile_that_falls_short_of_the_scaled_target_fails(self):
+        # Four connections per worker at 200 ms cap each at 20 rps: 40 for the
+        # cluster. That is on target for an unscaled 40 (exit 0, the bug) but
+        # half of the real 80.
+        code, data = await self._cluster(
+            connections=4,
+            duration=4.0,
+            slow_s=0.2,
+            rate=100.0,
+            traffic_profile=_profile("step:40,40"),
+            fail_on_rate=90.0,
+        )
+        self.assertAlmostEqual(data["rate_verdict"]["target_rps"], 80.0, delta=0.01)
+        self.assertEqual(code, 1)
+
+    async def test_a_ramp_is_judged_against_its_midpoint(self):
+        # 100 -> 20 over the run: 60 on average. Dropping rate_ramp from the
+        # master's report would judge 100 and fail the 90 % floor.
+        code, data = await self._cluster(
+            connections=4,
+            duration=4.0,
+            rate=100.0,
+            rate_ramp=20.0,
+            fail_on_rate=90.0,
+        )
+        self.assertAlmostEqual(data["rate_verdict"]["target_rps"], 60.0, delta=0.01)
+        self.assertEqual(code, 0, data["rate_verdict"])
+
+    async def test_a_request_count_run_uses_the_merged_send_span(self):
+        code, data = await self._cluster(
+            connections=20,
+            duration=None,
+            num_requests=40,
+            slow_s=0.2,
+            rate=100.0,
+            fail_on_rate=90.0,
+        )
+        verdict = data["rate_verdict"]
+        self.assertAlmostEqual(verdict["window_sec"], 0.4, delta=0.2)
+        self.assertEqual(code, 0, verdict)
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]

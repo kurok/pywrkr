@@ -638,6 +638,11 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
                 k = "[other steps]"
             merged.step_requests[k] += count
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
+    # Nodes send in parallel, so the cluster's send span is the longest of them.
+    # One node without a span leaves the cluster's unknown, never understated.
+    spans = [ws.rate_span for ws in all_stats]
+    if spans and all(sp is not None for sp in spans):
+        merged.rate_span = max(sp for sp in spans if sp is not None)
     merged.latencies = merge_reservoirs([ws.latencies for ws in all_stats], lat_capacity)
     merged.breakdowns = merge_reservoirs([ws.breakdowns for ws in all_stats], bd_capacity)
     ws_parts = [s.ws for s in all_stats if s.ws is not None]
@@ -824,6 +829,10 @@ class WorkerStats:
     # Connections or virtual users that died of an unexpected exception. Set by the
     # runner when it reaps its workers, summed over nodes by a distributed master.
     crashed_workers: int = 0
+    #: Seconds the rate limiter spent releasing this node's requests (first slot
+    #: to the last slot plus one interval); None when not measured, as on a
+    #: node too old to report it. ``-n`` rate runs are judged over it.
+    rate_span: "float | None" = None
     step_latencies: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
     # Errors attributed to a named scenario step, so the per-step table can show
     # which step is failing rather than only which is slow.
@@ -898,6 +907,9 @@ class BenchmarkConfig:
     )
     # Traffic profile (advanced traffic shaping)
     traffic_profile: TrafficProfile | None = None
+    #: Nodes whose absolute traffic-profile levels add up to the cluster rate;
+    #: set by a distributed master on its report config, 1 for a single run.
+    rate_nodes: int = 1
     # Scenario mode
     scenario: "Scenario | None" = None
     # Latency breakdown mode

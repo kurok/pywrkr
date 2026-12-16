@@ -1165,6 +1165,7 @@ def build_results_dict(
             stats.total_requests,
             duration,
             interrupted=bool(result.get("interrupted", False)),
+            send_span=stats.rate_span,
         )
         if verdict is not None:
             result["rate_achieved"] = round(verdict.achieved_rps, 2)
@@ -2845,7 +2846,13 @@ def _print_console_results(
         print(f"  Template Errors:   {stats.template_errors:,}", file=out)
     print(f"  Requests/sec:      {rps:,.2f}", file=out)
     if config.rate is not None:
-        verdict = rate_verdict(config, stats.total_requests, duration)
+        verdict = rate_verdict(
+            config,
+            stats.total_requests,
+            duration,
+            interrupted=interrupted,
+            send_span=stats.rate_span,
+        )
         print(f"  Target RPS:        {config.rate:,.2f}", file=out)
         # The README promises "Target RPS vs Actual RPS"; print it under that
         # name so the comparison is literal, and say so when the target was
@@ -3117,20 +3124,23 @@ def _average_target_rate(config: BenchmarkConfig, window: float) -> float | None
     with ``--traffic-profile`` it follows the profile, so the average is the
     profile integrated over the window. Comparing a ramped or shaped run against
     the flat base rate reported a shortfall that never existed (#451 review).
+
+    A ``-n`` run has no duration, and the limiter then ramps nothing and hands
+    the profile a duration of 0; the target mirrors that. An absolute profile
+    (``step`` levels, a CSV of rates) runs in full on every node of a cluster, so
+    its target is multiplied by the node count (``rate_nodes``).
     """
     if config.rate is None:
         return None
+    timed = bool(config.duration)
     profile = getattr(config, "traffic_profile", None)
     if profile is not None and window > 0:
-        # Midpoint rule: the profile is piecewise linear between its own points,
-        # so a fine grid is accurate well past the reporting precision.
-        steps = 64
-        total = 0.0
-        for i in range(steps):
-            total += profile.rate_at((i + 0.5) * window / steps, window, config.rate)
-        return total / steps
+        average = profile.average_rate(window, config.duration or 0.0, config.rate)
+        if profile.absolute:
+            average *= max(1, getattr(config, "rate_nodes", 1))
+        return average
     ramp = getattr(config, "rate_ramp", None)
-    if ramp is not None:
+    if ramp is not None and timed:
         return (config.rate + ramp) / 2.0
     return config.rate
 
@@ -3158,6 +3168,7 @@ def rate_verdict(
     actual_duration: float,
     *,
     interrupted: bool = False,
+    send_span: float | None = None,
 ) -> RateVerdict | None:
     """Assess a ``--rate`` run, or return None when there is no target to meet.
 
@@ -3166,11 +3177,19 @@ def rate_verdict(
     and dividing by that reported a shortfall that did not happen (#451 review).
     An interrupted run is not assessed at all — its numbers are partial by
     definition, and the exit code is already 130.
+
+    A ``-n`` run has no ``-d``, so it is measured over the limiter's *send_span*
+    (first slot to last slot plus one interval): the wall clock also covers the
+    wait for the last responses, and ``?ms=300 -c 40 --rate 100 -n 100`` took
+    1.3 s to send what the limiter released in 1.0 s. A run without that span,
+    such as a cluster with a node too old to report it, gets no verdict rather
+    than a wrong one. *actual_duration* is kept for callers; ``-d`` runs do not
+    use it.
     """
     if config.rate is None or interrupted:
         return None
-    window = config.duration if config.duration else actual_duration
-    if window <= 0:
+    window = config.duration if config.duration else send_span
+    if window is None or window <= 0:
         return None
     target = _average_target_rate(config, window)
     if target is None or target <= 0:
@@ -3199,6 +3218,14 @@ def _rate_advice(config: BenchmarkConfig) -> str:
     """What actually raises the achieved rate in this mode."""
     if getattr(config, "users", None) is not None:
         return "Raise --users (or lower --think-time)"
+    if (
+        getattr(config, "traffic_profile", None) is not None
+        or getattr(config, "rate_ramp", None) is not None
+    ):
+        # Waiting workers book their slots at the rate in force while they wait,
+        # which is the low one, so more connections make a ramp or profile
+        # slower, not faster.
+        return "Lower --rate or try fewer --connections"
     return "Raise --connections (or lower --rate)"
 
 

@@ -32,6 +32,36 @@ class TrafficProfile:
         """Return a human-readable description of this profile."""
         return self.name
 
+    #: True when the profile sets absolute requests per second instead of
+    #: scaling the base ``--rate``. In a cluster the base rate is split between
+    #: the workers but an absolute level is not, so every worker runs the full
+    #: levels and the cluster total is the level times the number of workers.
+    absolute: bool = False
+
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        """Mean rate over the first *window* seconds of a run of *duration*.
+
+        The rate is integrated with the midpoint rule on *steps* slices, which
+        is exact for a linear segment and off by well under a tenth of a percent
+        across the jumps of the stepped profiles. Profiles with periodic jumps
+        override this with a closed form.
+        """
+        if window <= 0:
+            return self.rate_at(0.0, duration, base_rate)
+        total = 0.0
+        for i in range(steps):
+            total += self.rate_at((i + 0.5) * window / steps, duration, base_rate)
+        return total / steps
+
+
+def _on_off_time(window: float, period: float, on_dur: float) -> float:
+    """Seconds in ``[0, window)`` whose phase within *period* is below *on_dur*."""
+    on_dur = min(on_dur, period)
+    whole = math.floor(window / period)
+    return whole * on_dur + min(window - whole * period, on_dur)
+
 
 class SineProfile(TrafficProfile):
     """Sinusoidal oscillation between *min_factor* and 1.0 of base_rate.
@@ -71,6 +101,7 @@ class StepProfile(TrafficProfile):
     """
 
     name = "step"
+    absolute = True
 
     def __init__(self, levels: list[float]):
         if not levels:
@@ -147,6 +178,14 @@ class SquareProfile(TrafficProfile):
     def describe(self) -> str:
         return f"square (cycles={self.cycles}, low={self.low_factor:.0%})"
 
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        if duration <= 0 or window <= 0 or self.cycles <= 0:
+            return super().average_rate(window, duration, base_rate, steps)
+        high = _on_off_time(window, duration / self.cycles, duration / self.cycles / 2.0)
+        return base_rate * (high + (window - high) * self.low_factor) / window
+
 
 class SpikeProfile(TrafficProfile):
     """Baseline rate with periodic sharp spikes.
@@ -187,6 +226,14 @@ class SpikeProfile(TrafficProfile):
         if phase < self.spike_dur:
             return base_rate * self.multiplier
         return base_rate * self.baseline
+
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        if window <= 0:
+            return self.rate_at(0.0, duration, base_rate)
+        spiking = _on_off_time(window, self.interval, self.spike_dur)
+        return base_rate * (spiking * self.multiplier + (window - spiking) * self.baseline) / window
 
     def describe(self) -> str:
         return (
@@ -280,6 +327,11 @@ class CsvProfile(TrafficProfile):
     def points(self) -> "list[tuple[float, float]]":
         """The parsed (time, value) pairs, for serialization."""
         return list(zip(self._times, self._values))
+
+    @property
+    def absolute(self) -> bool:  # type: ignore[override]
+        """True for a CSV of absolute rates, which no worker scales down."""
+        return not self._is_multiplier
 
     @property
     def is_multiplier(self) -> bool:
@@ -489,6 +541,9 @@ class RateLimiter:
         self.duration = duration or 0.0
         self._start_time: float | None = None
         self._last_time: float = 0.0
+        # Gap that follows the last reserved slot, so the send span covers the
+        # whole slot and not just the distance between the first and the last.
+        self._last_interval: float = 0.0
         self.waits: int = 0  # how many times we actually slept
 
     def _current_rate(self, now: float) -> float:
@@ -510,6 +565,19 @@ class RateLimiter:
             progress = min(elapsed / self.ramp_duration, 1.0)
             return self.start_rate + (self.end_rate - self.start_rate) * progress
         return self.start_rate
+
+    def send_span(self) -> float | None:
+        """Seconds the limiter spent releasing requests, or None if it released none.
+
+        From the first slot to the last reserved slot plus one interval, so
+        ``n`` requests at a steady ``r`` rps span ``n / r`` seconds. A request
+        count run (``-n``) is measured over this, not over the wall clock: the
+        clock also covers the wait for the last responses, which is the
+        server's time and not the limiter's.
+        """
+        if self._start_time is None or self._last_interval <= 0:
+            return None
+        return (self._last_time - self._start_time) + self._last_interval
 
     async def _sleep(
         self,
@@ -594,6 +662,7 @@ class RateLimiter:
         # slot after ours -- this is safe without a lock because
         # there is no await between the read and the write.
         self._last_time = max(target, now)
+        self._last_interval = interval
         wait = target - now
         if wait > 0:
             self.waits += 1

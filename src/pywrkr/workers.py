@@ -1696,6 +1696,9 @@ async def _finalize_run(
 
     actual_duration = end_time - start_time
     merged = merge_stats(all_stats)
+    # The limiter's own send span: the window a -n rate run is judged over, and
+    # what a distributed worker reports to its master.
+    merged.rate_span = rate_limiter.send_span() if rate_limiter is not None else None
     merged.crashed_workers = crashed_workers
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
@@ -1805,7 +1808,11 @@ async def _finalize_run(
     # verdict still wins. The assessment is shared with the report and the JSON,
     # so the number that fails the run is the number on screen (#451).
     rate_check = rate_verdict(
-        config, merged.total_requests, actual_duration, interrupted=interrupted
+        config,
+        merged.total_requests,
+        actual_duration,
+        interrupted=interrupted,
+        send_span=merged.rate_span,
     )
     if rate_check is not None and rate_check.floor_failed:
         logger.error(
