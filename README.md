@@ -1006,7 +1006,7 @@ pywrkr --scenario checkout.json -u 50 -d 60 \
 ```
 
 Every metric the aggregate form accepts works per step. The step name runs from `step:` to the
-metric, so a name containing spaces or colons — which the default `METHOD /path` naming produces —
+metric, so a name containing spaces or colons — which the default `Step N: METHOD /path` naming produces —
 needs no quoting.
 
 Two failures are caught **before any load is applied**, because they need different fixes: a
