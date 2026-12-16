@@ -1,0 +1,149 @@
+"""Tests for action/check_baseline.py, the Action's guard against self-comparison."""
+
+from __future__ import annotations
+
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+from action.check_baseline import validate_baseline_paths
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "action" / "check_baseline.py"
+
+
+class TestCheckBaseline(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self._write("perf/run-1.json")
+
+    def _path(self, name: str) -> str:
+        return str(self.root / name) if name else ""
+
+    def _write(self, name: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+
+    def _check(self, baseline: str, save: str = "", results: str = "res.json") -> str | None:
+        return validate_baseline_paths(self._path(baseline), self._path(save), self._path(results))
+
+    def _refused(self, label: str, baseline: str, **paths: str) -> None:
+        error = self._check(baseline, **paths)
+        self.assertIsNotNone(error)
+        self.assertIn(label, error)
+
+    def test_same_file(self) -> None:
+        self._refused("save-baseline", "new.json", save="new.json")
+        self._refused("results-file", "new.json", results="new.json")
+        self._refused("save-baseline", "perf/run-1.json", save="perf/../perf/./run-1.json")
+
+    def test_distinct_files_are_allowed(self) -> None:
+        self.assertIsNone(self._check("perf/run-1.json", save="perf/run-2.json"))
+        self.assertIsNone(self._check("perf/*.json", save="next/run-2.json"))
+        self.assertIsNone(self._check("perf/run-?.json", save="perf/run-10.json"))
+
+    def test_no_baseline_is_allowed(self) -> None:
+        self.assertIsNone(self._check("", save="res.json"))
+
+    def test_glob_matching_an_existing_file(self) -> None:
+        self._refused("save-baseline", "perf/*.json", save="perf/run-1.json")
+
+    def test_glob_matching_a_file_the_run_will_create(self) -> None:
+        self._refused("save-baseline", "perf/*.json", save="perf/run-2.json")
+        self._refused("save-baseline", "p*/run-[0-9].json", save="perf/run-2.json")
+        self._refused("results-file", "*.json", results="res.json")
+
+    def test_relative_paths(self) -> None:
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.root)
+        self.assertIsNotNone(validate_baseline_paths("*.json", "", "res.json"))
+        self.assertIsNotNone(validate_baseline_paths("./*.json", "", self._path("res.json")))
+        self.assertIsNone(validate_baseline_paths("perf/*.json", "", "res.json"))
+
+    def test_double_star_is_one_level_as_in_pywrkr(self) -> None:
+        self._write("perf/a/b/old.json")
+        self.assertIsNone(self._check("perf/**/*.json", save="perf/a/b/old.json"))
+        self.assertIsNone(self._check("perf/**/*.json", save="perf/a/b/new.json"))
+        self._refused("save-baseline", "perf/**/*.json", save="perf/a/new.json")
+
+    def test_existing_file_with_glob_characters_is_a_plain_path(self) -> None:
+        self._write("run[1].json")
+        self._refused("save-baseline", "run[1].json", save="run[1].json")
+        self.assertIsNone(self._check("run[1].json", save="run1.json"))
+
+    def test_hidden_files_are_not_matched(self) -> None:
+        self.assertIsNone(self._check("perf/*.json", save="perf/.new.json"))
+        self._refused("save-baseline", "perf/.*.json", save="perf/.new.json")
+
+    def test_hard_link(self) -> None:
+        os.link(self.root / "perf/run-1.json", self.root / "hard.json")
+        self._refused("save-baseline", "hard.json", save="perf/run-1.json")
+        self._refused("save-baseline", "h*.json", save="perf/run-1.json")
+
+    def test_symlinks(self) -> None:
+        (self.root / "link").symlink_to(self.root / "perf")
+        (self.root / "latest.json").symlink_to(self.root / "perf" / "run-2.json")
+        self._refused("save-baseline", "perf/*.json", save="link/run-2.json")
+        self._refused("save-baseline", "link/*.json", save="perf/run-2.json")
+        self._refused("save-baseline", "perf/*.json", save="latest.json")
+
+    def test_prediction_agrees_with_glob(self) -> None:
+        """What is refused before the file exists is what glob returns once it does."""
+        patterns = ["*.json", "perf/*", "perf/**", "**/*.json", "perf/run-[!1].json", "*/.n*"]
+        targets = ["n.json", "perf/run-1.json", "perf/run-3.json", "perf/.n.json", "perf/a/n.json"]
+        (self.root / "perf" / "a").mkdir()
+        for pattern in patterns:
+            for target in targets:
+                with self.subTest(pattern=pattern, target=target):
+                    path = self.root / target
+                    existed = path.exists()
+                    refused = self._check(pattern, save=target, results="") is not None
+                    path.touch()
+                    self.assertEqual(refused, str(path) in glob.glob(self._path(pattern)))
+                    if not existed:
+                        path.unlink()
+
+    def test_script_exit_codes(self) -> None:
+        def _run(save: str) -> subprocess.CompletedProcess[str]:
+            env = {
+                **os.environ,
+                "BASELINE": self._path("perf/*.json"),
+                "SAVE_BASELINE": self._path(save),
+                "RESULTS_FILE": self._path("res.json"),
+            }
+            return subprocess.run(
+                [sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True
+            )
+
+        refused = _run("perf/run-2.json")
+        self.assertEqual(refused.returncode, 64)
+        self.assertTrue(refused.stdout.startswith("::error::baseline "))
+        self.assertEqual(_run("next.json").returncode, 0)
+
+
+class TestActionUsesTheGuard(unittest.TestCase):
+    def test_guard_runs_before_the_benchmark(self) -> None:
+        action = yaml.safe_load((REPO_ROOT / "action.yml").read_text(encoding="utf-8"))
+        step = next(s for s in action["runs"]["steps"] if s.get("id") == "run")
+        guard = step["run"].index("action/check_baseline.py")
+        self.assertLess(guard, step["run"].index('"${CMD[@]}"'))
+        for name, value in {
+            "BASELINE": "${{ inputs.baseline }}",
+            "SAVE_BASELINE": "${{ inputs.save-baseline }}",
+            "RESULTS_FILE": "${{ inputs.results-file }}",
+        }.items():
+            self.assertEqual(step["env"][name], value)
+
+
+if __name__ == "__main__":
+    unittest.main()
