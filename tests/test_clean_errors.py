@@ -311,13 +311,23 @@ def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
 
 
 @pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
-def test_url_file_csv_html_failure_reported_once(flag, kind, server, ro_dir, tmp_path, capsys):
+def test_url_file_csv_html_failure_reported_per_file(flag, kind, server, ro_dir, tmp_path, capsys):
+    """One message per output file, never the same file twice (#449).
+
+    ``--html-report`` and ``-e`` are per-endpoint documents in ``--url-file``
+    mode (``out-1``, ``out-2``, ``out-3``), so an unwritable directory yields one
+    message per endpoint, each naming its own file, and no duplicate.
+    """
     url_file = tmp_path / "urls.txt"
     url_file.write_text(f"{server}a\n{server}b\n{server}c\n")
     target = ro_dir / "out"
     code, _, err = run_cli(["--url-file", str(url_file), "-n", "3", flag, str(target)], capsys)
     assert code == 1
-    assert err.count(f"cannot write {kind}") == 1
+    messages = [line for line in err.splitlines() if f"cannot write {kind}" in line]
+    assert len(messages) == 3
+    assert len(set(messages)) == 3
+    for index in (1, 2, 3):
+        assert any(f"out-{index}" in line for line in messages)
 
 
 def test_scenario_wss_step_under_http_base_checks_the_bundle(server, tmp_path, capsys):

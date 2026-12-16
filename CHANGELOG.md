@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
+- `--html-report` and `-e/--csv` in `--url-file` mode no longer overwrite one path once per endpoint. Each endpoint writes `name-1.ext`, `name-2.ext`, … (a single-entry file keeps the path as given), so the surviving file is no longer a report about the last endpoint only while `--json` describes all of them. (#449)
 
 ## [4.0.2] - 2026-12-16
 
