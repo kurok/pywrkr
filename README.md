@@ -1705,7 +1705,7 @@ parsed points rather than the path — the workers do not need the master's file
 | `business-hours` | Day/night curve | Realistic daily traffic patterns |
 | `csv:file` | Custom curve | Replaying real production traffic |
 
-**CSV format:** Two columns — `time_sec,rate` (absolute RPS) or `time_sec,multiplier` (factor applied to `--rate`). Values are linearly interpolated between points.
+**CSV format:** Two columns — `time_sec,rate` (absolute RPS) or `time_sec,multiplier` (factor applied to `--rate`). Values are linearly interpolated between points. Rates and multipliers must be finite and not negative, and times must be finite and not decrease; otherwise the run exits with 64 before sending traffic. A repeated time is a step: the rate is not interpolated across it, and from that time on the last of those rows applies (any rows between them are ignored).
 
 ### Latency Breakdown
 

@@ -1,19 +1,24 @@
 """A CSV traffic profile must refuse data it cannot apply (#457).
 
-Ordering and an empty file were already refused. Two kinds of impossible data
-were accepted silently: two rates at the same time (a vertical step that the
-linear interpolation cannot describe) and a negative rate or multiplier. A
-one-row profile also printed "1 points".
+Ordering and an empty file were already refused. A negative, NaN or infinite
+rate or multiplier and a NaN or infinite time were accepted silently (NaN even
+switched the rate limiter off). A repeated time is accepted and documented as a
+step. A one-row profile also printed "1 points".
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from pywrkr.traffic_profiles import parse_traffic_profile
-from pywrkr.traffic_profiles import CsvProfile
+from pywrkr import main as pywrkr_main
+from pywrkr.distributed import _deserialize_traffic_profile
+from pywrkr.traffic_profiles import CsvProfile, parse_traffic_profile
 
 
 def _profile(text: str):
@@ -42,23 +47,59 @@ class TestAccepted(unittest.TestCase):
         profile = _profile("time_sec,rate\n0,50\n1,50\n2,50\n")
         self.assertAlmostEqual(profile.rate_at(1.5, 2.0, 100.0), 50.0)
 
+    def test_duplicate_timestamps_are_a_step(self):
+        # Two rows at t=2 (80 then 10): the rate interpolates toward the first
+        # row until t=2, and from t=2 on the last row applies.
+        profile = _profile("time_sec,rate\n0,20\n2,80\n2,10\n4,40\n")
+        self.assertAlmostEqual(profile.rate_at(1.999, 4.0, 100.0), 80.0, delta=0.1)
+        self.assertEqual(profile.rate_at(2.0, 4.0, 100.0), 10.0)
+        self.assertAlmostEqual(profile.rate_at(3.0, 4.0, 100.0), 25.0)
+
+    def test_middle_rows_of_a_repeated_time_are_ignored(self):
+        profile = _profile("time_sec,rate\n0,20\n2,80\n2,50\n2,10\n4,40\n")
+        self.assertEqual(profile.rate_at(2.0, 4.0, 100.0), 10.0)
+
 
 class TestRefused(unittest.TestCase):
-    def test_duplicate_timestamps_stay_allowed(self):
-        """A repeated time is deliberate: rate_at handles t1 == t0 (frac = 0)."""
-        profile = _profile("time_sec,rate\n0,20\n2,80\n2,10\n4,40\n")
-        self.assertIn(profile.rate_at(2.0, 4.0, 100.0), (80.0, 10.0))
-
     def test_negative_rate(self):
         with self.assertRaises(ValueError) as ctx:
             _profile("time_sec,rate\n0,-50\n2,80\n")
-        self.assertIn("must not be negative", str(ctx.exception))
-        self.assertIn("rates", str(ctx.exception))
+        msg = str(ctx.exception)
+        self.assertIn("rate must not be negative", msg)
+        self.assertIn("p.csv", msg)
+        self.assertIn("line 2", msg)
+        self.assertIn("-50", msg)
 
     def test_negative_multiplier(self):
         with self.assertRaises(ValueError) as ctx:
             _profile("time_sec,multiplier\n0,-0.5\n2,1\n")
-        self.assertIn("multipliers", str(ctx.exception))
+        msg = str(ctx.exception)
+        self.assertIn("multiplier must not be negative", msg)
+        self.assertIn("line 2", msg)
+        self.assertIn("-0.5", msg)
+
+    def test_non_finite_rates(self):
+        for bad in ("nan", "inf", "-inf", "1e400"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    _profile(f"time_sec,rate\n0,{bad}\n2,20\n")
+                msg = str(ctx.exception)
+                self.assertIn("finite", msg)
+                self.assertIn("line 2", msg)
+
+    def test_non_finite_multiplier(self):
+        with self.assertRaises(ValueError) as ctx:
+            _profile("time_sec,multiplier\n0,1\n2,nan\n")
+        self.assertIn("multiplier must be finite", str(ctx.exception))
+        self.assertIn("line 3", str(ctx.exception))
+
+    def test_non_finite_time(self):
+        for bad in ("nan", "inf"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    _profile(f"time_sec,rate\n0,10\n{bad},20\n")
+                self.assertIn("time must be finite", str(ctx.exception))
+                self.assertIn("line 3", str(ctx.exception))
 
     def test_out_of_order_still_refused(self):
         with self.assertRaises(ValueError) as ctx:
@@ -71,19 +112,64 @@ class TestRefused(unittest.TestCase):
         self.assertIn("No data points", str(ctx.exception))
 
 
+class TestWorkerAndLibraryPath(unittest.TestCase):
+    """CsvProfile.from_points (used by a worker) applies the same checks."""
+
+    def test_from_points_refuses_negative(self):
+        with self.assertRaises(ValueError) as ctx:
+            CsvProfile.from_points("m.csv", [(0.0, -5.0), (2.0, 10.0)], False)
+        self.assertIn("must not be negative", str(ctx.exception))
+
+    def test_deserialize_refuses_negative_and_nan(self):
+        for bad in (-5.0, float("nan"), float("inf")):
+            with self.subTest(bad=bad):
+                data = {
+                    "kind": "csv",
+                    "filepath": "m.csv",
+                    "points": [[0.0, bad], [2.0, 10.0]],
+                    "is_multiplier": False,
+                }
+                with self.assertRaises(ValueError):
+                    _deserialize_traffic_profile(data)
+
+    def test_deserialize_accepts_good_points(self):
+        data = {"kind": "csv", "filepath": "m.csv", "points": [[0, 1], [2, 10]]}
+        self.assertIsNotNone(_deserialize_traffic_profile(data))
+
+
 class TestCliSurface(unittest.TestCase):
     def test_negative_rate_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "p.csv"
+            path.write_text("time_sec,rate\n0,-50\n2,80\n")
+            argv = [
+                "pywrkr",
+                "http://127.0.0.1:9/",
+                "--traffic-profile",
+                f"csv:{path}",
+                "--rate",
+                "100",
+                "-d",
+                "1",
+            ]
+            err = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", argv),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                pywrkr_main.main()
+            self.assertEqual(ctx.exception.code, 64)
+            self.assertIn("must not be negative", err.getvalue())
+            self.assertIn("line 2", err.getvalue())
+            self.assertIn("-50", err.getvalue())
+
+    def test_negative_rate_is_refused_by_parse(self):
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "p.csv"
             path.write_text("time_sec,rate\n0,-1\n2,80\n")
             with self.assertRaises(ValueError):
                 parse_traffic_profile(f"csv:{path}")
-
-    def test_duplicate_timestamps_reach_the_profile(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = pathlib.Path(d) / "p.csv"
-            path.write_text("time_sec,rate\n0,20\n2,80\n2,10\n")
-            self.assertIsNotNone(parse_traffic_profile(f"csv:{path}"))
 
     def test_describe_pluralises(self):
         one = _profile("time_sec,rate\n0,100\n")
