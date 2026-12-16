@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import logging
 import unittest
-from contextlib import redirect_stderr
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
