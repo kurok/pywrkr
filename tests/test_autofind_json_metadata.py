@@ -125,4 +125,4 @@ class TestAutofindJsonHeader(unittest.TestCase):
         """Same header keys as a single-run file, so a consumer needs one path."""
         data = self._write()
         single_run_header = {"schema_version", "pywrkr_version", "started_at", "config", "tags"}
-        self.assertTrue(single_run_header <= set(data))
+        self.assertLessEqual(single_run_header, set(data))
