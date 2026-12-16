@@ -306,6 +306,15 @@ class CsvProfile(TrafficProfile):
                 raise ValueError(
                     f"Invalid numeric value in CSV traffic profile {filepath} (line {i}): {row!r}"
                 ) from e
+            # A negative rate or multiplier is a data error (a sign, a unit, or a
+            # multiplier used as a rate).  It would otherwise behave like "send
+            # nothing for that phase", which looks like a plausible run.
+            if v < 0:
+                raise ValueError(
+                    f"CSV traffic profile values must not be negative "
+                    f"{'multipliers' if self._is_multiplier else 'rates'} "
+                    f"({filepath}, line {i}): {v:g}"
+                )
             self._times.append(t)
             self._values.append(v)
 
@@ -345,7 +354,8 @@ class CsvProfile(TrafficProfile):
 
     def describe(self) -> str:
         mode = "multiplier" if self._is_multiplier else "absolute RPS"
-        return f"csv ({self.filepath}, {len(self._times)} points, {mode})"
+        count = len(self._times)
+        return f"csv ({self.filepath}, {count} point{'' if count == 1 else 's'}, {mode})"
 
 
 # Built-in profile registry
