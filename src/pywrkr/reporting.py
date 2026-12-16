@@ -1460,6 +1460,11 @@ def generate_gatling_html_report(
         x_title="Response Time (ms)",
         y_title="Count",
         unit=" requests",
+        empty_text=(
+            "No response was received, so there is no response-time distribution."
+            if all_failed
+            else "No data"
+        ),
     )
     pct_svg = line_chart(
         [] if all_failed else pct_labels,
@@ -1469,6 +1474,11 @@ def generate_gatling_html_report(
         y_title="Response Time (ms)",
         unit=" ms",
         point_radius=5,
+        empty_text=(
+            "No response was received, so there are no response-time percentiles."
+            if all_failed
+            else "No data"
+        ),
     )
     rps_svg = line_chart(
         rps_labels,
