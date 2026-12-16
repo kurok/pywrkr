@@ -1139,6 +1139,11 @@ def build_results_dict(
         result["tags"] = dict(config.tags)
     if config is not None and config.rate is not None:
         result["target_rps"] = config.rate
+        # What the run actually delivered, next to what was asked for. A quiet
+        # shortfall is the one thing a --rate run must not report as a plain
+        # success: the load that was never sent is the measurement (#451).
+        result["rate_achieved"] = round(rps, 2)
+        result["rate_shortfall_pct"] = round(rate_shortfall(config.rate, rps), 1)
         if config.rate_ramp is not None:
             result["ramp_target_rps"] = config.rate_ramp
         if config.traffic_profile is not None:
@@ -1668,6 +1673,8 @@ def _run_details_html(
             rows.append((label, f"{results[key]:,}"))
     if "target_rps" in results:
         rows.append(("Target RPS", f"{results['target_rps']:,.2f}"))
+        if "rate_achieved" in results:
+            rows.append(("Actual RPS", f"{results['rate_achieved']:,.2f}"))
         if "ramp_target_rps" in results:
             rows.append(("Ramp Target RPS", f"{results['ramp_target_rps']:,.2f}"))
         if "traffic_profile" in results:
@@ -2810,12 +2817,25 @@ def _print_console_results(
     print(f"  Requests/sec:      {rps:,.2f}", file=out)
     if config.rate is not None:
         print(f"  Target RPS:        {config.rate:,.2f}", file=out)
+        # The README promises "Target RPS vs Actual RPS"; print it under that
+        # name so the comparison is literal, and say so when the target was
+        # missed instead of leaving the operator to subtract two lines.
+        print(f"  Actual RPS:        {rps:,.2f}", file=out)
         if config.rate_ramp is not None:
             print(f"  Ramp Target RPS:   {config.rate_ramp:,.2f}", file=out)
         if config.traffic_profile is not None:
             print(f"  Traffic Profile:   {config.traffic_profile.describe()}", file=out)
         if rate_limiter is not None:
             print(f"  Rate Limit Waits:  {rate_limiter.waits:,}", file=out)
+        shortfall = rate_shortfall(config.rate, rps)
+        if rps < config.rate * RATE_SHORTFALL_RATIO:
+            print("", file=out)
+            print(
+                f"  WARNING: achieved {rps:,.2f} rps of the {config.rate:,.2f} target "
+                f"({shortfall:.0f}% of the requested load was not sent). "
+                "Raise --connections (or lower --rate) if the target matters.",
+                file=out,
+            )
     print(f"  Transfer/sec:      {format_bytes(transfer_rate)}/s", file=out)
     print(f"  Total Transfer:    {format_bytes(stats.total_bytes)}", file=out)
 
@@ -3039,6 +3059,19 @@ def _write_output_files(
             ok = False
 
     return ok
+
+
+#: Achieved/target ratio below which a --rate run is called under-delivered. A
+#: rate limiter cannot be exact to the millisecond, so a small overshoot or
+#: undershoot is normal; falling more than 10% short of the requested load is not.
+RATE_SHORTFALL_RATIO = 0.9
+
+
+def rate_shortfall(target_rps: float, achieved_rps: float) -> float:
+    """Percentage of the requested load that was not sent, clamped at 0."""
+    if target_rps <= 0:
+        return 0.0
+    return max(0.0, (target_rps - achieved_rps) / target_rps * 100.0)
 
 
 def print_results(
