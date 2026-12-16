@@ -437,6 +437,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | `-R` | `--random-param` | Append unique `_cb=<uuid>` query param per request (cache-buster) |
 | | `--rate` | Target requests per second (constant rate mode) |
 | | `--rate-ramp` | Linearly ramp rate from `--rate` to this value over the duration |
+| | `--fail-on-rate` | Fail the run (exit `1`) when the achieved rate is below this percentage of `--rate`, e.g. `--fail-on-rate 95`. Requires `--rate`. Off by default: a shortfall is always reported, but only fails the run when you ask it to |
 | | `--traffic-profile` | Traffic shaping profile: `sine`, `step`, `sawtooth`, `square`, `spike`, `business-hours`, or `csv:file.csv` |
 | | `--html-report` | Generate interactive Gatling-style HTML report to file: run details, an SLO Thresholds card (PASS/FAIL per `--threshold`, as in the terminal and `--json`), charts, and with `--latency-breakdown` a per-phase table. With two or more `--url-file` entries it writes `name-N.ext` per endpoint (N = the endpoint's 1-based `index` in `--json`), each with that endpoint's own verdicts; one entry keeps the path as given |
 | | `--live` | Live TUI dashboard during benchmark (requires `pywrkr[tui]`) |
@@ -1675,7 +1676,7 @@ At `--rate 500`, the tool sends one request every 2ms. If the server cannot keep
 | `--rate N --rate-ramp M` | Find breaking point; gradual load increase |
 | `--rate N --traffic-profile P` | Realistic traffic patterns (sine, spikes, CSV replay) |
 
-Results include "Target RPS" vs "Actual RPS" and "Rate Limit Waits" count (how many times the limiter had to slow down a worker).
+Results include "Target RPS" vs "Actual RPS" and "Rate Limit Waits" count (how many times the limiter had to slow down a worker). When the target is missed by more than 10 %, the report says so — `WARNING: achieved 41.58 rps of the 200.00 target (79% of the requested load was not sent)` — and `--fail-on-rate 95` makes that shortfall fail the run (exit `1`, with a threshold breach `2` still taking precedence).
 
 ### Traffic Profiles
 

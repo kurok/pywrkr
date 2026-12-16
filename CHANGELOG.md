@@ -9,9 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A `--rate` run reports `Actual RPS` next to `Target RPS` (as the README already promised) and warns when it fell short: `achieved 41.58 rps of the 200.00 target (79% of the requested load was not sent). Raise --connections (or lower --rate) …`. A target missed by more than 10 % is not a normal run, and it used to exit 0 with two unrelated numbers on screen. The `--json` file records `rate_achieved` and `rate_shortfall_pct` beside `target_rps`. (#451)
+- A `--rate` run reports `Actual RPS` next to `Target RPS` (as the README already promised) and warns when it fell short: `WARNING: achieved 41.58 rps of the 200.00 target (79% of the requested load was not sent). Raise --connections (or lower --rate) …`. A target missed by more than 10 % is not a normal run, and it used to exit 0 with two unrelated numbers on screen. The `--json` file records `rate_achieved` and `rate_shortfall_pct` beside `target_rps`. The new `--fail-on-rate PERCENT` makes a shortfall fail the run: `--fail-on-rate 95` exits 1 when the achieved rate is below 95 % of `--rate`, while a threshold breach (2) still takes precedence. Off by default, because failing on a shortfall changes the verdict of every existing pipeline. (#451)
 
-## [4.0.1] - 2026-12-16
 ### Fixed
 
 - The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
