@@ -695,6 +695,18 @@ Examples:
         ),
     )
     parser.add_argument(
+        "--skip-headers",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Do not copy this request header into the generated steps, even with "
+            "--preserve-headers (repeatable, case-insensitive). Adds to the "
+            "default skip list (host, connection, content-length, user-agent, "
+            "referer, origin, accept-encoding and the sec-* fetch hints)"
+        ),
+    )
+    parser.add_argument(
         "--preserve-headers",
         action="store_true",
         default=False,
@@ -2265,6 +2277,14 @@ def _run_har_import(args: argparse.Namespace) -> None:
         include_patterns=args.include_patterns,
         allowed_domains=args.domains,
         preserve_headers=args.preserve_headers,
+        skip_headers=[
+            *HarImportConfig().skip_headers,
+            *(
+                name.strip().lower()
+                for name in (getattr(args, "skip_headers", None) or [])
+                if name.strip()
+            ),
+        ],
         add_think_time=not args.no_think_time,
         think_time_multiplier=args.think_time_multiplier,
         assert_status=args.assert_status,

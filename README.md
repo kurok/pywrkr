@@ -121,7 +121,8 @@ pywrkr har-import recording.har --no-think-time -o scenario.json               #
 | `--domain` | Only include requests to this host and its subdomains (repeatable). `host:port` also requires that port; a bare host matches any port |
 | `--exclude` | Exclude URLs matching regex pattern (repeatable) |
 | `--include` | Only include URLs matching regex pattern (repeatable) |
-| `--preserve-headers` | Keep original request headers |
+| `--preserve-headers` | Keep original request headers. Client-managed headers (`Host`, `Connection`, `Content-Length`, `User-Agent`, `Accept-Encoding`, `Referer`, `Origin`, the `Sec-Fetch-*` hints) are still dropped; `Cookie` and `Authorization` are kept |
+| `--skip-headers` | Do not copy this header even with `--preserve-headers` (repeatable, case-insensitive). Adds to the default skip list |
 | `--no-think-time` | Don't derive think times from recorded timing |
 | `--think-time-multiplier` | Scale derived think times (default: 1.0) |
 | `--assert-status` | Assert recorded 2xx/3xx status codes |
@@ -139,7 +140,9 @@ pywrkr har-import recording.har --no-think-time -o scenario.json               #
 > short names such as `pwd`, `pass1` and `app_key`), or a request body whose text
 > mentions a password, secret, token, API key, credential or bearer token. Field names that
 > look like a value rather than a name are shown as `<unnamed field>`, so the
-> warning avoids printing token-like values. The check leans towards warning, so expect the occasional false
+> warning avoids printing token-like values. Headers dropped by the default skip
+> list are listed once on stderr, never their values, so a session that lived in
+> a dropped header is visible instead of silent. The check leans towards warning, so expect the occasional false
 > alarm. Replace the values with a template such as `${token}` and supply them
 > at run time before committing the file.
 

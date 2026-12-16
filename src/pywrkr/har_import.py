@@ -64,7 +64,10 @@ class HarImportConfig:
             "upgrade-insecure-requests",
             "referer",
             "origin",
-            "cookie",
+            # "cookie" is deliberately NOT skipped: a session cookie is how a
+            # recording of a logged-in flow authenticates, and --preserve-headers
+            # already keeps Authorization for the token case. Dropping it made
+            # the generated scenario replay unauthenticated (#456).
         ]
     )
     add_think_time: bool = True
@@ -1044,6 +1047,50 @@ def _warn_on_credentials(
     )
 
 
+#: Header names whose removal usually means "this scenario will not authenticate".
+_CREDENTIAL_HEADERS = frozenset(
+    {"cookie", "authorization", "proxy-authorization", "x-api-key", "x-auth-token"}
+)
+
+
+def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -> None:
+    """Say which request headers --preserve-headers left out, and why once.
+
+    A dropped header is invisible in the output file, so a recording whose
+    session lives in a header the default skip list covers would replay
+    unauthenticated with no hint. Naming them (never their values) is enough to
+    spot it, and ``--skip-headers`` cannot silently remove more.
+    """
+    skip = {name.lower() for name in config.skip_headers}
+    dropped: dict[str, int] = {}
+    for entry in entries:
+        for name in entry.headers:
+            if name.lower() in skip:
+                dropped[name] = dropped.get(name, 0) + 1
+    if not dropped:
+        return
+    listed = ", ".join(f"{name} ({n})" for name, n in sorted(dropped.items()))
+    logger.info(
+        "Skipped %d recorded request header name(s): %s. "
+        "Keep one by removing it from --skip-headers.",
+        len(dropped),
+        listed,
+    )
+    # A skipped header that carries a session is worth a warning rather than an
+    # info line: the generated scenario would replay unauthenticated, and nothing
+    # in the file says so. Only names are ever printed.
+    carriers = sorted(
+        name for name in dropped if name.lower() in _CREDENTIAL_HEADERS
+    )
+    if carriers:
+        logger.warning(
+            "Skipped request header(s) that usually carry a session: %s. "
+            "The generated scenario may replay unauthenticated; drop them from "
+            "--skip-headers to keep them.",
+            ", ".join(carriers),
+        )
+
+
 def convert_har(
     har_path: str,
     output_path: str | None = None,
@@ -1122,6 +1169,8 @@ def convert_har(
 
     as_scenario = output_format == "scenario"
     _warn_on_credentials(filtered, config, include_bodies=as_scenario, include_headers=as_scenario)
+    if config.preserve_headers:
+        _warn_on_skipped_headers(filtered, config)
 
     scenario_name = name or os.path.splitext(os.path.basename(har_path))[0]
 
