@@ -1114,10 +1114,10 @@ Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-fail
 downstream step can tell "no data" from "zero".
 
 For a `--url-file` run (several endpoints, one after another) the outputs are one number for the
-whole run: `p50`, `p95` and `p99` are the worst endpoint's value (the slowest p95, not an
-average), `rps` is total requests divided by the summed endpoint durations, `error-rate` is total
-errors divided by total requests, and `total-requests` is the sum. `passed` is `false` when any
-endpoint breaches a threshold.
+whole run: `p50`, `p95` and `p99` are each the highest value among the endpoints (not an average;
+p50 and p99 may come from different endpoints than p95), `rps` is total requests divided by the
+summed endpoint durations, `error-rate` is total errors divided by total requests, and
+`total-requests` is the sum. `passed` is `false` when any endpoint breaches a threshold.
 
 ```yaml
 - uses: kurok/pywrkr@v4.0.2
