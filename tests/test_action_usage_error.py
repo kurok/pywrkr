@@ -32,6 +32,25 @@ def _step(name: str) -> dict:
     raise AssertionError(f"step {name!r} not found")
 
 
+class TestOutputs(unittest.TestCase):
+    """A workflow has to be able to branch on the usage error (#476)."""
+
+    def _outputs(self) -> dict:
+        action = yaml.safe_load((REPO_ROOT / "action.yml").read_text(encoding="utf-8"))
+        return action["outputs"]
+
+    def test_summary_exit_code_is_an_output(self):
+        outputs = self._outputs()
+        self.assertIn("summary-exit-code", outputs)
+        value = outputs["summary-exit-code"]["value"]
+        self.assertIn("steps.summary.outputs.summary-exit-code", value)
+
+    def test_verdict_is_documented_as_usage_error_capable(self):
+        description = self._outputs()["verdict"]["description"]
+        self.assertIn("usage-error", description)
+        self.assertIn("64", description)
+
+
 class TestLaterStepsAlwaysRun(unittest.TestCase):
     """A failure above must not hide the reason or bypass soft-fail."""
 
