@@ -622,6 +622,11 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             merged.status_codes[k] += v
         for k, v in ws.http_versions.items():
             merged.http_versions[k] += v
+        for k, v in ws.content_encodings.items():
+            merged.content_encodings[k] += v
+        merged.encoding_unknown_responses += ws.encoding_unknown_responses
+        merged.total_wire_bytes += ws.total_wire_bytes
+        merged.wire_bytes_responses += ws.wire_bytes_responses
         for k, v in ws.step_latencies.items():
             if k not in merged.step_latencies:
                 if len(merged.step_latencies) >= _MAX_STEP_NAMES:
@@ -810,6 +815,23 @@ class WorkerStats:
     # server that only offers h1, this is what makes the fallback visible rather
     # than silently counted as HTTP/2.
     http_versions: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # Response Content-Encoding per response ("gzip", "br", ...). The HTTP client
+    # decodes the body before it is counted, so ``total_bytes`` is the decoded
+    # size; this is what lets the report say so instead of presenting a
+    # compression ratio as network throughput (#450).
+    content_encodings: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # Compressed body bytes (headers excluded), summed from each response's
+    # Content-Length. The client decodes before ``total_bytes`` is counted, and
+    # aiohttp exposes no raw length for a decoded body, so a chunked response has
+    # no wire length at all: ``wire_bytes_responses`` says how many responses the
+    # sum covers, and the report prints the coverage rather than implying it is
+    # every request (#450).
+    total_wire_bytes: int = 0
+    wire_bytes_responses: int = 0
+    # Responses from a distributed worker that predates these fields: its
+    # encoding is unknown, which is not the same as "uncompressed", so the
+    # report says so instead of showing an empty ``content_encodings``.
+    encoding_unknown_responses: int = 0
     latencies: ReservoirSampler = field(
         default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
     )

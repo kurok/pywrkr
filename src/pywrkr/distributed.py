@@ -686,6 +686,12 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "error_types": dict(stats.error_types),
         "status_codes": {str(k): v for k, v in stats.status_codes.items()},
         "http_versions": dict(stats.http_versions),
+        # Additive: absent from older workers, whose responses then count as
+        # "encoding unknown" on the master rather than as uncompressed.
+        "content_encodings": dict(stats.content_encodings),
+        "total_wire_bytes": stats.total_wire_bytes,
+        "wire_bytes_responses": stats.wire_bytes_responses,
+        "encoding_unknown_responses": stats.encoding_unknown_responses,
         "rps_timeline": stats.rps_timeline,
         # Additive: absent from older nodes, which makes the master fall back to
         # bucketing rps_timeline for the run. Counted from this node's run start.
@@ -730,6 +736,18 @@ def _field_sequence(data: dict, key: str) -> list:
     if not isinstance(value, (list, tuple)):
         raise ValueError(f"{key} must be an array, got {type(value).__name__}")
     return list(value)
+
+
+def _non_negative(key: str, value: object, field: str = "") -> float:
+    """*value* as a finite, non-negative number, or a ValueError naming the field."""
+    name = f"{field}[{key!r}]" if field else key
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {type(value).__name__}")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value}")
+    if value < 0:
+        raise ValueError(f"{name} must not be negative, got {value}")
+    return value
 
 
 def _field_number(data: dict, key: str, default: float = 0) -> float:
@@ -786,6 +804,22 @@ def _deserialize_stats(data: dict) -> WorkerStats:
             raise ValueError(f"status_codes key {k!r} is not a status code: {exc}") from exc
     for k, v in _field_mapping(data, "http_versions").items():
         ws.http_versions[k] = v
+    if "content_encodings" in data:
+        for k, v in _field_mapping(data, "content_encodings").items():
+            ws.content_encodings[k] = int(_non_negative(k, v, "content_encodings"))
+        ws.total_wire_bytes = int(
+            _non_negative("total_wire_bytes", data.get("total_wire_bytes", 0))
+        )
+        ws.wire_bytes_responses = int(
+            _non_negative("wire_bytes_responses", data.get("wire_bytes_responses", 0))
+        )
+        ws.encoding_unknown_responses = int(
+            _non_negative("encoding_unknown_responses", data.get("encoding_unknown_responses", 0))
+        )
+    else:
+        # A worker that predates these fields: its responses' encoding was not
+        # recorded, which is not the same as "uncompressed".
+        ws.encoding_unknown_responses = ws.total_requests
     timeline = []
     for entry in _field_sequence(data, "rps_timeline"):
         if not isinstance(entry, (list, tuple)):

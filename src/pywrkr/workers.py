@@ -18,7 +18,7 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import aiohttp
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
-from pywrkr.backends import Backend, BackendSession, create_backend
+from pywrkr.backends import Backend, BackendSession, create_backend, header_value
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
     _MAX_STEP_NAMES,
@@ -454,6 +454,11 @@ def needs_body(config: BenchmarkConfig, step=None) -> bool:
     return bool(assertions is not None and assertions.needs_body)
 
 
+def _response_has_body(method: str, status: int) -> bool:
+    """Whether a response to *method* with *status* can carry a body (RFC 9110 6.4.1)."""
+    return method.upper() != "HEAD" and status >= 200 and status not in (204, 304)
+
+
 def make_url(url: str, random_param: bool) -> str:
     """Return the URL, optionally appending a unique cache-busting query parameter.
 
@@ -575,6 +580,27 @@ async def _execute_request(
 
         stats.total_requests += 1
         stats.total_bytes += len(data)
+        # The client decodes a compressed body before it is measured, so record
+        # the encoding: the report must not present the decoded size as network
+        # throughput without saying so (#450). A response that carries no body
+        # (HEAD, 1xx, 204, 304) may still declare the length or encoding a GET
+        # would have, and counts for neither.
+        if _response_has_body(method, resp.status):
+            encoding = (header_value(resp.headers, "Content-Encoding") or "").strip().lower()
+            # "identity" is the absence of an encoding.
+            if encoding and encoding != "identity":
+                stats.content_encodings[encoding] += 1
+            # The wire length, when the response states it. A chunked response
+            # states nothing, and aiohttp counts the decoded bytes we already
+            # have, so those are left out of the sum and counted separately.
+            declared_wire = header_value(resp.headers, "Content-Length")
+            if declared_wire is not None:
+                try:
+                    stats.total_wire_bytes += int(declared_wire)
+                except ValueError:
+                    pass
+                else:
+                    stats.wire_bytes_responses += 1
         stats.latencies.append(latency)
         if stats.window_latencies is not None:
             stats.window_latencies.append(latency)
@@ -594,7 +620,7 @@ async def _execute_request(
         # size -- comparing them would flag every compressed response as an
         # error. We therefore compare declared values for consistency only.
         if config.verify_content_length:
-            cl = resp.headers.get("Content-Length")
+            cl = header_value(resp.headers, "Content-Length")
             if cl is not None:
                 try:
                     declared = int(cl)
