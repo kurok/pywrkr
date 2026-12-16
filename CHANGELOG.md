@@ -9,13 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A `--rate` run reports `Actual RPS` next to `Target RPS` (as the README already promised) and warns when it fell short: `achieved 41.58 rps of the 200.00 target (79% of the requested load was not sent). Raise --connections (or lower --rate) …`. A target missed by more than 10 % is not a normal run, and it used to exit 0 with two unrelated numbers on screen. The `--json` file records `rate_achieved` and `rate_shortfall_pct` beside `target_rps`. (#451)
-
-## [4.0.1] - 2026-12-16
-### Fixed
-
-- The `--html-report` file of a run where every request failed no longer draws the Response Time Distribution and Response Time Percentiles charts from the failure latencies, which contradicted the `n/a` latency indicators on the same page. Both chart cards show a short note instead ("Every request failed, so there is no response-time ..."). The Latency Breakdown card is unchanged: it still shows the phases that were measured. A run with only some failures keeps both charts. (#454)
-- **Behaviour change:** `--html-report` and `-e/--csv` in `--url-file` mode no longer overwrite one path once per endpoint. With two or more entries each endpoint writes `name-N.ext` (`name-1.html`, `name-2.html`, …; N is the endpoint's 1-based `index` in `--json`), so `--html-report r.html` no longer creates `r.html`: a CI step must upload `r-*.html` instead of `r.html`. A single-entry file keeps the path as given, and a path that ends with a separator or names a directory is left unchanged, so the write fails as in single-URL mode. Each HTML file carries the SLO verdicts of its own endpoint. This replaces the 4.0.2 note that the HTML file covers only the last endpoint. (#449)
+- A `--rate` run reports `Actual RPS` next to `Target RPS` (as the README already promised) and warns when it fell short: `WARNING: achieved 41.58 rps of the 200.00 target (79% of the requested load was not sent). Raise --connections (or lower --rate) …`. A target missed by more than 10 % is not a normal run, and it used to exit 0 with two unrelated numbers on screen. The `--json` file records `rate_achieved` and `rate_shortfall_pct` beside `target_rps`. The new `--fail-on-rate PERCENT` makes a shortfall fail the run: `--fail-on-rate 95` exits 1 when the achieved rate is below 95 % of `--rate`, while a threshold breach (2) still takes precedence. Off by default, because failing on a shortfall changes the verdict of every existing pipeline. (#451)
 
 ## [4.0.2] - 2026-12-16
 

@@ -890,6 +890,9 @@ class BenchmarkConfig:
     live_dashboard: bool = False  # show live TUI dashboard (requires rich)
     # Rate limiting mode
     rate: float | None = None  # target requests per second (None = unlimited)
+    #: Percentage of ``rate`` the run must achieve, or it fails (exit 1). None
+    #: reports a shortfall without failing; the console warning is unconditional.
+    fail_on_rate: float | None = None
     rate_ramp: float | None = (
         None  # ramp rate target: linearly increase from rate to rate_ramp over duration
     )

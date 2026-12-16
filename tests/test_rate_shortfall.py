@@ -64,6 +64,49 @@ class TestResultsDict(unittest.TestCase):
             self.assertNotIn(key, results)
 
 
+class TestFailOnRate(unittest.IsolatedAsyncioTestCase):
+    """--fail-on-rate turns a gross shortfall into a failed run."""
+
+    async def _run(self, *, rate, fail_on_rate, slow_s):
+        import asyncio
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        from pywrkr.workers import run_benchmark
+
+        async def handler(request):
+            if slow_s:
+                await asyncio.sleep(slow_s)
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", handler)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=f"http://127.0.0.1:{server.port}/",
+                connections=1,
+                duration=1.0,
+                rate=rate,
+                fail_on_rate=fail_on_rate,
+                _quiet=True,
+            )
+            return await run_benchmark(config)
+
+    async def test_below_the_floor_fails(self):
+        # 50 ms per request on one connection caps this at ~20 rps against 200.
+        _, code = await self._run(rate=200.0, fail_on_rate=95, slow_s=0.05)
+        self.assertEqual(code, 1)
+
+    async def test_meeting_the_floor_passes(self):
+        _, code = await self._run(rate=20.0, fail_on_rate=50, slow_s=None)
+        self.assertEqual(code, 0)
+
+    async def test_off_by_default(self):
+        _, code = await self._run(rate=200.0, fail_on_rate=None, slow_s=0.05)
+        self.assertEqual(code, 0)
+
+
 class TestConsole(unittest.TestCase):
     def _print(self, total, rate):
         config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=4, duration=2.0, rate=rate)
@@ -91,3 +134,29 @@ class TestConsole(unittest.TestCase):
         out = io.StringIO()
         print_results(_stats(), 2.0, 4, 0.0, config, file=out)
         self.assertNotIn("Actual RPS:", out.getvalue())
+
+
+class TestFlagValidation(unittest.TestCase):
+    """The flag's own contract: needs --rate, and a percentage."""
+
+    def _parse(self, argv):
+        from pywrkr.main import _build_parser, _parse_and_validate_args
+
+        parser = _build_parser()
+        args = parser.parse_args(argv)
+        return _parse_and_validate_args(parser, args)
+
+    def test_requires_rate(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._parse(["http://127.0.0.1:1/", "--fail-on-rate", "95"])
+        self.assertEqual(ctx.exception.code, 64)
+
+    def test_rejects_out_of_range(self):
+        for value in ("0", "-1", "101"):
+            with self.assertRaises(SystemExit) as ctx:
+                self._parse(["http://127.0.0.1:1/", "--rate", "10", "--fail-on-rate", value])
+            self.assertEqual(ctx.exception.code, 64, value)
+
+    def test_accepts_a_percentage_with_rate(self):
+        config, args = self._parse(["http://127.0.0.1:1/", "--rate", "10", "--fail-on-rate", "90"])
+        self.assertEqual(config.fail_on_rate, 90.0)

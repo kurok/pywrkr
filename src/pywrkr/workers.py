@@ -1796,6 +1796,22 @@ async def _finalize_run(
     if merged.crashed_workers:
         codes.append(EXIT_FAILED)
 
+    # --fail-on-rate: the run carried less load than asked for, so the numbers
+    # describe a load that was never applied. Off unless the caller opts in —
+    # combine_exit_codes puts a threshold breach (2) above it, so a specific SLO
+    # verdict still wins (#451).
+    if config.fail_on_rate is not None and config.rate and actual_duration > 0:
+        achieved = merged.total_requests / actual_duration
+        if achieved < config.rate * (config.fail_on_rate / 100.0):
+            logger.error(
+                "Achieved %.2f rps of the %.2f --rate target, below the "
+                "--fail-on-rate %.0F%% floor.",
+                achieved,
+                config.rate,
+                config.fail_on_rate,
+            )
+            codes.append(EXIT_FAILED)
+
     # An unwritable --json/--csv/--html-report was reported by print_results;
     # it fails the run only after the gates above have had their say.
     if not outputs_ok:
