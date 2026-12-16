@@ -534,7 +534,7 @@ When a response is compressed the report says so, next to the transfer figures:
 
 ### JSON Output
 
-Use `--json results.json` to save structured results:
+Use `--json results.json` to save structured results. A single-run report looks like this:
 
 ```json
 {
@@ -591,6 +591,11 @@ here, `{}` when there are none) and a `config` block (`mode: "autofind"`, `url`,
 followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`,
 `max_sustainable_users` and the `steps` list. The example shows the new keys with the
 existing ones abridged.
+
+An `--autofind` file holds a load ramp, not the metrics of one run, so `compare`, `--baseline`
+(also with `--url-file`) and `summary` refuse it with exit `64` and say it is an `--autofind`
+result; this holds for files from every pywrkr version. To use those commands, save a normal run at
+the user count you chose (`-u N`, without `--autofind`).
 
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
@@ -1192,7 +1197,8 @@ pywrkr summary results.json \
 | `--github-output` | Append `key=value` action outputs to this file (usually `$GITHUB_OUTPUT`) |
 
 It re-reads the results file rather than re-running anything, and exits `0` / `2` / `3` on the same
-rules as the main command.
+rules as the main command. An `--autofind` result file is refused with exit `64`: it has no metrics
+of one run, so save a normal run at the user count you chose (`-u N`) instead.
 
 ### WebSocket Benchmarking
 

@@ -33,6 +33,7 @@ from pywrkr.compare import (
     EXIT_REGRESSION,
     ResultsError,
     compare_results,
+    is_autofind_result,
     load_baseline,
     load_results,
     parse_fail_on,
@@ -893,6 +894,15 @@ def _run_summary(args: argparse.Namespace) -> None:
         results = ci.load_results(args.results)
     except (OSError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+
+    if is_autofind_result(results):
+        print(
+            f"Error: {args.results}: is an --autofind result; summary needs metrics from a "
+            "single run. Save a normal run at the user count you chose (-u N, without "
+            "--autofind) instead.",
+            file=sys.stderr,
+        )
         sys.exit(EXIT_USAGE)
 
     try:
