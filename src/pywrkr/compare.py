@@ -442,6 +442,11 @@ def _read_document(path: str) -> dict:
     return data
 
 
+def is_autofind_result(data: dict) -> bool:
+    """Whether *data* is an ``--autofind`` result file, of any pywrkr version."""
+    return "max_sustainable_users" in data and "steps" in data
+
+
 def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
     data = _read_document(path)
     if data.get("mode") == "multi_url" and glob_spec is not None:
@@ -457,6 +462,11 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
             f"{path}: is a --url-file result ({count} {noun}); compare and --baseline "
             f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}, "
             "or use it as --baseline of a --url-file run"
+        )
+    if is_autofind_result(data):
+        raise ResultsError(
+            f"{path}: is an --autofind result; compare and --baseline take a single-run file. "
+            "Save a normal run at the user count you chose (-u N, without --autofind) instead."
         )
     if "total_requests" not in data:
         raise ResultsError(
