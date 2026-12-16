@@ -1218,8 +1218,9 @@ def output_write_message(kind: str, path: str, exc: OSError) -> str:
 
 
 #: Failed (kind, path) pairs already reported in the current multi-run, or None.
-#: ``run_multi_url`` sets it so an unwritable path is reported once, not once per
-#: endpoint (each endpoint rewrites the same file).
+#: ``run_multi_url`` sets it so a path that several endpoints share is reported
+#: once. ``--html-report`` and ``-e`` get one numbered path per endpoint there, so
+#: the shared case is a directory given to them, which is kept unnumbered.
 _reported_write_failures: contextvars.ContextVar[set[tuple[str, str]] | None] = (
     contextvars.ContextVar("pywrkr_reported_write_failures", default=None)
 )

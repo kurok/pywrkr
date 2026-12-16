@@ -2,6 +2,7 @@
 
 import logging
 import os
+import pathlib
 import time
 from dataclasses import replace
 
@@ -124,6 +125,26 @@ async def run_multi_url(
         _reported_write_failures.reset(token)
 
 
+def _per_endpoint_path(path: str | None, index: int) -> str | None:
+    """Return the per-endpoint variant of an output path, or None.
+
+    ``--html-report`` and ``-e/--csv`` hold one document per run. In
+    ``--url-file`` mode every endpoint runs separately and writes its own, so a
+    single path would be overwritten once per endpoint and the file that
+    survived would describe only the last one. Each endpoint gets ``name-1.ext``,
+    ``name-2.ext``, … instead (#449).
+    """
+    if not path:
+        return None
+    # A directory (trailing separator or existing) has no name to number: keep
+    # it, so the write fails as in single-URL mode instead of writing a sibling.
+    seps = {os.sep, "/"} | ({os.altsep} if os.altsep else set())
+    if path.endswith(tuple(seps)) or os.path.isdir(path):
+        return path
+    out = pathlib.Path(path)
+    return str(out.with_name(f"{out.stem}-{index}{out.suffix}"))
+
+
 async def _run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
@@ -161,6 +182,16 @@ async def _run_multi_url(
             # endpoint would rewrite it per endpoint with that endpoint's data
             # (the last write wins anyway) and report a bad path once per URL.
             json_output=None,
+            # --html-report and -e/--csv are one document per run and have no
+            # combined form yet, so each endpoint writes its own suffixed file
+            # instead of overwriting one path N times (#449). A single-entry file
+            # keeps the path as given.
+            html_report=_per_endpoint_path(base_config.html_report, i)
+            if len(url_entries) > 1
+            else base_config.html_report,
+            csv_output=_per_endpoint_path(base_config.csv_output, i)
+            if len(url_entries) > 1
+            else base_config.csv_output,
             # The baseline is applied once per endpoint after the run (see
             # run_multi_baseline_gate). A single-run gate here would compare every
             # endpoint with the whole baseline file and save it per endpoint (#412).

@@ -62,7 +62,7 @@ inputs:
     required: false
     default: "false"
   html-report:
-    description: Also write a standalone HTML report here.
+    description: Also write a standalone HTML report here. With two or more `--url-file` entries in `args` it writes `name-N.ext` per endpoint (`r-1.html`, `r-2.html` for `r.html`), not `name.ext`.
     required: false
     default: ""
   results-file:

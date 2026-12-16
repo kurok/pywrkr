@@ -311,13 +311,23 @@ def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
 
 
 @pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
-def test_url_file_csv_html_failure_reported_once(flag, kind, server, ro_dir, tmp_path, capsys):
+def test_url_file_csv_html_failure_reported_per_file(flag, kind, server, ro_dir, tmp_path, capsys):
+    """One message per output file, never the same file twice (#449).
+
+    ``--html-report`` and ``-e`` are per-endpoint documents in ``--url-file``
+    mode (``out-1``, ``out-2``, ``out-3``), so an unwritable directory yields one
+    message per endpoint, each naming its own file, and no duplicate.
+    """
     url_file = tmp_path / "urls.txt"
     url_file.write_text(f"{server}a\n{server}b\n{server}c\n")
     target = ro_dir / "out"
     code, _, err = run_cli(["--url-file", str(url_file), "-n", "3", flag, str(target)], capsys)
     assert code == 1
-    assert err.count(f"cannot write {kind}") == 1
+    messages = [line for line in err.splitlines() if f"cannot write {kind}" in line]
+    assert len(messages) == 3
+    assert len(set(messages)) == 3
+    for index in (1, 2, 3):
+        assert any(f"out-{index}" in line for line in messages)
 
 
 def test_scenario_wss_step_under_http_base_checks_the_bundle(server, tmp_path, capsys):
@@ -373,3 +383,31 @@ def test_unused_missing_env_bundle_still_warns(server, monkeypatch, caplog, caps
     code, _, err = run_cli([server, "-n", "1", "--ssl-verify"], capsys)
     assert code == 0
     assert (caplog.text + err).count("PYWRKR_CA_BUNDLE path does not exist") == 1
+
+
+@pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])
+@pytest.mark.parametrize("shape", ["trailing-slash", "existing-dir"])
+@pytest.mark.parametrize("urls", [1, 2])
+def test_directory_output_path_fails_as_in_single_url_mode(
+    flag, kind, shape, urls, server, tmp_path, capsys
+):
+    """A directory given to --html-report / -e is never turned into a sibling file (#449).
+
+    With one URL the write fails; with two or more ``--url-file`` entries it must
+    fail the same way, not write ``reports-1`` and ``reports-2`` next to it.
+    """
+    target = tmp_path / "reports"
+    target.mkdir()
+    path = str(target) if shape == "existing-dir" else f"{target}/"
+    argv = [flag, path]
+    if urls == 1:
+        argv = [server, "-n", "3", *argv]
+    else:
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text(f"{server}a\n{server}b\n")
+        argv = ["--url-file", str(url_file), "-n", "4", *argv]
+    code, _, err = run_cli(argv, capsys)
+    assert code == 1
+    assert err.count(f"cannot write {kind}") == 1  # once, not once per endpoint
+    assert "Is a directory" in err
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("reports")) == ["reports"]

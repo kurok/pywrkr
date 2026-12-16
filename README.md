@@ -421,14 +421,14 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | `-l` | `--verify-length` | Verify response Content-Length consistency |
 | `-v` | `--verbosity` | 0=quiet (default; 1 is the same), 2=warnings, 3=status code per request, 4=method, URL, status, size, latency per request (stderr) (0-4) |
 | | `--timeout` | Request timeout in seconds (default: 30) |
-| `-e` | `--csv` | Write CSV percentile table to file |
+| `-e` | `--csv` | Write CSV percentile table to file. With two or more `--url-file` entries it writes `name-N.ext` per endpoint (see `--html-report`) |
 | `-w` | `--html` | Print results as HTML table |
 | | `--json` | Write JSON results to file |
 | `-R` | `--random-param` | Append unique `_cb=<uuid>` query param per request (cache-buster) |
 | | `--rate` | Target requests per second (constant rate mode) |
 | | `--rate-ramp` | Linearly ramp rate from `--rate` to this value over the duration |
 | | `--traffic-profile` | Traffic shaping profile: `sine`, `step`, `sawtooth`, `square`, `spike`, `business-hours`, or `csv:file.csv` |
-| | `--html-report` | Generate interactive Gatling-style HTML report to file: run details, an SLO Thresholds card (PASS/FAIL per `--threshold`, as in the terminal and `--json`), charts, and with `--latency-breakdown` a per-phase table. With `--url-file` it covers only the last endpoint, so its verdicts are not those of the whole run |
+| | `--html-report` | Generate interactive Gatling-style HTML report to file: run details, an SLO Thresholds card (PASS/FAIL per `--threshold`, as in the terminal and `--json`), charts, and with `--latency-breakdown` a per-phase table. With two or more `--url-file` entries it writes `name-N.ext` per endpoint (N = the endpoint's 1-based `index` in `--json`), each with that endpoint's own verdicts; one entry keeps the path as given |
 | | `--live` | Live TUI dashboard during benchmark (requires `pywrkr[tui]`) |
 | | `--scenario` | Path to JSON/YAML scenario file for scripted multi-step requests (supports `extract` + `${var}` correlation) |
 | | `--latency-breakdown` | Show detailed per-phase latency breakdown (DNS, TCP, TLS, TTFB, transfer) |
@@ -1089,7 +1089,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `version` | `latest` | Version to install, or `local` for the checked-out tree. |
 | `comment-pr` | `false` | Post/update the report on the PR. Needs `pull-requests: write`. |
 | `soft-fail` | `false` | Report a breach without failing the step. |
-| `html-report` | `""` | Also write a standalone HTML report here. |
+| `html-report` | `""` | Also write a standalone HTML report here. With two or more `--url-file` entries in `args` it writes `name-N.ext` per endpoint (`r-1.html`, `r-2.html` for `r.html`), not `name.ext`. |
 | `results-file` | `pywrkr-results.json` | Where the JSON results go. |
 | `summary-file` | `pywrkr-report.md` | Where the rendered markdown goes. |
 | `job-summary` | `true` | Append the report to the job summary. |
@@ -2050,6 +2050,8 @@ pywrkr --url-file urls.txt -c 50 -d 30
 | `--url-file` | Path to file containing URLs to test, one `[METHOD] URL` per line. A space in a URL must be written as `%20`; any other text after the URL is an error |
 
 Requests are distributed across all URLs. Results include per-URL breakdowns alongside aggregate statistics.
+
+With two or more entries, `--html-report r.html` and `-e r.csv` write `r-1.html`, `r-2.html`, `r-1.csv`, … (N is the endpoint's 1-based `index` in `--json`) and do not create `r.html` or `r.csv`; one entry keeps the path as given, and `--json` stays one combined file.
 
 The `--json` file lists each endpoint under `endpoints`. `compare` and `--baseline` (including
 `summary --baseline` and `summary --fail-on`) take a single-run file, so they refuse a `--url-file`
