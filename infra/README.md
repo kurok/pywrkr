@@ -1343,9 +1343,12 @@ expose the Fargate task's IAM role credentials.
 
 **Mitigations applied:**
 
-- The Jenkinsfile's `Validate Parameters` stage blocks `TARGET_URL` values that resolve to
-  RFC 1918 ranges (10/8, 172.16/12, 192.168/16), loopback (127.0.0.0/8), link-local /
-  IMDS (169.254.0.0/16), and `localhost` using Groovy regex checks.
+- The Jenkinsfile's `Validate Parameters` stage runs `infra/jenkins/validate_target_url.py`, which
+  parses the URL, resolves the host and refuses `TARGET_URL` if any address is not public: RFC 1918
+  ranges (10/8, 172.16/12, 192.168/16), loopback (127.0.0.0/8), link-local / IMDS (169.254.0.0/16)
+  and the other special-purpose ranges.
+- The stage passes the URL to the script in an environment variable. Keep it that way: a
+  double-quoted Groovy string in an `sh` step lets a build parameter run commands on the agent.
 - If you extend this pipeline, preserve or strengthen these checks rather than removing them.
 
 **If you need to test internal endpoints** (e.g., a staging service inside the VPC), add
