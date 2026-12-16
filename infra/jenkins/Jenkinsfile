@@ -129,10 +129,17 @@ pipeline {
                     // missed 0.0.0.0, [::1], 2130706433 and any DNS name
                     // pointing at 169.254.169.254.
                     def url = params.TARGET_URL ?: ''
-                    def status = sh(
-                        script: "python3 infra/jenkins/validate_target_url.py '${url}'",
-                        returnStatus: true
-                    )
+                    def status
+                    // No sh step in this file may use a double-quoted Groovy
+                    // string: Groovy would put the parameter into the script,
+                    // and a quote in it would run the rest as commands. Here
+                    // the shell expands the variable, and never parses it.
+                    withEnv(["PYWRKR_TARGET_URL=${url}"]) {
+                        status = sh(
+                            script: 'python3 infra/jenkins/validate_target_url.py "$PYWRKR_TARGET_URL"',
+                            returnStatus: true
+                        )
+                    }
                     if (status != 0) {
                         error "TARGET_URL '${url}' was rejected; see the reason above."
                     }
