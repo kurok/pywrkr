@@ -168,14 +168,10 @@ def _endpoint_threshold_lines(
         for outcome in outcomes:
             unit = metric_unit(outcome.threshold.metric)
             actual = (
-                "not measured"
-                if outcome.actual is None
-                else format_value(outcome.actual, unit)
+                "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
             )
             status = "✅ pass" if outcome.passed else "❌ **fail**"
-            lines.append(
-                f"| `{label}` | `{outcome.expression}` | {actual} | {status} |"
-            )
+            lines.append(f"| `{label}` | `{outcome.expression}` | {actual} | {status} |")
     lines.append("")
     if failed:
         lines.append(

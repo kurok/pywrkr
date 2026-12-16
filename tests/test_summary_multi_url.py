@@ -74,8 +74,14 @@ class TestEndpointOutcomes(unittest.TestCase):
             "url": "http://h/x",
             "total_requests": 1,
             "thresholds": [
-                {"expression": "p95 < 100ms", "metric": "p95", "operator": "<",
-                 "value": 0.1, "actual": 0.2, "passed": False}
+                {
+                    "expression": "p95 < 100ms",
+                    "metric": "p95",
+                    "operator": "<",
+                    "value": 0.1,
+                    "actual": 0.2,
+                    "passed": False,
+                }
             ],
         }
         rows = endpoint_outcomes(_multi(recorded), [])
@@ -127,8 +133,11 @@ class TestMarkdown(unittest.TestCase):
 
     def test_single_url_keeps_the_flat_list(self):
         results = _endpoint(0.02)
-        outcomes = [o for _, block in [(None, endpoint_outcomes(_multi(results), [FAST])[0][1])]
-                    for o in block]
+        outcomes = [
+            o
+            for _, block in [(None, endpoint_outcomes(_multi(results), [FAST])[0][1])]
+            for o in block
+        ]
         text = render_markdown(results, outcomes)
         self.assertIn("### Thresholds\n", text)
         self.assertNotIn("per endpoint", text)
