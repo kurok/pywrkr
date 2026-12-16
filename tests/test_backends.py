@@ -419,6 +419,9 @@ class _H2Server:
         if scope.get("path") == "/gzip":
             body = GZIP_BODY
             extra = [(b"content-encoding", b"gzip")]
+        if scope.get("path") == "/vary":
+            # Declared lengths alternate between 100 and 101.
+            body = b"v" * (100 + self.protocols.count("2") % 2)
         await send(
             {
                 "type": "http.response.start",
@@ -500,6 +503,10 @@ class _H2Server:
     @property
     def gzip_url(self) -> str:
         return f"http://127.0.0.1:{self.port}/gzip"
+
+    @property
+    def vary_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/vary"
 
     @property
     def hang_url(self) -> str:
@@ -633,6 +640,15 @@ class TestHttp2Integration(unittest.IsolatedAsyncioTestCase):
         with open(path, encoding="utf-8") as handle:
             results = json.load(handle)
         self.assertEqual(results["http_versions"], {"2": 20})
+
+    async def test_verify_length_compares_declared_lengths_over_http2(self):
+        common = {"http2": True, "verify_content_length": True, "connections": 1, "duration": None}
+        # The compressed size differs from the decoded one, which is not an error.
+        stats, _, _ = await self._run(url=self.server.gzip_url, num_requests=4, **common)
+        self.assertEqual(stats.content_length_errors, 0)
+        # Half of the responses declare another length than the first one.
+        stats, _, _ = await self._run(url=self.server.vary_url, num_requests=10, **common)
+        self.assertEqual(stats.content_length_errors, 5)
 
     async def test_gzip_response_is_recorded_despite_lower_case_headers(self):
         """httpx hands over lower-case header names; the lookup must not miss (#450)."""

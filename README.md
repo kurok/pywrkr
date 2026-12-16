@@ -1652,8 +1652,8 @@ can carry the next response, so there was never bandwidth to save.
 If you want it anyway, what it does is honest about itself:
 
 - `total_bytes` and `transfer_per_sec_bytes` count only what was read, and `--json` records
-  `config.read_body: false` so a zero is never ambiguous. Compressed responses are counted
-  decoded either way; see [Transfer and compressed responses](#transfer-and-compressed-responses).
+  `config.read_body: false` so a zero is never ambiguous. A compressed body that is
+  read is counted decoded; see [Transfer and compressed responses](#transfer-and-compressed-responses).
 - `pywrkr compare` warns when one run read bodies and the other did not, instead of reporting the
   transfer-rate collapse as a regression.
 - **Anything that inspects the body reads it regardless**: a step with an `extract` rule or a body

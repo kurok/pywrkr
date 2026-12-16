@@ -343,7 +343,9 @@ def _format_content_encodings(stats: WorkerStats) -> str:
     parts = [f"{enc}: {n:,}" for enc, n in sorted(stats.content_encodings.items())]
     if stats.encoding_unknown_responses:
         parts.append(f"unknown: {stats.encoding_unknown_responses:,}")
-    return f"{', '.join(parts)} (transfer counts the decoded body)"
+    # Nothing was counted when the bodies were not read (--no-read-body).
+    note = "transfer counts the decoded body" if stats.total_bytes else "bodies not read"
+    return f"{', '.join(parts)} ({note})"
 
 
 # ---------------------------------------------------------------------------

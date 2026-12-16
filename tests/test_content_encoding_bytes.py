@@ -95,6 +95,7 @@ class TestConsole(unittest.TestCase):
     def test_says_the_body_was_decoded(self):
         stats = WorkerStats()
         stats.total_requests = 4
+        stats.total_bytes = 10_400
         stats.content_encodings["gzip"] += 4
         stats.total_wire_bytes, stats.wire_bytes_responses = 216, 4
         text = self._print(stats)
@@ -146,6 +147,22 @@ class TestHtmlRows(unittest.TestCase):
         self.assertIn("gzip: 3", html)
         self.assertIn("Wire Body", html)
         self.assertIn("162.00B", html)
+
+    def test_rows_present_when_only_an_older_worker_reported(self):
+        stats = WorkerStats()
+        stats.total_requests = stats.encoding_unknown_responses = 3
+        stats.total_bytes = 300
+        html = self._rows(stats)
+        self.assertIn("unknown: 3", html)
+        self.assertIn("unknown (a worker that does not report it)", html)
+
+    def test_label_does_not_claim_a_count_when_bodies_were_not_read(self):
+        stats = WorkerStats()
+        stats.total_requests = 3
+        stats.content_encodings["gzip"] += 3
+        self.assertIn("gzip: 3 (bodies not read)", self._rows(stats))
+        stats.total_bytes = 300
+        self.assertIn("gzip: 3 (transfer counts the decoded body)", self._rows(stats))
 
     def test_rows_absent_for_an_uncompressed_run(self):
         stats = WorkerStats()
