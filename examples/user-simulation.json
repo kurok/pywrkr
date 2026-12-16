@@ -1,41 +1,41 @@
 {
   "schema_version": 1,
-  "pywrkr_version": "2.0.0",
-  "duration_sec": 5.001,
+  "pywrkr_version": "4.0.0",
+  "duration_sec": 5.017,
   "connections": 5,
-  "total_requests": 42,
+  "total_requests": 44,
   "total_errors": 0,
-  "successful_requests": 42,
-  "requests_per_sec": 8.4,
-  "successful_requests_per_sec": 8.4,
-  "transfer_per_sec_bytes": 4937.99,
-  "total_bytes": 24696,
+  "successful_requests": 44,
+  "requests_per_sec": 8.77,
+  "successful_requests_per_sec": 8.77,
+  "transfer_per_sec_bytes": 5156.72,
+  "total_bytes": 25872,
   "content_length_errors": 0,
   "extract_failures": 0,
   "template_errors": 0,
   "crashed_workers": 0,
   "status_codes": {
-    "200": 42
+    "200": 44
   },
   "http_versions": {
-    "1.1": 42
+    "1.1": 44
   },
   "error_types": {},
   "rps_timeline": [
     [
       0.0,
-      3
+      4
     ],
     [
-      1.095,
+      1.346,
       2
     ],
     [
-      2.157,
+      2.444,
       2
     ],
     [
-      3.246,
+      3.533,
       3
     ],
     [
@@ -43,47 +43,31 @@
       3
     ],
     [
-      1.393,
-      2
-    ],
-    [
-      2.447,
+      1.306,
       3
     ],
     [
-      3.91,
-      1
+      2.474,
+      2
+    ],
+    [
+      3.813,
+      2
     ],
     [
       0.0,
       2
     ],
     [
-      1.106,
+      1.558,
       2
     ],
     [
-      2.113,
+      2.854,
       2
     ],
     [
-      3.38,
-      2
-    ],
-    [
-      0.0,
-      1
-    ],
-    [
-      1.23,
-      2
-    ],
-    [
-      2.34,
-      3
-    ],
-    [
-      3.638,
+      3.981,
       2
     ],
     [
@@ -91,28 +75,44 @@
       1
     ],
     [
-      1.619,
+      1.216,
       3
     ],
     [
-      3.011,
+      2.468,
+      3
+    ],
+    [
+      4.005,
+      1
+    ],
+    [
+      0.0,
+      1
+    ],
+    [
+      1.628,
+      3
+    ],
+    [
+      3.028,
       2
     ],
     [
-      4.099,
+      4.184,
       1
     ]
   ],
   "rps_per_second": [
-    5,
-    10,
+    6,
     8,
+    9,
     11,
-    8
+    10
   ],
   "export_errors": [],
   "interrupted": false,
-  "started_at": "2026-12-14T06:39:11+00:00",
+  "started_at": "2026-12-16T07:34:05+00:00",
   "config": {
     "mode": "users",
     "connections": 5,
@@ -128,17 +128,17 @@
     "read_body": true
   },
   "latency": {
-    "min": 0.00635,
-    "max": 0.031445,
-    "mean": 0.019539,
-    "median": 0.018671,
-    "stdev": 0.007274
+    "min": 0.008014,
+    "max": 0.030888,
+    "mean": 0.018088,
+    "median": 0.017793,
+    "stdev": 0.006409
   },
   "percentiles": {
-    "p50": 0.018671,
-    "p75": 0.026336,
-    "p90": 0.029013,
-    "p95": 0.029753,
-    "p99": 0.031445
+    "p50": 0.017793,
+    "p75": 0.022399,
+    "p90": 0.026721,
+    "p95": 0.027847,
+    "p99": 0.030888
   }
 }
