@@ -1448,18 +1448,22 @@ def generate_gatling_html_report(
     # The run start (with its UTC offset) when known; the report time otherwise.
     timestamp = started_at or datetime.now().astimezone().isoformat(timespec="seconds")
 
+    # A run where nothing succeeded has no latency worth showing: the samples
+    # are failures (refused connections, error responses), not service times.
+    all_failed = all_requests_failed(stats)
+
     # Inline SVG charts; each point carries a <title> tooltip.
     hist_svg = bar_chart(
-        hist_labels,
-        [float(c) for c in hist_counts],
-        hist_colors,
+        [] if all_failed else hist_labels,
+        [] if all_failed else [float(c) for c in hist_counts],
+        [] if all_failed else hist_colors,
         x_title="Response Time (ms)",
         y_title="Count",
         unit=" requests",
     )
     pct_svg = line_chart(
-        pct_labels,
-        pct_values,
+        [] if all_failed else pct_labels,
+        [] if all_failed else pct_values,
         "#e94560",
         "rgba(233,69,96,0.15)",
         y_title="Response Time (ms)",
@@ -1536,9 +1540,6 @@ def generate_gatling_html_report(
     if websocket:
         error_table_html = _websocket_html_table(websocket) + error_table_html
 
-    # A run where nothing succeeded has no latency worth showing: the samples
-    # are failures (refused connections, error responses), not service times.
-    all_failed = all_requests_failed(stats)
     mean_latency = "n/a" if all_failed else format_duration(latency.get("mean", 0))
     p95_latency = "n/a" if all_failed else format_duration(percentiles.get("p95", 0))
     p99_latency = "n/a" if all_failed else format_duration(percentiles.get("p99", 0))
