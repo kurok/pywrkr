@@ -574,6 +574,12 @@ async def _execute_request(
 
         stats.total_requests += 1
         stats.total_bytes += len(data)
+        # The client decodes a compressed body before it is measured, so record
+        # the encoding: the report must not present the decoded size as network
+        # throughput without saying so (#450).
+        encoding = resp.headers.get("Content-Encoding")
+        if encoding:
+            stats.content_encodings[encoding.strip().lower()] += 1
         stats.latencies.append(latency)
         if stats.window_latencies is not None:
             stats.window_latencies.append(latency)

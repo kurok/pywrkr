@@ -10,6 +10,7 @@
   "successful_requests_per_sec": 50.1,
   "transfer_per_sec_bytes": 29458.07,
   "total_bytes": 147000,
+  "content_encodings": {},
   "content_length_errors": 0,
   "extract_failures": 0,
   "template_errors": 0,

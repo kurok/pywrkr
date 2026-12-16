@@ -622,6 +622,8 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             merged.status_codes[k] += v
         for k, v in ws.http_versions.items():
             merged.http_versions[k] += v
+        for k, v in ws.content_encodings.items():
+            merged.content_encodings[k] += v
         for k, v in ws.step_latencies.items():
             if k not in merged.step_latencies:
                 if len(merged.step_latencies) >= _MAX_STEP_NAMES:
@@ -805,6 +807,11 @@ class WorkerStats:
     # server that only offers h1, this is what makes the fallback visible rather
     # than silently counted as HTTP/2.
     http_versions: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # Response Content-Encoding per response ("gzip", "br", ...). The HTTP client
+    # decodes the body before it is counted, so ``total_bytes`` is the decoded
+    # size; this is what lets the report say so instead of presenting a
+    # compression ratio as network throughput (#450).
+    content_encodings: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     latencies: ReservoirSampler = field(
         default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
     )
