@@ -6,6 +6,7 @@ before any request is sent. 1 when something fails after the run starts.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -313,6 +314,99 @@ def test_compare_bad_rule_exits_64(results_file):
 
 def test_compare_clean_exits_0(results_file):
     assert cli("compare", results_file, results_file).returncode == 0
+
+
+def _autofind_file(tmp_path, shape: str) -> str:
+    """Write an --autofind result with the real writer, in one of its shapes."""
+    from pywrkr.config import AutofindConfig, StepResult
+    from pywrkr.workers import _write_autofind_json
+
+    path = tmp_path / f"af-{shape}.json"
+    config = AutofindConfig(url="http://127.0.0.1:1/", json_output=str(path), tags={"env": "t"})
+    ok = StepResult(1, 10.0, 0.01, 0.02, 0.03, 0.0, 10, 0, True)
+    if shape == "interrupted":
+        cut = StepResult(2, 5.0, 0.01, 0.02, 0.03, 0.0, 5, 0, False, interrupted=True)
+        _write_autofind_json(config, [ok, cut], None, "2026-12-16T10:00:00+00:00")
+    else:
+        _write_autofind_json(config, [ok], 1, "2026-12-16T10:00:00+00:00")
+    if shape == "older":
+        # 4.0.2 and earlier: no schema_version, config or tags.
+        data = json.loads(path.read_text())
+        for key in ("schema_version", "config", "tags"):
+            del data[key]
+        assert "mode" not in data
+        path.write_text(json.dumps(data))
+    return str(path)
+
+
+AUTOFIND_SHAPES = ["current", "older", "interrupted"]
+
+
+def _assert_autofind_refusal(proc, marker: str) -> None:
+    assert proc.returncode == 64, proc.stdout + proc.stderr
+    assert "is an --autofind result" in proc.stderr
+    assert marker in proc.stderr
+    assert "does not look like pywrkr" not in proc.stderr
+    assert not proc.stdout
+
+
+@pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
+def test_autofind_result_is_named_by_compare_and_baseline(shape, results_file, tmp_path):
+    af = _autofind_file(tmp_path, shape)
+    urls = tmp_path / "urls.txt"
+    urls.write_text("http://127.0.0.1:1/\n")
+    single = "-u N, without --autofind"
+    for args in (
+        ("compare", af, results_file),
+        ("compare", results_file, af),
+        ("http://127.0.0.1:1/", "--baseline", af),
+        ("http://127.0.0.1:1/", "--baseline", str(tmp_path / "af-*.json")),
+        ("summary", results_file, "--baseline", af),
+    ):
+        _assert_autofind_refusal(cli(*args), single)
+    # --url-file wants a --url-file baseline, and says so.
+    proc = cli("--url-file", str(urls), "--baseline", af)
+    _assert_autofind_refusal(proc, "--url-file needs a baseline")
+    assert "single-run result" not in proc.stderr
+
+
+@pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
+def test_summary_refuses_an_autofind_result(shape, tmp_path):
+    proc = cli("summary", _autofind_file(tmp_path, shape))
+    _assert_autofind_refusal(proc, "-u N, without --autofind")
+
+
+@pytest.mark.parametrize("shape", AUTOFIND_SHAPES)
+def test_autofind_result_in_process(shape, results_file, tmp_path, capsys):
+    from pywrkr.main import _run_summary
+
+    af = _autofind_file(tmp_path, shape)
+    data = json.loads(Path(af).read_text())
+    assert compare.is_autofind_result(data)
+    with pytest.raises(compare.ResultsError, match="is an --autofind result"):
+        compare.load_results(af)
+    with pytest.raises(compare.ResultsError, match="is an --autofind result"):
+        compare.load_baseline(af)
+    with pytest.raises(compare.ResultsError, match="is an --autofind result"):
+        compare.load_baseline(str(tmp_path / "af-*.json"))
+    from pywrkr.multi_baseline import load_multi_baseline
+
+    with pytest.raises(compare.ResultsError, match="--url-file needs a baseline"):
+        load_multi_baseline(af)
+
+    ns = argparse.Namespace(results=af, thresholds=[], fail_on=[], baseline=None)
+    with pytest.raises(SystemExit) as exc:
+        _run_summary(ns)
+    assert exc.value.code == 64
+    err = capsys.readouterr().err
+    assert "is an --autofind result" in err
+    assert "-u N, without --autofind" in err
+
+
+def test_is_autofind_result_leaves_other_files_alone(results_file):
+    assert not compare.is_autofind_result(json.loads(Path(results_file).read_text()))
+    assert not compare.is_autofind_result({"mode": "multi_url", "endpoints": []})
+    assert compare.is_autofind_result({"max_sustainable_users": None, "steps": []})
 
 
 def test_summary_missing_file_exits_64(tmp_path):
