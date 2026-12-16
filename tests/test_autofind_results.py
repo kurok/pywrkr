@@ -158,6 +158,12 @@ def test_step_without_samples_is_not_measured_and_shows_no_latency():
     assert "us" not in "".join(line for line in lines if line.startswith("| 1 "))
 
 
+def test_a_step_interrupted_before_any_sample_says_interrupted():
+    steps = [_step(1, 0.0, 0.0, 0.0, 0.0, 0.0, 0, interrupted=True, measured=False)]
+    lines = render_markdown(_doc(steps, None, interrupted=True)).splitlines()
+    assert "| 1 | 0.00 | - | - | - | 0.00% | interrupted |" in lines
+
+
 def test_failed_metrics_export_is_reported():
     errors = [{"exporter": "otlp", "endpoint": "http://c:4318", "error": "refused"}]
     text = render_markdown(_doc(REFINED, 6, export_errors=errors))
