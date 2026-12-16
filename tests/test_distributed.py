@@ -1147,12 +1147,16 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
         self.assertLess(writer.transport.get_write_buffer_size(), 64 * 1024)
         await asyncio.wait_for(writer.drain(), timeout=5)  # returns with a tail left
-        send = asyncio.create_task(_send_flushed(writer, {"type": "result"}))
-        done, _ = await asyncio.wait({send}, timeout=0.3)
-        self.assertFalse(done)
+
+        async def _unsent_after_send():
+            await _send_flushed(writer, {"type": "result"})
+            return writer.transport.get_write_buffer_size()
+
+        # Not "still waiting after a while": Linux may take the tail late, with no reader.
+        send = asyncio.create_task(_unsent_after_send())
+        await asyncio.wait({send}, timeout=0.3)
         start_reading.set()
-        await asyncio.wait_for(send, timeout=10)
-        self.assertEqual(writer.transport.get_write_buffer_size(), 0)
+        self.assertEqual(await asyncio.wait_for(send, timeout=10), 0)
         writer.close()
 
     async def test_interrupted_worker_does_not_hang_on_a_master_that_stops_reading(self):
