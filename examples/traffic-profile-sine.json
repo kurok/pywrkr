@@ -11,6 +11,8 @@
   "transfer_per_sec_bytes": 16328.85,
   "total_bytes": 81732,
   "content_encodings": {},
+  "total_wire_bytes": 0,
+  "wire_bytes_responses": 0,
   "content_length_errors": 0,
   "extract_failures": 0,
   "template_errors": 0,

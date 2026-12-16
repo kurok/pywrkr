@@ -580,6 +580,17 @@ async def _execute_request(
         encoding = resp.headers.get("Content-Encoding")
         if encoding:
             stats.content_encodings[encoding.strip().lower()] += 1
+        # The wire length, when the response states it. A chunked or HTTP/2
+        # response states nothing, and aiohttp counts the decoded bytes we
+        # already have, so those are left out of the sum and counted separately.
+        declared = resp.headers.get("Content-Length")
+        if declared is not None:
+            try:
+                stats.total_wire_bytes += int(declared)
+            except ValueError:
+                pass
+            else:
+                stats.wire_bytes_responses += 1
         stats.latencies.append(latency)
         if stats.window_latencies is not None:
             stats.window_latencies.append(latency)

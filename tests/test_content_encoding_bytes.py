@@ -31,6 +31,41 @@ class TestStatsField(unittest.TestCase):
         self.assertEqual(dict(merged.content_encodings), {"gzip": 5, "br": 1})
 
 
+class TestWireBytes(unittest.TestCase):
+    def test_merged_across_workers(self):
+        a, b = WorkerStats(), WorkerStats()
+        a.total_wire_bytes, a.wire_bytes_responses = 54, 1
+        b.total_wire_bytes, b.wire_bytes_responses = 108, 2
+        merged = merge_stats([a, b])
+        self.assertEqual(merged.total_wire_bytes, 162)
+        self.assertEqual(merged.wire_bytes_responses, 3)
+
+    def test_formatter_reports_coverage(self):
+        from pywrkr.reporting import _format_wire_bytes
+
+        stats = WorkerStats()
+        stats.total_requests = 10
+        stats.total_wire_bytes = 540
+        stats.wire_bytes_responses = 4
+        self.assertEqual(_format_wire_bytes(stats), "540.00B (4 of 10 responses)")
+
+    def test_formatter_full_coverage_does_not_say_of(self):
+        from pywrkr.reporting import _format_wire_bytes
+
+        stats = WorkerStats()
+        stats.total_requests = 4
+        stats.total_wire_bytes = 216
+        stats.wire_bytes_responses = 4
+        self.assertEqual(_format_wire_bytes(stats), "216.00B (4 responses)")
+
+    def test_formatter_says_when_nothing_was_measurable(self):
+        from pywrkr.reporting import _format_wire_bytes
+
+        stats = WorkerStats()
+        stats.total_requests = 5
+        self.assertIn("not measurable", _format_wire_bytes(stats))
+
+
 class TestResultsDict(unittest.TestCase):
     def _results(self, stats: WorkerStats) -> dict:
         config = BenchmarkConfig(url="http://127.0.0.1:1/", connections=1, duration=1.0)
@@ -44,7 +79,10 @@ class TestResultsDict(unittest.TestCase):
 
     def test_key_is_always_present(self):
         """A consumer can rely on it, like every other counter."""
-        self.assertEqual(self._results(WorkerStats())["content_encodings"], {})
+        results = self._results(WorkerStats())
+        self.assertEqual(results["content_encodings"], {})
+        self.assertEqual(results["total_wire_bytes"], 0)
+        self.assertEqual(results["wire_bytes_responses"], 0)
 
 
 class TestConsole(unittest.TestCase):
@@ -62,6 +100,8 @@ class TestConsole(unittest.TestCase):
         self.assertIn("Body Encoding:", text)
         self.assertIn("gzip (4)", text)
         self.assertIn("decoded body", text)
+        # The wire figure sits next to it, with its coverage.
+        self.assertIn("Wire Transfer:", text)
 
     def test_uncompressed_run_is_unchanged(self):
         stats = WorkerStats()
@@ -100,6 +140,9 @@ class TestLiveRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dict(stats.content_encodings), {"gzip": 3})
         # Decoded length, not the compressed one: exactly the ambiguity in #450.
         self.assertEqual(stats.total_bytes, 3 * 5000)
+        # The wire length comes from Content-Length, so it is the compressed size.
+        self.assertEqual(stats.wire_bytes_responses, 3)
+        self.assertLess(stats.total_wire_bytes, stats.total_bytes)
         results = build_results_dict(stats, 1.0, 1, None)
         self.assertIn("gzip", results["content_encodings"])
         # Serialisable, so --json can write it.

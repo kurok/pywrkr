@@ -1626,7 +1626,10 @@ If you want it anyway, what it does is honest about itself:
   `config.read_body: false` so a zero is never ambiguous. A compressed response
   (`Content-Encoding: gzip`/`br`) is decoded by the client before it is counted, so these are
   *decoded* sizes, not the bytes on the wire; `--json` records `content_encodings` (a count per
-  encoding, `{}` when none) and the report prints a `Body Encoding` line saying so (#450).
+  encoding, `{}` when none) and the report prints a `Body Encoding` line saying so. The wire size is
+  reported separately when the response declares it: `--json` carries `total_wire_bytes` and
+  `wire_bytes_responses` (a chunked response declares no length, so the sum can cover fewer
+  responses than the run made, and the console prints the coverage). (#450)
 - `pywrkr compare` warns when one run read bodies and the other did not, instead of reporting the
   transfer-rate collapse as a regression.
 - **Anything that inspects the body reads it regardless**: a step with an `extract` rule or a body

@@ -624,6 +624,8 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             merged.http_versions[k] += v
         for k, v in ws.content_encodings.items():
             merged.content_encodings[k] += v
+        merged.total_wire_bytes += ws.total_wire_bytes
+        merged.wire_bytes_responses += ws.wire_bytes_responses
         for k, v in ws.step_latencies.items():
             if k not in merged.step_latencies:
                 if len(merged.step_latencies) >= _MAX_STEP_NAMES:
@@ -812,6 +814,14 @@ class WorkerStats:
     # size; this is what lets the report say so instead of presenting a
     # compression ratio as network throughput (#450).
     content_encodings: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # Body bytes as they crossed the wire, summed from each response's
+    # Content-Length. The client decodes before ``total_bytes`` is counted, and
+    # aiohttp exposes no raw length for a decoded body, so a chunked response has
+    # no wire length at all: ``wire_bytes_responses`` says how many responses the
+    # sum covers, and the report prints the coverage rather than implying it is
+    # every request (#450).
+    total_wire_bytes: int = 0
+    wire_bytes_responses: int = 0
     latencies: ReservoirSampler = field(
         default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
     )
