@@ -170,14 +170,14 @@ jobs:
     if: always()
     steps:
       - name: Verify all required jobs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          results='${{ toJSON(needs) }}'
-          echo "$results"
-          if echo "$results" | grep -q '"result": "failure"'; then
-            echo "One or more required jobs failed."
-            exit 1
-          fi
-          if echo "$results" | grep -q '"result": "cancelled"'; then
-            echo "One or more required jobs were cancelled."
+          set -euo pipefail
+          echo "$NEEDS"
+          # Accept only "success": a job that never got a runner is "abandoned",
+          # which is neither "failure" nor "cancelled".
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
+            echo "::error::These jobs did not succeed: $(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key) (\(.value.result))") | join(", ")' <<< "$NEEDS")"
             exit 1
           fi
