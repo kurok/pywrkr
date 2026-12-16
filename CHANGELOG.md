@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `har-import` gives every generated step a unique name. The default name redacts the query, so two HAR entries that differed only by a query value produced the same name — and because per-step statistics and `step:` thresholds are keyed by it, the two endpoints were merged into one row with pooled latencies. Names now carry the 1-based index, exactly as the scenario loader names an unnamed step (`Step 1: GET /slow?ms=<redacted>`). (#455)
+
 ## [4.0.1] - 2026-12-16
 
 Fixes the GitHub Action and the documentation. The pywrkr package code is the same as in 4.0.0.
