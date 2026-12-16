@@ -18,7 +18,8 @@ uv run python examples/regenerate.py
 WARNING. The results still show the mode, connections or users, keep-alive and, for a rate-limited
 run, the target RPS; the method and timeout are not printed. The JSON output's `config` object
 records the run's settings (`mode`, `connections`, `users`, `duration`, `num_requests`, `rate`,
-`url_host`, `read_body`), next to `schema_version` and the per-response `http_versions`.
+`url_host`, `url`, `keep_alive`, `threads`, `timeout_sec`, `read_body`), next to `schema_version`,
+`pywrkr_version`, `started_at` and the per-response `http_versions`.
 
 ## Quick Reference
 

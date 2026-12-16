@@ -1,138 +1,138 @@
 {
   "schema_version": 1,
-  "pywrkr_version": "2.0.0",
-  "duration_sec": 5.015,
+  "pywrkr_version": "4.0.0",
+  "duration_sec": 5.013,
   "connections": 5,
-  "total_requests": 1399,
+  "total_requests": 1372,
   "total_errors": 0,
-  "successful_requests": 1399,
-  "requests_per_sec": 278.95,
-  "successful_requests_per_sec": 278.95,
-  "transfer_per_sec_bytes": 164025.27,
-  "total_bytes": 822612,
+  "successful_requests": 1372,
+  "requests_per_sec": 273.68,
+  "successful_requests_per_sec": 273.68,
+  "transfer_per_sec_bytes": 160922.34,
+  "total_bytes": 806736,
   "content_length_errors": 0,
   "extract_failures": 0,
   "template_errors": 0,
   "crashed_workers": 0,
   "status_codes": {
-    "200": 1399
+    "200": 1372
   },
   "http_versions": {
-    "1.1": 1399
+    "1.1": 1372
   },
   "error_types": {},
   "rps_timeline": [
     [
       0.0,
-      55
+      48
     ],
     [
-      1.021,
-      64
+      1.007,
+      61
     ],
     [
-      2.032,
-      49
+      2.011,
+      57
     ],
     [
-      3.034,
+      3.013,
+      54
+    ],
+    [
+      4.021,
+      52
+    ],
+    [
+      0.0,
       56
     ],
     [
-      4.059,
+      1.028,
+      62
+    ],
+    [
+      2.032,
+      55
+    ],
+    [
+      3.042,
+      56
+    ],
+    [
+      4.049,
+      53
+    ],
+    [
+      0.0,
+      56
+    ],
+    [
+      1.011,
+      52
+    ],
+    [
+      2.013,
+      53
+    ],
+    [
+      3.024,
+      60
+    ],
+    [
+      4.04,
       51
     ],
     [
       0.0,
-      56
-    ],
-    [
-      1.003,
-      54
-    ],
-    [
-      2.005,
-      60
-    ],
-    [
-      3.01,
-      60
-    ],
-    [
-      4.037,
-      53
-    ],
-    [
-      0.0,
-      60
-    ],
-    [
-      1.016,
       55
     ],
     [
-      2.035,
-      53
-    ],
-    [
-      3.044,
-      56
-    ],
-    [
-      4.063,
-      53
-    ],
-    [
-      0.0,
-      56
-    ],
-    [
-      1.005,
-      58
+      1.015,
+      55
     ],
     [
       2.015,
       56
     ],
     [
-      3.019,
-      59
+      3.044,
+      52
     ],
     [
-      4.024,
+      4.045,
       53
     ],
     [
       0.0,
-      56
+      50
     ],
     [
-      1.015,
-      57
+      1.006,
+      60
     ],
     [
-      2.022,
+      2.016,
+      53
+    ],
+    [
+      3.037,
       58
     ],
     [
-      3.031,
-      56
-    ],
-    [
-      4.033,
-      55
+      4.047,
+      54
     ]
   ],
   "rps_per_second": [
-    278,
-    285,
-    275,
-    283,
-    278
+    260,
+    288,
+    271,
+    277,
+    276
   ],
   "export_errors": [],
   "interrupted": false,
-  "started_at": "2026-12-14T06:39:21+00:00",
+  "started_at": "2026-12-16T07:34:15+00:00",
   "config": {
     "mode": "duration",
     "connections": 5,
@@ -147,19 +147,37 @@
     "timeout_sec": 30.0,
     "read_body": true
   },
+  "thresholds": [
+    {
+      "expression": "p95 < 500ms",
+      "metric": "p95",
+      "operator": "<",
+      "value": 0.5,
+      "actual": 0.02970858314074576,
+      "passed": true
+    },
+    {
+      "expression": "error_rate < 5%",
+      "metric": "error_rate",
+      "operator": "<",
+      "value": 5.0,
+      "actual": 0.0,
+      "passed": true
+    }
+  ],
   "latency": {
-    "min": 0.005194,
-    "max": 0.030983,
-    "mean": 0.017896,
-    "median": 0.017638,
-    "stdev": 0.007267
+    "min": 0.005462,
+    "max": 0.031428,
+    "mean": 0.018233,
+    "median": 0.018127,
+    "stdev": 0.007433
   },
   "percentiles": {
-    "p50": 0.017638,
-    "p75": 0.024221,
-    "p90": 0.02824,
-    "p95": 0.029382,
-    "p99": 0.03025,
-    "p99.9": 0.030886
+    "p50": 0.018127,
+    "p75": 0.024677,
+    "p90": 0.02867,
+    "p95": 0.029709,
+    "p99": 0.030623,
+    "p99.9": 0.031087
   }
 }
