@@ -194,3 +194,63 @@ jobs:
           test ! -e baseline-new.json
           test ! -e self-compare.md
           cmp baseline.json baseline-before.json
+
+      # 7. A summary that refuses its input (exit 64) must still explain itself and
+      #    must not crash the job-summary step, which used to skip the Verdict step
+      #    and ignore soft-fail (#476).
+      - name: Summary rejects an invalid threshold expression
+        id: usage_error
+        continue-on-error: true
+        uses: ./
+        with:
+          url: http://127.0.0.1:8123/
+          args: -d 2 -c 4
+          version: local
+          # An unparseable expression makes `pywrkr summary` exit 64.
+          thresholds: |
+            p95 <<< 5
+          results-file: usage-error.json
+          summary-file: usage-error.md
+
+      - name: Check the usage error was reported, not crashed on
+        env:
+          OUTCOME: ${{ steps.usage_error.outcome }}
+          VERDICT: ${{ steps.usage_error.outputs.verdict }}
+          SUMMARY_RC: ${{ steps.usage_error.outputs.summary-exit-code }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "failure"
+          test "$VERDICT" = "usage-error"
+          test "$SUMMARY_RC" = "64"
+          # The reason is on disk, so "Job summary" has something to cat. That
+          # the job-summary and verdict steps then run (rather than being skipped
+          # by the failed cat) is pinned by tests/test_action_usage_error.py,
+          # which executes the step scripts; $GITHUB_STEP_SUMMARY is per step, so
+          # a later step cannot read what the action appended.
+          test -s usage-error.md
+          grep -q 'rejected its command line or inputs' usage-error.md
+
+      # 8. The same, with soft-fail: the job stays green and says why.
+      - name: Summary rejects an invalid threshold expression, soft-fail
+        id: usage_error_soft
+        uses: ./
+        with:
+          url: http://127.0.0.1:8123/
+          args: -d 2 -c 4
+          version: local
+          thresholds: |
+            p95 <<< 5
+          soft-fail: "true"
+          results-file: usage-error-soft.json
+          summary-file: usage-error-soft.md
+
+      - name: Check soft-fail kept the job green
+        env:
+          OUTCOME: ${{ steps.usage_error_soft.outcome }}
+          VERDICT: ${{ steps.usage_error_soft.outputs.verdict }}
+          SUMMARY_RC: ${{ steps.usage_error_soft.outputs.summary-exit-code }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "success"
+          test "$VERDICT" = "usage-error"
+          test "$SUMMARY_RC" = "64"
