@@ -315,6 +315,23 @@ def test_compare_clean_exits_0(results_file):
     assert cli("compare", results_file, results_file).returncode == 0
 
 
+def test_autofind_json_names_unsupported_input(results_file, tmp_path):
+    path = tmp_path / "autofind.json"
+    path.write_text(json.dumps({"mode": "autofind", "steps": [], "max_sustainable_users": 3}))
+    filename = str(path)
+    for args in (
+        ("compare", filename, results_file),
+        ("compare", results_file, filename),
+        ("http://127.0.0.1:1/", "--baseline", filename),
+        ("summary", filename),
+    ):
+        proc = cli(*args)
+        assert proc.returncode == 64, proc.stdout + proc.stderr
+        assert "is an --autofind result" in proc.stderr
+        assert "run without --autofind" in proc.stderr
+        assert not proc.stdout
+
+
 def test_summary_missing_file_exits_64(tmp_path):
     assert cli("summary", str(tmp_path / "gone.json")).returncode == 64
 

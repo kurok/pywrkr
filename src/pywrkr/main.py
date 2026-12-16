@@ -895,6 +895,14 @@ def _run_summary(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
+    if results.get("mode") == "autofind":
+        print(
+            f"Error: {args.results}: is an --autofind result; summary needs metrics from a "
+            "regular run. Save a run without --autofind at the chosen user count instead.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_USAGE)
+
     try:
         thresholds = [parse_threshold(expr) for expr in args.thresholds]
         rules = [parse_fail_on(expr) for expr in args.fail_on]

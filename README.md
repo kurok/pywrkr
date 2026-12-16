@@ -505,7 +505,12 @@ WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocke
 
 ### JSON Output
 
-Use `--json results.json` to save structured results:
+Use `--json results.json` to save structured results. `--autofind` results contain
+a load ramp, not metrics from one run. `compare`, `--baseline`, and `summary`
+do not accept these files. Save another run without `--autofind`, using the
+chosen user count, to use those commands.
+
+A single-run report looks like this:
 
 ```json
 {
