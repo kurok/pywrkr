@@ -50,6 +50,7 @@ from pywrkr.reporting import (
     OutputWriteError,
     _format_latency_short,
     _pywrkr_version,
+    _url_host,
     aggregate_breakdowns,
     all_requests_failed,
     compute_percentiles,
@@ -2518,13 +2519,6 @@ def _dedupe_step_export_errors(steps: list[StepResult]) -> list[dict]:
     return list(merged.values())
 
 
-def _url_host(url: str) -> str:
-    """The ``host[:port]`` of *url*, as the single-run writer records it."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    return f"{host}:{parts.port}" if parts.port else host
-
-
 def _write_autofind_json(
     config: AutofindConfig,
     steps: list[StepResult],
@@ -2551,8 +2545,9 @@ def _write_autofind_json(
             "url": loggable_url(config.url, keep_query_names=True),
             "url_host": _url_host(config.url),
             "connections": config.connections,
-            # AutofindConfig does not model the thread count: every step runs with
-            # the benchmark default, so it is reported rather than configured.
+            # AutofindConfig does not model the thread count; null means "not
+            # compared", as in a user-mode single-run file.
+            "threads": None,
             "keep_alive": config.keepalive,
             "timeout_sec": config.timeout_sec,
             "start_users": config.start_users,

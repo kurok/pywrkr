@@ -47,21 +47,59 @@ class TestAutofindJsonHeader(unittest.TestCase):
         self.assertEqual(self._write()["schema_version"], SCHEMA_VERSION)
 
     def test_config_block_describes_the_load_shape(self):
-        config = self._write()["config"]
+        """Non-default inputs, so a hard-coded default cannot pass."""
+        data = self._write(
+            keepalive=False,
+            timeout_sec=7,
+            connections=3,
+            max_p95=1.5,
+            max_error_rate=2.5,
+            step_duration=11.0,
+            start_users=2,
+            max_users=64,
+            step_multiplier=3.0,
+        )
+        config = data["config"]
         self.assertEqual(config["mode"], "autofind")
         self.assertEqual(config["url_host"], "example.test:8080")
-        for key in (
-            "connections",
-            "keep_alive",
-            "timeout_sec",
-            "start_users",
-            "max_users",
-            "step_multiplier",
-            "step_duration",
-            "max_error_rate",
-            "max_p95",
+        self.assertIs(config["keep_alive"], False)
+        self.assertEqual(config["timeout_sec"], 7)
+        self.assertEqual(config["connections"], 3)
+        self.assertEqual(config["max_p95"], 1.5)
+        self.assertEqual(config["max_error_rate"], 2.5)
+        self.assertEqual(config["step_duration"], 11.0)
+        self.assertEqual(config["start_users"], 2)
+        self.assertEqual(config["max_users"], 64)
+        self.assertEqual(config["step_multiplier"], 3.0)
+        self.assertIn("threads", config)
+        self.assertIsNone(config["threads"])
+        self.assertIs(config["read_body"], True)
+        # Legacy top-level keys stay, with the same values.
+        self.assertEqual(data["url"], config["url"])
+        self.assertEqual(data["max_error_rate"], 2.5)
+        self.assertEqual(data["max_p95"], 1.5)
+        self.assertEqual(data["step_duration"], 11.0)
+
+    def test_url_host_matches_the_single_run_writer(self):
+        from pywrkr.config import BenchmarkConfig
+        from pywrkr.reporting import _config_snapshot
+
+        for url, expected in (
+            ("http://[::1]:18471/", "[::1]:18471"),
+            ("http://User:pw@Example.TEST:9/x", "Example.TEST:9"),
+            ("http://example.test/", "example.test"),
+            ("/just/a/path", None),
         ):
-            self.assertIn(key, config)
+            with self.subTest(url=url):
+                af = AutofindConfig(url=url, json_output="unused")
+                with tempfile.TemporaryDirectory() as d:
+                    af.json_output = str(pathlib.Path(d) / "af.json")
+                    _write_autofind_json(af, [], None)
+                    written = json.loads(pathlib.Path(af.json_output).read_text())
+                self.assertEqual(written["config"]["url_host"], expected)
+                self.assertEqual(
+                    _config_snapshot(BenchmarkConfig(url=url), 1)["url_host"], expected
+                )
 
     def test_url_in_config_is_redacted_like_everywhere_else(self):
         config = self._write()["config"]
