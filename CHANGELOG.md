@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `summary` renders an `--autofind` result instead of an empty metrics table: the header names the ramp (`1-3 users`, `1s per step` — not the offered pool size, which was never the load), a steps table lists users, req/s, p50/p95/p99, error rate and each step's verdict, and `Max sustainable users: N` closes it (`none found within the ramp`, or `inconclusive — the ramp was interrupted`). `summary` mirrors the run's own verdict — exit `0` when a sustainable count was found, `2` when none was — and its `--github-output` carries `max_sustainable_users` and `passed`. `compare`, `--baseline` and `summary --baseline` now name the file for what it is instead of claiming it "does not look like pywrkr --json output", and say what to use instead. (#473)
+
 - The `--autofind` result file now carries the same header keys as the single-run and `--url-file` files: `schema_version`, a `config` block (`mode: "autofind"`, `url`, `url_host`, `connections`, `keep_alive`, `timeout_sec`, and the ramp knobs `start_users`/`max_users`/`step_multiplier`/`step_duration`/`max_error_rate`/`max_p95`), and the run's `--tag`s. Without them a consumer had to special-case the one artefact people compare across environments, and `--tag` was silently dropped. (#460)
 
 ### Fixed

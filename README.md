@@ -563,6 +563,15 @@ followed by the legacy top-level `max_error_rate`, `max_p95` and `step_duration`
 `max_sustainable_users` and the `steps` list. The example shows the new keys with the
 existing ones abridged.
 
+An `--autofind` file is not a single-run file. `compare`, `--baseline` and `summary --baseline`
+name it as such (`is an --autofind result (2 steps, 1s each, 2 users)`) and say what to use instead
+— a normal run at the user count you want to compare; `summary` renders it: the header names the
+ramp (`1-3 users`, `1s per step`) rather than the offered pool size, a table lists each step's
+users, req/s, p50/p95/p99, error rate and verdict, and `Max sustainable users: N` closes it. The
+exit code mirrors the run itself — `0` when a sustainable count was found, `2` when none was, `0`
+for an interrupted ramp, which the report calls inconclusive — and `--github-output` carries
+`max_sustainable_users` and `passed`.
+
 A `--url-file` run writes `"mode": "multi_url"` with one entry per endpoint in `endpoints`. Each
 entry has the full single-run shape, including the `connections` (or `-u` users) and the `config`
 block it ran with. The top level carries the shared `config` (without `url` and `url_host`, which

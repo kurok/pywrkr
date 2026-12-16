@@ -17,9 +17,13 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
 from pywrkr.compare import (
+    _PERCENT,
+    _RATE,
+    _SECONDS,
     ComparisonReport,
     config_value,
     format_value,
+    is_autofind_result,
     malformed_result_field,
     metric_unit,
     metric_value,
@@ -195,6 +199,25 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
     """Machine-readable values for downstream workflow steps."""
 
     multi = results.get("mode") == "multi_url"
+    if is_autofind_result(results):
+        # A ramp has no single p95: report the verdict, and the last step that
+        # passed, which is what a workflow branches on (#473).
+        sustainable = results.get("max_sustainable_users")
+        steps = [s for s in (results.get("steps") or ()) if isinstance(s, dict)]
+        last_good = next((s for s in reversed(steps) if s.get("passed")), None)
+        return {
+            "max_sustainable_users": "" if sustainable is None else str(sustainable),
+            "users": "" if sustainable is None else str(sustainable),
+            "rps": "" if not last_good else f"{last_good.get('rps') or 0:.2f}",
+            "p95": "" if not last_good else f"{last_good.get('p95') or 0:.4f}",
+            "error_rate": "" if not last_good else f"{last_good.get('error_rate') or 0:.4f}",
+            "steps": str(len(steps)),
+            "total_requests": str(sum(int(s.get("total_requests") or 0) for s in steps)),
+            # Mirrors the run: a ramp that found no sustainable count is a
+            # failure (exit 2 in the run itself), and an interrupted ramp is
+            # inconclusive.
+            "passed": "true" if isinstance(sustainable, int) else "false",
+        }
 
     def _value(metric: str) -> "float | None":
         return _multi_url_metric(results, metric) if multi else metric_value(results, metric)
@@ -274,6 +297,58 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
     return label, format_value(value, metric_unit(metric))
 
 
+def _autofind_header(results: dict, target: str | None) -> list[str]:
+    """The descriptor line: the ramp, not the offered pool size (#473)."""
+    config = results.get("config") or {}
+    descriptors = [d for d in (target or config_value(config, "url_host"),) if d]
+    descriptors.append("autofind")
+    start, top = config.get("start_users"), config.get("max_users")
+    if isinstance(start, int) and isinstance(top, int):
+        descriptors.append(f"{start}-{top} users")
+    step_duration = results.get("step_duration")
+    if isinstance(step_duration, (int, float)):
+        descriptors.append(f"{step_duration:g}s per step")
+    return descriptors
+
+
+def _autofind_lines(results: dict) -> list[str]:
+    """The steps table and the verdict for an ``--autofind`` result."""
+    steps = [s for s in (results.get("steps") or ()) if isinstance(s, dict)]
+    lines = [
+        "",
+        "| Users | req/s | p50 | p95 | p99 | Error rate | Step |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for step in steps:
+        users = step.get("users")
+        if step.get("interrupted"):
+            verdict = "interrupted"
+        elif step.get("measured") is False:
+            verdict = "not measured"
+        else:
+            verdict = "pass" if step.get("passed") else "**fail**"
+        lines.append(
+            "| {users} | {rps} | {p50} | {p95} | {p99} | {err} | {verdict} |".format(
+                users=users,
+                rps=format_value(step.get("rps"), _RATE),
+                p50=format_value(step.get("p50"), _SECONDS),
+                p95=format_value(step.get("p95"), _SECONDS),
+                p99=format_value(step.get("p99"), _SECONDS),
+                err=format_value(step.get("error_rate"), _PERCENT),
+                verdict=verdict,
+            )
+        )
+    sustainable = results.get("max_sustainable_users")
+    lines.append("")
+    if results.get("interrupted"):
+        lines.append("**Max sustainable users:** inconclusive — the ramp was interrupted.")
+    elif isinstance(sustainable, int):
+        lines.append(f"**Max sustainable users:** {sustainable}")
+    else:
+        lines.append("**Max sustainable users:** none found within the ramp.")
+    return lines
+
+
 def render_markdown(
     results: dict,
     outcomes: "Sequence[ThresholdOutcome]" = (),
@@ -296,6 +371,7 @@ def render_markdown(
     lines.append("")
 
     multi = results.get("mode") == "multi_url"
+    autofind = is_autofind_result(results)
     config = results.get("config") or {}
     if multi:
         # The mode key ("duration") says nothing about a --url-file run; name
@@ -318,6 +394,14 @@ def render_markdown(
         descriptors.append(f"{config['connections']} connections")
     if config.get("duration"):
         descriptors.append(f"{config['duration']:g}s" + (" per endpoint" if multi else ""))
+    if autofind:
+        # --autofind has no single run to summarise: a ramp of steps and a
+        # verdict, not an empty metrics table with the pool size as the load.
+        header = _autofind_header(results, target)
+        lines.append("`" + "` · `".join(str(d) for d in header) + "`")
+        lines.extend(_autofind_lines(results))
+        return "\n".join(lines) + "\n"
+
     if descriptors:
         lines.append("`" + "` · `".join(str(d) for d in descriptors) + "`")
         lines.append("")

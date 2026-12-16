@@ -442,6 +442,29 @@ def _read_document(path: str) -> dict:
     return data
 
 
+def is_autofind_result(data: dict) -> bool:
+    """True for the document ``--autofind`` writes (a ramp of steps, not a run).
+
+    Files written before the ``mode`` key existed are recognised by their shape:
+    a ``steps`` list and no ``total_requests``.
+    """
+    if not isinstance(data, dict):
+        return False
+    if data.get("mode") == "autofind":
+        return True
+    return "steps" in data and "total_requests" not in data
+
+
+def _autofind_shape(data: dict) -> str:
+    """``3 steps, 1s each`` — enough to recognise the file in a message."""
+    steps = data.get("steps")
+    count = len(steps) if isinstance(steps, list) else 0
+    noun = "step" if count == 1 else "steps"
+    step_duration = data.get("step_duration")
+    each = f", {step_duration:g}s each" if isinstance(step_duration, (int, float)) else ""
+    return f"{count} {noun}{each}"
+
+
 def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
     data = _read_document(path)
     if data.get("mode") == "multi_url" and glob_spec is not None:
@@ -457,6 +480,22 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
             f"{path}: is a --url-file result ({count} {noun}); compare and --baseline "
             f"take a single-run file. Extract one endpoint, e.g. jq '.endpoints[0]' {path}, "
             "or use it as --baseline of a --url-file run"
+        )
+    # An --autofind file IS pywrkr --json output, but a ramp of steps rather than
+    # one run, so the generic "does not look like" message was wrong (#473).
+    if is_autofind_result(data):
+        sustainable = data.get("max_sustainable_users")
+        found = (
+            f"{sustainable} users"
+            if isinstance(sustainable, int)
+            else "no sustainable user count (the ramp was inconclusive)"
+        )
+        at = sustainable if isinstance(sustainable, int) else "N"
+        raise ResultsError(
+            f"{path}: is an --autofind result ({_autofind_shape(data)}, {found}); compare and "
+            "--baseline take a single-run file. Run a normal benchmark at the user count you "
+            f"want to compare (for example -u {at}), or compare one step with "
+            f"jq '.steps[0]' {path}"
         )
     if "total_requests" not in data:
         raise ResultsError(

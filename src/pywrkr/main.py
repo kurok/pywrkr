@@ -965,6 +965,12 @@ def _run_summary(args: argparse.Namespace) -> None:
         EXIT_REGRESSION if comparison is not None and comparison.regressed else 0,
         EXIT_EXPORT_FAILED if results.get("export_errors") else 0,
     ]
+    # An --autofind file has no threshold of its own: its verdict is whether a
+    # sustainable user count was found, which is what the run itself exits on
+    # (0 found, 2 not; an interrupted ramp is inconclusive and does not gate).
+    if ci.is_autofind_result(results) and not results.get("interrupted"):
+        if not isinstance(results.get("max_sustainable_users"), int):
+            codes.append(EXIT_THRESHOLD)
     code = combine_exit_codes(*codes)
     if code:
         sys.exit(code)
