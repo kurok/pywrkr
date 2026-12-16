@@ -115,6 +115,12 @@ outputs:
       "pass", "threshold", "regression", "export-failed", "usage-error" (the
       summary command line or its inputs were invalid, exit 64), or "error".
     value: ${{ steps.summary.outputs.verdict }}
+  summary-exit-code:
+    description: >-
+      The exit code of `pywrkr summary`: 0 pass, 2 threshold, 3 regression,
+      4 export failed, 64 usage error. The step writes it whether or not a
+      report was produced, so a workflow can branch on 64 (#476).
+    value: ${{ steps.summary.outputs.summary-exit-code }}
 
 # No `uses:` anywhere below. A composite action inherits its dependencies to
 # every repository that consumes it, so this one installs pywrkr into a private
