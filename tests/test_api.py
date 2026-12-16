@@ -477,9 +477,8 @@ class TestApiIntegration(AioHTTPTestCase):
 
 def _crash_first_request():
     """Patch the worker's request function so the first call raises, the rest work."""
-    import pywrkr.workers as workers
+    from pywrkr.workers import _execute_request as real
 
-    real = workers._execute_request
     calls = {"n": 0}
 
     async def flaky(*args, **kwargs):
