@@ -39,7 +39,7 @@ def _config(*exprs: str, **kw) -> BenchmarkConfig:
 
 def _card(html: str) -> str:
     """The SLO card's markup, or '' when absent."""
-    m = re.search(r'<div class="chart-card full slo-card".*?</div>\s*</div>', html, re.S)
+    m = re.search(r'<div class="chart-card full slo-card".*?Thresholds: [A-Z ]+</p>', html, re.S)
     return m.group(0) if m else ""
 
 

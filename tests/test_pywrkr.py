@@ -552,10 +552,10 @@ class TestGatlingHtmlReport(unittest.TestCase):
         self.assertNotIn("<table class", html)
 
     def test_latency_breakdown_hidden_when_absent(self):
-        """Breakdown chart is hidden when no breakdown data exists."""
+        """No breakdown card is rendered when no breakdown data exists."""
         stats = self._make_stats()
         html = pywrkr.generate_gatling_html_report(stats, 10.0, 10)
-        self.assertIn("display:none", html)
+        self.assertNotIn("bdCard", html)
 
     def test_latency_breakdown_shown_when_present(self):
         """Breakdown chart is visible when breakdown data exists."""
@@ -565,8 +565,8 @@ class TestGatlingHtmlReport(unittest.TestCase):
             pywrkr.LatencyBreakdown(dns=0.001, connect=0.008, tls=0.025, ttfb=0.04, transfer=0.015),
         ]
         html = pywrkr.generate_gatling_html_report(stats, 10.0, 10)
-        self.assertIn("display:block", html)
-        self.assertIn("Latency Breakdown", html)
+        self.assertIn('id="bdCard"', html)
+        self.assertIn("<h3>Latency Breakdown", html)
 
     def test_rps_timeline_data(self):
         """Report includes RPS timeline chart data."""

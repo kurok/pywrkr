@@ -261,14 +261,7 @@ def _split_svgs(html: str) -> list[str]:
 
 
 def test_breakdown_only_when_present():
-    assert (
-        "Time (ms)"
-        not in _report(_stats(breakdown=False))
-        .split("<style>")[1]
-        .split("</style>")[1]
-        .split("bdCard")[1]
-        .split("</div>")[1]
-    )
+    assert "bdCard" not in _report(_stats(breakdown=False))
     assert "Time (ms)" in _report(_stats(breakdown=True))
 
 

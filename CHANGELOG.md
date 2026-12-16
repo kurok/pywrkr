@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `--html-report` Latency Breakdown card now has a table below the chart of averages: Avg, Min, p50, p95 and Max for DNS Lookup, TCP Connect, TLS Handshake, TTFB, Transfer and Total, and the new and reused connection counts, formatted as the terminal formats them. A phase that was not measured shows `n/a` instead of `0`, in the table and in the terminal (a DNS, connect or TLS phase counts as not measured when no sampled request had it); it is left out of the chart. The card shows whenever breakdown data exists, and spans the full width. aiohttp reports TCP connect and TLS as one step, so TLS Handshake is always `n/a` and, on an https or wss target, both outputs now say that TCP Connect includes the TLS handshake. `--json` values are unchanged. (#445)
+
 ### Fixed
 
 - The `--html-report` file now carries the SLO verdicts. A run with `--threshold` gets an "SLO Thresholds" card after the run details with each expression, the measured value as the terminal prints it (`not measured` when the metric could not be measured) and a PASS or FAIL status in text, then `Thresholds: ALL PASSED` or `Thresholds: SOME FAILED`, and the same percentile sample-size notes as the terminal. The verdicts are the ones in `--json`. A run without thresholds has no card. With `--url-file` the HTML file, and so its verdicts, covers only the last endpoint (#449): use the terminal summary, `--json` or the exit code for the whole run. `generate_gatling_html_report` takes a new optional `threshold_results` argument and, when it is left out, evaluates `config.thresholds` as `build_results_dict(..., include_thresholds=True)` does. (#444)
