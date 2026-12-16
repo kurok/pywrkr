@@ -124,3 +124,38 @@ def test_release_python_matches_the_lockfile(workflow):
         if str(step.get("uses", "")).startswith("actions/setup-python@")
     }
     assert versions == {header.group(1)}, (workflow, versions)
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / name).read_text())
+
+
+def _needs(job: dict) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
+
+
+def test_nothing_is_built_or_published_before_the_macos_tests_pass():
+    """macOS is tested only here, so publishing must depend on it. The tests come
+    before the build, so their dependencies never run next to the artifacts."""
+    jobs = _workflow("publish.yml")["jobs"]
+    assert jobs["macos-tests"]["uses"] == "./.github/workflows/macos-tests.yml"
+    assert _needs(jobs["release-build"]) == ["macos-tests"]
+    assert _needs(jobs["pypi-publish"]) == ["release-build"]
+    for name, job in jobs.items():
+        # always() or failure() would run the job although the tests did not pass.
+        assert "if" not in job, f"{name} must not bypass its dependencies"
+
+
+def test_macos_tests_run_the_full_suite_only_when_called():
+    workflow = _workflow("macos-tests.yml")
+    # YAML 1.1 reads the key "on" as True.
+    assert set(workflow[True]) == {"workflow_call", "workflow_dispatch"}
+    (job,) = workflow["jobs"].values()
+    assert job["runs-on"] == "macos-latest"
+    assert "continue-on-error" not in job
+    assert job["steps"][-1]["run"] == "uv run pytest"
+
+
+def test_pull_requests_do_not_wait_for_a_macos_runner():
+    assert "macos" not in str(_workflow("python-package.yml")["jobs"])
