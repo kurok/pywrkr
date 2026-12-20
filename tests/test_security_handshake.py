@@ -176,7 +176,17 @@ class TestAuthMac(unittest.TestCase):
 
         good = os.urandom(32)
         self.assertEqual(_auth_nonce({"nonce": good.hex()}), good)
-        for bad in (None, 1, "", "00", "zz" * 32, "0" * 66, " " + "0" * 62 + " ", ["0" * 64]):
+        for bad in (
+            None,
+            1,
+            "",
+            "00",
+            "zz" * 32,
+            "0" * 66,
+            "A" * 64,
+            " " + "0" * 62 + " ",
+            ["0" * 64],
+        ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 _auth_nonce({"nonce": bad})
         with self.assertRaises(ValueError):
@@ -443,6 +453,45 @@ class TestMasterSide(unittest.IsolatedAsyncioTestCase):
             writer.close()
         finally:
             await _stop(task)
+
+
+def _deep_frame() -> bytes:
+    body = b"[" * 200000
+    return len(body).to_bytes(4, "big") + body
+
+
+class TestDeepNesting(unittest.IsolatedAsyncioTestCase):
+    async def test_master_closes_on_deeply_nested_frame(self):
+        loop = asyncio.get_running_loop()
+        unhandled: list = []
+        loop.set_exception_handler(lambda _l, ctx: unhandled.append(ctx))
+        task, port = await _start_master(SECRET)
+        try:
+            reader, writer = await _open(port)
+            await asyncio.wait_for(_recv_msg(reader), timeout=5)
+            writer.write(_deep_frame())
+            await writer.drain()
+            self.assertEqual(await _read_until_eof(reader), [])
+            writer.close()
+            await asyncio.sleep(0.1)
+            self.assertEqual(unhandled, [])
+            self.assertFalse(task.done())
+        finally:
+            await _stop(task)
+
+    async def test_worker_returns_1_on_deeply_nested_frame(self):
+        async def master(r, w):
+            w.write(_deep_frame())
+            await w.drain()
+            await asyncio.sleep(0.2)
+
+        async with _Listener(master) as lst:
+            with self.assertLogs("pywrkr.distributed", level="ERROR"):
+                rc = await asyncio.wait_for(
+                    run_worker_node("127.0.0.1", lst.port, worker_secret=SECRET), timeout=20
+                )
+        self.assertEqual(rc, 1)
+        self.assertEqual(lst.errors, [])
 
 
 class TestEndToEnd(unittest.IsolatedAsyncioTestCase):

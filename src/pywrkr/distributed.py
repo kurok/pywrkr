@@ -114,7 +114,7 @@ def _auth_mac(secret: str, role: bytes, master_nonce: bytes, worker_nonce: bytes
 def _auth_nonce(msg: dict) -> bytes:
     """Return the handshake nonce in *msg*, or raise ValueError if it is malformed."""
     value = msg.get("nonce")
-    if not isinstance(value, str) or not _AUTH_NONCE_RE.fullmatch(value.lower()):
+    if not isinstance(value, str) or not _AUTH_NONCE_RE.fullmatch(value):
         raise ValueError("handshake nonce must be %d hex digits" % (_AUTH_NONCE_BYTES * 2))
     return bytes.fromhex(value)
 
@@ -1284,6 +1284,9 @@ async def _recv_msg(reader: asyncio.StreamReader) -> dict:
         return json.loads(payload.decode())
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ConnectionError(f"Malformed message body: {e}") from e
+    except RecursionError as e:
+        # Deeply nested JSON from a peer; do not echo the content.
+        raise ConnectionError("Malformed message body: nesting too deep") from e
 
 
 def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
