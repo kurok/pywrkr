@@ -137,6 +137,9 @@ FUNCTION_ARITY: dict[str, tuple[int, int]] = {
 
 _NOW_FORMATS = ("unix",)
 _RANDSTR_ALPHABET = string.ascii_letters + string.digits
+
+#: Upper bound for randstr(): a length from a spec or a scenario must not size a huge string.
+_MAX_RANDSTR_LENGTH = 1_048_576
 _DEFAULT_COUNTER = "default"
 
 
@@ -193,6 +196,10 @@ def validate_function_call(name: str, raw_args: str) -> None:
         length = _require_int(args[0], "randstr() length")
         if length < 1:
             raise ValueError(f"randstr() length must be at least 1, got {length}")
+        if length > _MAX_RANDSTR_LENGTH:
+            raise ValueError(
+                f"randstr() length must be at most {_MAX_RANDSTR_LENGTH}, got {length}"
+            )
     elif name == "counter" and args and not is_valid_var_name(args[0]):
         raise ValueError(f"counter() name must be an identifier, got {args[0]!r}")
     elif name == "now" and args and args[0] not in _NOW_FORMATS:

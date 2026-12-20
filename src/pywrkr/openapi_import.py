@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
-from pywrkr.config import encode_url_chars, loggable_url
+from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +72,24 @@ _TYPE_STUBS: dict[str, Any] = {
     "object": {},
 }
 
+
+class _Generated(str):
+    """A ``${...}`` placeholder the importer itself made.
+
+    Only these may stay live in the output. Any other string from the spec is
+    data, and the template grammar has no escape for a literal ``${``. A value
+    that loses this marker (a copy, a ``str()`` call) is treated as spec text,
+    so a mistake fails closed: the value is quoted or the operation skipped.
+    """
+
+    __slots__ = ()
+
+
 #: Formats worth a better stub than the bare type gives.
 _FORMAT_STUBS: dict[str, str] = {
     "date": "2024-01-01",
     "date-time": "2024-01-01T00:00:00Z",
-    "uuid": "${uuid()}",
+    "uuid": _Generated("${uuid()}"),
     "email": "user@example.com",
     "uri": "https://example.com",
     "hostname": "example.com",
@@ -506,7 +519,7 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
         value, _ = _example_from_schema(subschema, spec, depth + 1)
         if value is None and name not in required:
             continue
-        out[name] = value if value is not None else f"${{{name}}}"
+        out[name] = value if value is not None else _Generated("${" + _placeholder_name(name) + "}")
     return out
 
 
@@ -523,15 +536,35 @@ def _placeholder_name(raw: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _server_base_url(spec: dict) -> "str | None":
+_BAD_SERVER_NOTE = (
+    "servers[] entry ignored: not an absolute http(s) URL, or it contains whitespace "
+    "or a control character"
+)
+
+
+def _server_base_url(spec: dict, skipped: "list[str] | None" = None) -> "str | None":
+    """First usable ``servers[].url``; an entry that is not a clean absolute URL is noted."""
     servers = spec.get("servers")
     if isinstance(servers, list):
         for entry in servers:
             if isinstance(entry, dict) and isinstance(entry.get("url"), str):
                 url = entry["url"].strip()
-                if url and "{" not in url:
-                    return url.rstrip("/")
+                if not url or "{" in url:
+                    continue
+                try:
+                    validate_target_url(url)
+                except ValueError:
+                    if skipped is not None:
+                        skipped.append(_BAD_SERVER_NOTE)
+                    continue
+                return url.rstrip("/")
     return None
+
+
+_UNTEMPLATED_AUTH = (
+    "`{name}`: its scheme or key name contains '${{', which pywrkr would run as a template, "
+    "so no header was generated. Add the credentials to the scenario by hand."
+)
 
 
 def _auth_requirements(spec: dict, operations: "Iterable[Operation]") -> tuple[dict, list[str]]:
@@ -558,8 +591,11 @@ def _auth_requirements(spec: dict, operations: "Iterable[Operation]") -> tuple[d
         kind = str(scheme.get("type", "")).lower()
         if kind == "http":
             style = str(scheme.get("scheme", "")).lower()
+            if "${" in str(scheme.get("scheme", "")):
+                notes.append(_UNTEMPLATED_AUTH.format(name=name))
+                continue
             label = "Bearer" if style == "bearer" else style.title() or "Bearer"
-            headers["Authorization"] = f"{label} ${{token}}"
+            headers["Authorization"] = _Generated(f"{label} ${{token}}")
             notes.append(
                 f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
                 "`${token}`. Supply it with --data or extract it from a login step."
@@ -567,9 +603,12 @@ def _auth_requirements(spec: dict, operations: "Iterable[Operation]") -> tuple[d
         elif kind == "apikey":
             location = str(scheme.get("in", "header")).lower()
             key = str(scheme.get("name", "X-API-Key"))
+            if "${" in key:
+                notes.append(_UNTEMPLATED_AUTH.format(name=name))
+                continue
             variable = _placeholder_name(key)
             if location == "header":
-                headers[key] = f"${{{variable}}}"
+                headers[key] = _Generated(f"${{{variable}}}")
             notes.append(
                 f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
                 f"`${{{variable}}}`."
@@ -590,15 +629,22 @@ def openapi_to_scenario(
 ) -> ImportReport:
     """Turn a loaded spec into a scenario dict plus a report of what it could not infer."""
     config = config or OpenApiImportConfig()
+    if config.base_url:
+        try:
+            validate_target_url(config.base_url, context=" in --base-url")
+        except ValueError as e:
+            raise SpecError(str(e)) from None
     operations, skipped = select_operations(spec, config)
     auth_headers, auth_notes = _auth_requirements(spec, operations)
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
     for operation in operations:
-        steps.append(_build_step(operation, spec, config, auth_headers, placeholders))
+        step = _build_step(operation, spec, config, auth_headers, placeholders, skipped)
+        if step is not None:
+            steps.append(step)
 
-    if not steps:
+    if not operations:
         skipped.append("No operations matched. Check --method, --include/--exclude and --tag.")
 
     raw_info = spec.get("info")
@@ -607,7 +653,7 @@ def openapi_to_scenario(
         "name": name or str(info.get("title") or "OpenAPI scenario"),
         "steps": steps,
     }
-    base_url = config.base_url or _server_base_url(spec)
+    base_url = config.base_url or _server_base_url(spec, skipped)
     if base_url:
         scenario["base_url"] = base_url
     if config.think_time:
@@ -618,49 +664,106 @@ def openapi_to_scenario(
     )
 
 
+def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
+    """The body example to send, and whether the spec gave it exactly."""
+    if not isinstance(operation.body, dict):
+        return None, False
+    value, exact = _example_from_schema(operation.body.get("schema"), spec)
+    if "example" in operation.body:
+        value, exact = operation.body["example"], True
+    return value, exact
+
+
+def _spec_template_location(path: str, headers: dict, body: Any) -> "str | None":
+    """Where text from the spec holds a ``${``, or None.
+
+    The template grammar has no escape, so a spec string with ``${`` would run
+    as a template. Only strings the importer made (:class:`_Generated`) are
+    allowed. The body is walked with an explicit stack, and each container once,
+    so a deep or self-referencing (YAML alias) body cannot exhaust the stack or
+    the clock.
+    """
+    if "${" in path:
+        return "path"
+    for key, value in headers.items():
+        for text in (key, value):
+            if isinstance(text, str) and not isinstance(text, _Generated) and "${" in text:
+                return "header"
+    stack: list[Any] = [body]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if not isinstance(node, _Generated) and "${" in node:
+                return "body"
+        elif isinstance(node, (dict, list, tuple)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, dict):
+                stack.extend(node.keys())
+                stack.extend(node.values())
+            else:
+                stack.extend(node)
+    return None
+
+
 def _build_step(
     operation: Operation,
     spec: dict,
     config: OpenApiImportConfig,
     auth_headers: dict[str, str],
     placeholders: list[Placeholder],
-) -> dict:
-    path, query, headers = _render_parameters(operation, spec, placeholders)
+    skipped: list[str],
+) -> "dict | None":
+    """One step, or None (with a reason in *skipped*) when the spec holds a template."""
+    mark = len(placeholders)
+    value, exact = _body_value(operation, spec)
+    location = "path" if "${" in operation.path else None
+    path = query = ""
+    headers: dict[str, str] = {}
+    if location is None:
+        path, query, headers = _render_parameters(operation, spec, placeholders)
+        location = _spec_template_location(operation.path, headers, value)
+    if location is not None:
+        del placeholders[mark:]
+        # A path key is spec text, so it is named by method or operationId only.
+        who = (operation.operation_id or operation.method) if location == "path" else operation.name
+        skipped.append(
+            f"{who}: the spec's {location} contains '${{', which pywrkr would run as a template"
+        )
+        return None
+
     step: dict = {"name": operation.name, "path": path + query, "method": operation.method}
 
     merged = {**auth_headers, **headers}
     if merged:
         step["headers"] = merged
 
-    if isinstance(operation.body, dict):
-        value, exact = _example_from_schema(operation.body.get("schema"), spec)
-        if "example" in operation.body:
-            value, exact = operation.body["example"], True
-        if value is not None:
-            step["body"] = value
-            for unresolved in _find_placeholders(value):
-                placeholders.append(
-                    Placeholder(operation.name, "body", unresolved, "no example in the schema")
-                )
-            if not exact and not isinstance(value, (str, int, float, bool)):
-                logger.debug("Body for %s built from type stubs", operation.name)
+    if value is not None:
+        step["body"] = value
+        for unresolved in _find_placeholders(value):
+            placeholders.append(
+                Placeholder(operation.name, "body", unresolved, "no example in the schema")
+            )
+        if not exact and not isinstance(value, (str, int, float, bool)):
+            logger.debug("Body for %s built from type stubs", operation.name)
 
     if config.assert_status and operation.success_status:
         step["assert_status"] = operation.success_status
     return step
 
 
-_PLACEHOLDER_RE = re.compile(r"^\$\{[^{}]+\}$")
+def _encode_value(rendered: str, safe: str = "", generated: bool = False) -> str:
+    """Percent-encode a parameter value, unless the importer made it a placeholder.
 
-
-def _encode_value(rendered: str, safe: str = "") -> str:
-    """Percent-encode a parameter value, unless it is a placeholder.
-
-    ``${name}`` is a marker for something the user has to supply, not a value.
-    Encoding it would turn the braces into %7B/%7D and the substitution would
-    never match.
+    ``generated`` is set only for the importer's own ``${name}`` marker for
+    something the user has to supply. Encoding it would turn the braces into
+    %7B/%7D and the substitution would never match. Everything else is spec
+    text and is always encoded, whatever it looks like, so it cannot carry a
+    placeholder, a space or a line break into a URL.
     """
-    if _PLACEHOLDER_RE.match(rendered):
+    if generated:
         return rendered
     return quote(rendered, safe=safe)
 
@@ -685,7 +788,8 @@ def _render_parameters(
 
         if not exact and (location == "path" or required):
             variable = _placeholder_name(name)
-            rendered = f"${{{variable}}}"
+            rendered: str = _Generated(f"${{{variable}}}")
+            generated = True
             placeholders.append(
                 Placeholder(
                     operation.name,
@@ -705,18 +809,22 @@ def _render_parameters(
             continue
         else:
             rendered = _stringify(value)
+            generated = False
 
         # Encoded before it goes into a URL. An example or default containing a
         # space or an & used to be interpolated raw, and load_url_file splits a
         # url-file line on whitespace -- so `/users/a b&c?q=x&y=z` was read back
         # as `/users/a`, silently benchmarking a different request.
         #
-        # A ${placeholder} is left alone: it is not a value yet, and percent-
-        # encoding the braces would stop the substitution finding it.
+        # Only the importer's own ${placeholder} is left alone: it is not a
+        # value yet, and percent-encoding the braces would stop the substitution
+        # finding it. A `${...}` in a spec example is data, and is encoded.
         if location == "path":
-            path = path.replace(f"{{{name}}}", _encode_value(rendered, safe=""))
+            encoded = _encode_value(rendered, safe="", generated=generated)
+            path = path.replace(f"{{{name}}}", encoded)
         elif location == "query":
-            query_parts.append(f"{quote(name, safe='')}={_encode_value(rendered, safe='')}")
+            encoded = _encode_value(rendered, safe="", generated=generated)
+            query_parts.append(f"{quote(name, safe='')}={encoded}")
         elif location == "header":
             # Headers are not URL-encoded; they are not part of the URL.
             headers[name] = rendered
@@ -758,14 +866,17 @@ def _find_placeholders(value: Any) -> list[str]:
     for something to bind that does not need binding.
     """
     found: list[str] = []
-    if isinstance(value, str):
-        found.extend(name for name, call in _BODY_PLACEHOLDER.findall(value) if not call)
-    elif isinstance(value, dict):
-        for item in value.values():
-            found.extend(_find_placeholders(item))
-    elif isinstance(value, list):
-        for item in value:
-            found.extend(_find_placeholders(item))
+    stack: list[Any] = [value]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            found.extend(name for name, call in _BODY_PLACEHOLDER.findall(node) if not call)
+        elif isinstance(node, (dict, list)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            stack.extend(reversed(list(node.values() if isinstance(node, dict) else node)))
     return found
 
 
@@ -782,10 +893,16 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
-    for step in report.scenario["steps"]:
+    for number, step in enumerate(report.scenario["steps"], start=1):
         url = f"{base.rstrip('/')}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
             raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
+        # One line per operation, always: a CR, LF or space in a URL would be read
+        # back as another request.
+        try:
+            validate_target_url(url)
+        except ValueError as e:
+            raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
     report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
     return report

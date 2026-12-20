@@ -1519,6 +1519,15 @@ Which POST feeds which GET is not inferred — placeholders plus `extract` cover
 Path keys that do not start with `/` are skipped and listed under Skipped, because a key such as
 `.evil.example/x` would change the target host.
 
+**Text from the spec is data.** Only placeholders the importer makes itself (`${widgetId}` for a
+required parameter with no example, `${uuid()}`, `${token}`) stay live. A parameter example that
+looks like `${id}` is percent-encoded into the URL, and a `servers[].url` or `--base-url` that is
+not an absolute http(s) URL without spaces or control characters is ignored (a `--base-url` is an
+error, exit 64). pywrkr's template syntax has no escape for a literal `${`, so an operation whose
+path key, header parameters, or request body (keys or values) contain `${` is skipped and listed
+under Skipped with the place that held it, never the value. Add such a request to the scenario by
+hand if you want it. A relative `servers[].url` such as `/v1` is ignored too; pass `--base-url`.
+
 See [`examples/openapi-widget-api.json`](examples/openapi-widget-api.json) and the scenario it
 generates, [`examples/openapi-import-scenario.json`](examples/openapi-import-scenario.json).
 
@@ -1579,7 +1588,7 @@ Available anywhere `${...}` works, with no data file needed:
 |----------|-----------|
 | `${uuid()}` | A random UUID4 |
 | `${randint(1,100)}` | A random integer in the inclusive range |
-| `${randstr(12)}` | A random alphanumeric string of that length |
+| `${randstr(12)}` | A random alphanumeric string of that length (at most 1048576) |
 | `${counter()}` / `${counter(name)}` | A run-wide counter starting at 1; named counters are independent |
 | `${now()}` / `${now(unix)}` | ISO 8601 UTC timestamp / epoch seconds |
 
