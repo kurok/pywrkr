@@ -32,7 +32,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit
 
 from pywrkr.config import encode_url_chars, loggable_url
 
@@ -330,7 +330,15 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
     skipped: list[str] = []
     mutating_seen = 0
 
-    for path, path_item in sorted(spec["paths"].items()):
+    for path, path_item in sorted(spec["paths"].items(), key=lambda kv: str(kv[0])):
+        # A key without a leading "/" is joined to scheme://host by plain
+        # concatenation later, so "7/x" or ".evil.test/x" would change the host.
+        if not isinstance(path, str) or not path.startswith("/"):
+            skipped.append(
+                f"path {path!r}: does not start with '/', as OpenAPI requires; "
+                "it could change the target host"
+            )
+            continue
         if not isinstance(path_item, dict):
             continue
         path_item = _resolve(path_item, spec)
@@ -776,6 +784,8 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
     lines = []
     for step in report.scenario["steps"]:
         url = f"{base.rstrip('/')}{step['path']}"
+        if urlsplit(url)[:2] != urlsplit(base)[:2]:
+            raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
     report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
     return report
