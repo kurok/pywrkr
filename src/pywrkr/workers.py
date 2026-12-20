@@ -669,7 +669,7 @@ async def _execute_request(
                 "%s %s %s -> %s (%dB, %s)",
                 _V4_TAG,
                 method,
-                url,
+                loggable_url(url),
                 resp.status,
                 len(data),
                 format_duration(latency),

@@ -83,6 +83,19 @@ logger = logging.getLogger(__name__)
 # own would let a peer claim a 4 GiB payload and exhaust memory before the JSON
 # parser ever sees it. Configs and merged stats fit well under this in practice.
 _MAX_MESSAGE_BYTES = 256 * 1024 * 1024  # 256 MiB
+# Frames read before the peer has proved the shared secret: a challenge, an
+# auth reply and a proof are a few hundred bytes.
+_MAX_HANDSHAKE_BYTES = 4096
+
+
+def _peer_repr(value: object, limit: int = 80) -> str:
+    """A bounded ``repr`` of a peer-supplied value, safe to put in a log line."""
+    try:
+        text = repr(value)
+    except Exception:  # RecursionError, a hostile __repr__, ...
+        return "<unrepresentable>"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
 
 # Default ceiling for how long a worker should wait for the master to send the
 # initial config before assuming the master is dead.
@@ -1257,7 +1270,7 @@ async def _send_flushed(writer: asyncio.StreamWriter, obj: dict) -> None:
     await _send_msg(writer, obj)
 
 
-async def _recv_msg(reader: asyncio.StreamReader) -> dict:
+async def _recv_msg(reader: asyncio.StreamReader, max_bytes: int = _MAX_MESSAGE_BYTES) -> dict:
     """Receive a length-prefixed JSON message.
 
     Raises:
@@ -1270,9 +1283,9 @@ async def _recv_msg(reader: asyncio.StreamReader) -> dict:
     try:
         length_bytes = await reader.readexactly(4)
         length = int.from_bytes(length_bytes, "big")
-        if length > _MAX_MESSAGE_BYTES:
+        if length > max_bytes:
             raise ConnectionError(
-                f"Peer announced message of {length} bytes, exceeds limit of {_MAX_MESSAGE_BYTES}"
+                f"Peer announced message of {length} bytes, exceeds limit of {max_bytes}"
             )
         payload = await reader.readexactly(length)
     except asyncio.IncompleteReadError as e:
@@ -1541,7 +1554,10 @@ async def run_master(
                 ),
                 timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
             )
-            msg = await asyncio.wait_for(_recv_msg(reader), timeout=_WORKER_AUTH_TIMEOUT_SECONDS)
+            msg = await asyncio.wait_for(
+                _recv_msg(reader, max_bytes=_MAX_HANDSHAKE_BYTES),
+                timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
+            )
         except asyncio.TimeoutError:
             logger.warning("Master: auth timeout for %s", peer)
             return False
@@ -1553,9 +1569,9 @@ async def run_master(
             return False
         if not isinstance(msg, dict) or msg.get("type") != "auth":
             logger.warning(
-                "Master: unexpected auth message from %s (type %r)",
+                "Master: unexpected auth message from %s (type %s)",
                 peer,
-                msg.get("type") if isinstance(msg, dict) else type(msg).__name__,
+                _peer_repr(msg.get("type") if isinstance(msg, dict) else type(msg).__name__),
             )
             return False
         if msg.get("v") != _AUTH_VERSION:
@@ -1752,7 +1768,9 @@ async def run_master(
                     # A worker refused the run outright (e.g. it lacks the
                     # HTTP/2 backend). Say why instead of reporting a run that
                     # quietly had fewer nodes than asked for.
-                    logger.error("  Worker %s refused the run: %s", idx, msg.get("error"))
+                    logger.error(
+                        "  Worker %s refused the run: %s", idx, _peer_repr(msg.get("error"), 500)
+                    )
                 elif msg.get("type") == "result":
                     try:
                         ws = _deserialize_stats(msg["stats"])
@@ -1784,7 +1802,9 @@ async def run_master(
                             ws.errors,
                         )
                 else:
-                    logger.error("  Worker %s: unexpected message type: %s", idx, msg.get("type"))
+                    logger.error(
+                        "  Worker %s: unexpected message type: %s", idx, _peer_repr(msg.get("type"))
+                    )
             except (asyncio.TimeoutError, ConnectionError, OSError) as e:
                 logger.error("  Worker %s: error receiving results: %s", idx, e)
             finally:
@@ -2197,7 +2217,7 @@ async def _watch_master(
             logger.info("Worker: the master asked to stop; ending the run.")
             interrupt.interrupted.set()
         else:
-            logger.debug("Worker: ignoring unexpected message from master: %r", msg)
+            logger.debug("Worker: ignoring unexpected message from master: %s", _peer_repr(msg))
 
 
 async def run_worker_node(
@@ -2262,7 +2282,8 @@ async def run_worker_node(
         if worker_secret:
             try:
                 challenge = await asyncio.wait_for(
-                    _recv_msg(reader), timeout=_WORKER_AUTH_TIMEOUT_SECONDS
+                    _recv_msg(reader, max_bytes=_MAX_HANDSHAKE_BYTES),
+                    timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
                 logger.error("Worker: timed out waiting for auth challenge from master")
@@ -2272,10 +2293,12 @@ async def run_worker_node(
                 return 1
             if not isinstance(challenge, dict) or challenge.get("type") != "challenge":
                 logger.error(
-                    "Worker: expected auth challenge, got %r",
-                    challenge.get("type")
-                    if isinstance(challenge, dict)
-                    else type(challenge).__name__,
+                    "Worker: expected auth challenge, got %s",
+                    _peer_repr(
+                        challenge.get("type")
+                        if isinstance(challenge, dict)
+                        else type(challenge).__name__
+                    ),
                 )
                 return 1
             if challenge.get("v") != _AUTH_VERSION:
@@ -2314,7 +2337,8 @@ async def run_worker_node(
                 return 1
             try:
                 proof = await asyncio.wait_for(
-                    _recv_msg(reader), timeout=_WORKER_AUTH_TIMEOUT_SECONDS
+                    _recv_msg(reader, max_bytes=_MAX_HANDSHAKE_BYTES),
+                    timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
                 logger.error("Worker: timed out waiting for the master to prove the secret")
@@ -2324,8 +2348,10 @@ async def run_worker_node(
                 return 1
             if not isinstance(proof, dict) or proof.get("type") != "auth_ok":
                 logger.error(
-                    "Worker: master did not prove the shared secret (got %r); refusing to run",
-                    proof.get("type") if isinstance(proof, dict) else type(proof).__name__,
+                    "Worker: master did not prove the shared secret (got %s); refusing to run",
+                    _peer_repr(
+                        proof.get("type") if isinstance(proof, dict) else type(proof).__name__
+                    ),
                 )
                 return 1
             expected_proof = _auth_mac(worker_secret, b"master", master_nonce, worker_nonce)
@@ -2344,7 +2370,7 @@ async def run_worker_node(
             logger.error("Worker: failed to receive config from master: %s", e)
             return 1
         if msg.get("type") != "config":
-            logger.error("Worker: unexpected message type: %s", msg.get("type"))
+            logger.error("Worker: unexpected message type: %s", _peer_repr(msg.get("type")))
             return 1
         refusal: str | None = None
         try:

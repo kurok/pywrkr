@@ -241,6 +241,8 @@ _LEAKY = [
     "file:///x;SECRET",
     "/p;sid=SECRET",
     "ftp://u:pass@h/x?k=SECRET",
+    '"https://u:SECRET@h/x',
+    "my_scheme://u:SECRET@h/x",
 ]
 
 
