@@ -2,8 +2,6 @@
 
 import asyncio
 import contextlib
-import hashlib
-import hmac
 import io
 import json
 import os
@@ -27,6 +25,7 @@ from pywrkr.config import (
     merge_stats,
 )
 from pywrkr.distributed import (
+    _auth_mac,
     _deserialize_config,
     _deserialize_stats,
     _recv_msg,
@@ -640,9 +639,15 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
                     raise
                 await asyncio.sleep(0.02)
 
-    def _compute_hmac(self, secret: str, nonce_hex: str) -> str:
-        nonce = bytes.fromhex(nonce_hex)
-        return hmac.new(secret.encode(), nonce, digestmod=hashlib.sha256).hexdigest()
+    def _worker_auth(self, secret: str, challenge: dict) -> dict:
+        """A version 2 ``auth`` message answering *challenge*."""
+        worker_nonce = os.urandom(32)
+        return {
+            "type": "auth",
+            "v": 2,
+            "nonce": worker_nonce.hex(),
+            "hmac": _auth_mac(secret, b"worker", bytes.fromhex(challenge["nonce"]), worker_nonce),
+        }
 
     async def _start_master(self, secret: str | None = None):
         """Start a master with a small real-config and return (task, port)."""
@@ -701,8 +706,7 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(challenge["type"], "challenge")
 
             # Send wrong HMAC
-            bad_hmac = self._compute_hmac("wrong-secret", challenge["nonce"])
-            await _send_msg(writer, {"type": "auth", "hmac": bad_hmac})
+            await _send_msg(writer, self._worker_auth("wrong-secret", challenge))
 
             # Master should close the connection — next read returns empty
             data = await asyncio.wait_for(reader.read(1), timeout=3)
@@ -733,7 +737,8 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
 
         async def handle(reader, writer):
             nonce = os.urandom(32)
-            await _send_msg(writer, {"type": "challenge", "nonce": nonce.hex()})
+            self._master_nonce = nonce
+            await _send_msg(writer, {"type": "challenge", "v": 2, "nonce": nonce.hex()})
             auth = await _recv_msg(reader)
             await on_auth(auth, writer)
             with contextlib.suppress(Exception):
@@ -753,11 +758,9 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
 
         async def answer_with_the_wrong_secret(auth, writer):
             # A master that does not know the secret can only guess.
-            forged = hmac.new(
-                b"not-the-secret",
-                bytes.fromhex(auth["nonce"]),
-                digestmod=hashlib.sha256,
-            ).hexdigest()
+            forged = _auth_mac(
+                "not-the-secret", b"master", self._master_nonce, bytes.fromhex(auth["nonce"])
+            )
             await _send_msg(writer, {"type": "auth_ok", "hmac": forged})
 
         server, port = await self._fake_master(answer_with_the_wrong_secret)
@@ -813,17 +816,18 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
             try:
                 challenge2 = await asyncio.wait_for(_recv_msg(reader2), timeout=3)
                 self.assertEqual(challenge2["type"], "challenge")
-                good = self._compute_hmac("needs-auth", challenge2["nonce"])
-                worker_nonce = os.urandom(32)
-                await _send_msg(
-                    writer2,
-                    {"type": "auth", "hmac": good, "nonce": worker_nonce.hex()},
-                )
+                auth = self._worker_auth("needs-auth", challenge2)
+                await _send_msg(writer2, auth)
                 proof = await asyncio.wait_for(_recv_msg(reader2), timeout=3)
                 self.assertEqual(proof["type"], "auth_ok")
                 self.assertEqual(
                     proof["hmac"],
-                    hmac.new(b"needs-auth", worker_nonce, digestmod=hashlib.sha256).hexdigest(),
+                    _auth_mac(
+                        "needs-auth",
+                        b"master",
+                        bytes.fromhex(challenge2["nonce"]),
+                        bytes.fromhex(auth["nonce"]),
+                    ),
                     "the master must prove the secret back to the worker",
                 )
             finally:
@@ -845,7 +849,9 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
             # TypeError, not because the master rejected anything. Asserting
             # only on the closed socket would pass either way.
             with self.assertLogs("pywrkr.distributed", level="WARNING") as logs:
-                await _send_msg(writer, {"type": "auth", "hmac": 1})
+                auth = self._worker_auth("needs-auth", challenge)
+                auth["hmac"] = 1
+                await _send_msg(writer, auth)
                 data = await asyncio.wait_for(reader.read(1), timeout=5)
             self.assertEqual(data, b"", "master should close on a malformed hmac")
             self.assertIn("auth failed", "\n".join(logs.output))

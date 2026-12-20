@@ -91,6 +91,40 @@ _WORKER_RECV_TIMEOUT_SECONDS = 300.0
 # Timeout for the HMAC challenge-response handshake (master and worker sides).
 _WORKER_AUTH_TIMEOUT_SECONDS = 5.0
 
+# Handshake version 2 (#486). Each proof covers a role label and both nonces,
+# under a key derived with a label the version 1 handshake never signed.
+_AUTH_VERSION = 2
+_AUTH_NONCE_BYTES = 32
+_AUTH_NONCE_RE = re.compile(r"[0-9a-f]{%d}" % (_AUTH_NONCE_BYTES * 2))
+
+
+def _auth_mac(secret: str, role: bytes, master_nonce: bytes, worker_nonce: bytes) -> str:
+    """The version 2 handshake proof for *role* (``b"master"`` or ``b"worker"``).
+
+    The key is derived with the label as the HMAC key and the secret as the
+    message. A version 1 peer signs whatever bytes it is sent with the raw
+    secret, so it could be made to sign a version 2 message if the raw secret
+    were the key here. Both nonces have a fixed length, so the concatenation is
+    unambiguous.
+    """
+    key = hmac.new(b"pywrkr-auth-v2", secret.encode(), hashlib.sha256).digest()
+    return hmac.new(key, role + b"|" + master_nonce + worker_nonce, hashlib.sha256).hexdigest()
+
+
+def _auth_nonce(msg: dict) -> bytes:
+    """Return the handshake nonce in *msg*, or raise ValueError if it is malformed."""
+    value = msg.get("nonce")
+    if not isinstance(value, str) or not _AUTH_NONCE_RE.fullmatch(value):
+        raise ValueError("handshake nonce must be %d hex digits" % (_AUTH_NONCE_BYTES * 2))
+    return bytes.fromhex(value)
+
+
+def _mac_matches(offered: object, expected: str) -> bool:
+    """Compare a peer's proof with *expected* without raising on odd input."""
+    if not isinstance(offered, str) or not offered.isascii():
+        return False
+    return hmac.compare_digest(offered.encode("ascii"), expected.encode("ascii"))
+
 
 MASTER_AUTH_REQUIRED_MESSAGE = (
     "a master on a non-loopback bind address requires --worker-secret "
@@ -1250,6 +1284,9 @@ async def _recv_msg(reader: asyncio.StreamReader) -> dict:
         return json.loads(payload.decode())
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ConnectionError(f"Malformed message body: {e}") from e
+    except RecursionError as e:
+        # Deeply nested JSON from a peer; do not echo the content.
+        raise ConnectionError("Malformed message body: nesting too deep") from e
 
 
 def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
@@ -1494,74 +1531,61 @@ async def run_master(
         """Return True if the worker passes the HMAC challenge, False otherwise."""
         if worker_secret is None:
             return False
-        nonce = os.urandom(32)
+        peer = writer.get_extra_info("peername")
+        master_nonce = os.urandom(_AUTH_NONCE_BYTES)
         try:
             await asyncio.wait_for(
-                _send_msg(writer, {"type": "challenge", "nonce": nonce.hex()}),
+                _send_msg(
+                    writer,
+                    {"type": "challenge", "v": _AUTH_VERSION, "nonce": master_nonce.hex()},
+                ),
                 timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
             )
             msg = await asyncio.wait_for(_recv_msg(reader), timeout=_WORKER_AUTH_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
-            logger.warning("Master: auth timeout for %s", writer.get_extra_info("peername"))
+            logger.warning("Master: auth timeout for %s", peer)
             return False
         except (ConnectionError, OSError) as e:
             # A peer that closes mid-handshake used to raise out of
             # handle_worker as an unhandled task exception, leaving the writer
             # open. Port scanners do this routinely.
+            logger.warning("Master: connection lost during auth with %s: %s", peer, e)
+            return False
+        if not isinstance(msg, dict) or msg.get("type") != "auth":
             logger.warning(
-                "Master: connection lost during auth with %s: %s",
-                writer.get_extra_info("peername"),
-                e,
+                "Master: unexpected auth message from %s (type %r)",
+                peer,
+                msg.get("type") if isinstance(msg, dict) else type(msg).__name__,
             )
             return False
-        if msg.get("type") != "auth":
+        if msg.get("v") != _AUTH_VERSION:
             logger.warning(
-                "Master: unexpected auth message type %r from %s",
-                msg.get("type"),
-                writer.get_extra_info("peername"),
+                "Master: worker %s uses an older handshake; upgrade it to this pywrkr version",
+                peer,
             )
             return False
-        expected = hmac.new(worker_secret.encode(), nonce, digestmod=hashlib.sha256).hexdigest()
-        # compare_digest raises TypeError on a non-str, so a peer sending
-        # {"hmac": 1} would crash the handshake rather than fail it.
-        offered = msg.get("hmac")
-        if not isinstance(offered, str) or not hmac.compare_digest(offered, expected):
-            logger.warning(
-                "Master: auth failed for %s (wrong secret)",
-                writer.get_extra_info("peername"),
-            )
+        try:
+            worker_nonce = _auth_nonce(msg)
+        except ValueError:
+            logger.warning("Master: worker %s sent a malformed nonce", peer)
+            return False
+        expected = _auth_mac(worker_secret, b"worker", master_nonce, worker_nonce)
+        if not _mac_matches(msg.get("hmac"), expected):
+            logger.warning("Master: auth failed for %s (wrong secret)", peer)
             return False
 
         # Prove the secret back, so the worker knows who it is taking orders
-        # from. Only when the worker asked: a worker from an older release
-        # sends no nonce, and refusing it here would break a mixed fleet
-        # without making anything safer -- such a worker never checks the
-        # reply either way.
-        worker_nonce = msg.get("nonce")
-        if isinstance(worker_nonce, str):
-            try:
-                nonce_bytes = bytes.fromhex(worker_nonce)
-            except ValueError:
-                logger.warning(
-                    "Master: worker %s sent a malformed nonce",
-                    writer.get_extra_info("peername"),
-                )
-                return False
-            proof = hmac.new(
-                worker_secret.encode(), nonce_bytes, digestmod=hashlib.sha256
-            ).hexdigest()
-            try:
-                await asyncio.wait_for(
-                    _send_msg(writer, {"type": "auth_ok", "hmac": proof}),
-                    timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
-                )
-            except (asyncio.TimeoutError, ConnectionError, OSError) as e:
-                logger.warning(
-                    "Master: could not send auth proof to %s: %s",
-                    writer.get_extra_info("peername"),
-                    e,
-                )
-                return False
+        # from. The proof covers the role and both nonces, so the worker's own
+        # answer cannot be reflected back to it.
+        proof = _auth_mac(worker_secret, b"master", master_nonce, worker_nonce)
+        try:
+            await asyncio.wait_for(
+                _send_msg(writer, {"type": "auth_ok", "v": _AUTH_VERSION, "hmac": proof}),
+                timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
+            )
+        except (asyncio.TimeoutError, ConnectionError, OSError) as e:
+            logger.warning("Master: could not send auth proof to %s: %s", peer, e)
+            return False
         return True
 
     wait_over = asyncio.Event()
@@ -2184,11 +2208,14 @@ async def run_worker_node(
 ) -> int:
     """Run in worker mode: connect to master, receive config, run benchmark, send results.
 
-    If *worker_secret* is provided, the handshake is mutual HMAC-SHA256: the
-    worker answers the master's challenge and the master must sign a nonce of
-    the worker's choosing before the worker will accept a config from it. A
-    master from an older release does not send that proof, and the worker
-    refuses to run against one.
+    If *worker_secret* is provided, the handshake is mutual HMAC-SHA256 (version
+    2): the master sends a nonce, the worker answers with a nonce of its own and
+    a proof, and the master must return a proof before the worker will accept a
+    config from it. Each proof covers a role label and both nonces, under a key
+    derived from the secret, so one worker's answer cannot be relayed to
+    another. A master that speaks the older handshake is refused, and so is a
+    worker that speaks it: there is no fallback, and master and workers must
+    run the same pywrkr version.
 
     The secret authenticates both ends; it does not encrypt anything. The
     channel is plain TCP, so the config -- including any basic_auth and
@@ -2240,30 +2267,50 @@ async def run_worker_node(
             except asyncio.TimeoutError:
                 logger.error("Worker: timed out waiting for auth challenge from master")
                 return 1
-            if challenge.get("type") != "challenge":
-                logger.error("Worker: expected auth challenge, got %r", challenge.get("type"))
+            except (ConnectionError, OSError) as e:
+                logger.error("Worker: connection lost while waiting for the auth challenge: %s", e)
                 return 1
-            nonce = bytes.fromhex(challenge["nonce"])
-            response = hmac.new(worker_secret.encode(), nonce, digestmod=hashlib.sha256).hexdigest()
-            # Our own nonce, for the master to sign. Without this the worker
-            # proved the secret to whoever answered on the port and then took
-            # a config from them: any listener could have it run arbitrary
-            # load, with whatever basic_auth and headers it chose, at any URL.
-            worker_nonce = os.urandom(32)
+            if not isinstance(challenge, dict) or challenge.get("type") != "challenge":
+                logger.error(
+                    "Worker: expected auth challenge, got %r",
+                    challenge.get("type")
+                    if isinstance(challenge, dict)
+                    else type(challenge).__name__,
+                )
+                return 1
+            if challenge.get("v") != _AUTH_VERSION:
+                logger.error(
+                    "Worker: the master uses an older, insecure handshake; upgrade it to this "
+                    "pywrkr version. Refusing to run"
+                )
+                return 1
+            try:
+                master_nonce = _auth_nonce(challenge)
+            except ValueError:
+                logger.error("Worker: the master sent a malformed challenge nonce; refusing to run")
+                return 1
+            # Our own nonce, for the master to sign. Both proofs cover both
+            # nonces and a role, so a listener cannot relay one worker's
+            # answer to another and pass as the master.
+            worker_nonce = os.urandom(_AUTH_NONCE_BYTES)
             try:
                 await asyncio.wait_for(
                     _send_msg(
                         writer,
                         {
                             "type": "auth",
-                            "hmac": response,
+                            "v": _AUTH_VERSION,
                             "nonce": worker_nonce.hex(),
+                            "hmac": _auth_mac(worker_secret, b"worker", master_nonce, worker_nonce),
                         },
                     ),
                     timeout=_WORKER_AUTH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
                 logger.error("Worker: timed out sending auth response to master")
+                return 1
+            except (ConnectionError, OSError) as e:
+                logger.error("Worker: connection lost while sending the auth response: %s", e)
                 return 1
             try:
                 proof = await asyncio.wait_for(
@@ -2275,17 +2322,14 @@ async def run_worker_node(
             except (ConnectionError, OSError) as e:
                 logger.error("Worker: connection lost while authenticating the master: %s", e)
                 return 1
-            expected_proof = hmac.new(
-                worker_secret.encode(), worker_nonce, digestmod=hashlib.sha256
-            ).hexdigest()
-            offered_proof = proof.get("hmac")
-            if proof.get("type") != "auth_ok" or not isinstance(offered_proof, str):
+            if not isinstance(proof, dict) or proof.get("type") != "auth_ok":
                 logger.error(
                     "Worker: master did not prove the shared secret (got %r); refusing to run",
-                    proof.get("type"),
+                    proof.get("type") if isinstance(proof, dict) else type(proof).__name__,
                 )
                 return 1
-            if not hmac.compare_digest(offered_proof, expected_proof):
+            expected_proof = _auth_mac(worker_secret, b"master", master_nonce, worker_nonce)
+            if not _mac_matches(proof.get("hmac"), expected_proof):
                 logger.error("Worker: master failed the shared-secret check; refusing to run")
                 return 1
         try:
