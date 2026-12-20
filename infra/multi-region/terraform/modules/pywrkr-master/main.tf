@@ -1,6 +1,7 @@
 # -----------------------------------------------------------------------------
-# Command construction — mirrors existing infra pattern
-# Wraps pywrkr in sh -c to capture JSON results with markers for log parsing.
+# Command construction — mirrors the single-region module
+# A constant sh -c wrapper captures JSON results with markers for log parsing;
+# the pywrkr arguments reach it as argv ("$@"), never as shell text.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -30,17 +31,19 @@ locals {
     local.url_cmd,
   )
 
-  # Wrap in shell script to capture JSON results with markers for CloudWatch log parsing
-  master_shell_script = join(" ", concat(
-    ["pywrkr"],
-    local.pywrkr_args,
-    ["--json", "/tmp/results.json", ";"],
-    ["EXIT_CODE=$?;"],
-    ["echo '---PYWRKR_JSON_START---';"],
-    ["cat /tmp/results.json;"],
-    ["echo '---PYWRKR_JSON_END---';"],
-    ["exit $EXIT_CODE"],
-  ))
+  # Wrapper script: emits CloudWatch JSON markers around pywrkr output.
+  # Uses "$@" (POSIX positional parameters) so values from the `command` array
+  # are never parsed by the shell, whatever they contain. The script is a
+  # constant: never put a var. or local. reference in it.
+  # Docker passes `command` items as $1, $2, ... when entryPoint ends with "sh".
+  master_shell_script = join("\n", [
+    "pywrkr \"$@\" --json /tmp/results.json",
+    "EXIT_CODE=$?",
+    "echo '---PYWRKR_JSON_START---'",
+    "cat /tmp/results.json",
+    "echo '---PYWRKR_JSON_END---'",
+    "exit $EXIT_CODE",
+  ])
 }
 
 # -----------------------------------------------------------------------------
@@ -61,8 +64,8 @@ resource "aws_ecs_task_definition" "master" {
       name       = "pywrkr-master"
       image      = var.image
       essential  = true
-      entryPoint = ["sh", "-c"]
-      command    = [local.master_shell_script]
+      entryPoint = ["sh", "-c", local.master_shell_script, "sh"]
+      command    = local.pywrkr_args
 
       portMappings = [
         {

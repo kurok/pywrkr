@@ -103,6 +103,11 @@ variable "flow_log_retention_days" {
 variable "target_url" {
   description = "URL to benchmark (e.g., https://api.example.com)"
   type        = string
+
+  validation {
+    condition     = can(regex("^https?://[^[:space:][:cntrl:]]+$", var.target_url))
+    error_message = "target_url must be an http:// or https:// URL without spaces."
+  }
 }
 
 variable "test_duration" {
@@ -133,12 +138,22 @@ variable "thresholds" {
   description = "List of threshold expressions (e.g., ['p95 < 500ms', 'error_rate < 5%'])"
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for t in var.thresholds : can(regex("^[^-[:cntrl:]][^[:cntrl:]]*$", t))])
+    error_message = "each threshold must be one line and must not start with '-'."
+  }
 }
 
 variable "scenario_file" {
   description = "Path to scenario JSON file inside the container (e.g., '/scenarios/api-flow.json')"
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.scenario_file == "" || (can(regex("^/[A-Za-z0-9._/-]+$", var.scenario_file)) && !strcontains(var.scenario_file, ".."))
+    error_message = "scenario_file must be an absolute path made of letters, digits, '.', '_', '/' and '-'."
+  }
 }
 
 variable "tags" {
@@ -165,12 +180,22 @@ variable "otel_endpoint" {
   description = "OpenTelemetry collector HTTP endpoint (e.g., https://otel.example.com:4318)"
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.otel_endpoint == "" || can(regex("^https?://[^[:space:][:cntrl:]]+$", var.otel_endpoint))
+    error_message = "otel_endpoint must be empty or an http(s):// URL without spaces."
+  }
 }
 
 variable "prom_remote_write" {
   description = "Prometheus Pushgateway URL for metrics export"
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.prom_remote_write == "" || can(regex("^https?://[^[:space:][:cntrl:]]+$", var.prom_remote_write))
+    error_message = "prom_remote_write must be empty or an http(s):// URL without spaces."
+  }
 }
 
 variable "log_retention_days" {
