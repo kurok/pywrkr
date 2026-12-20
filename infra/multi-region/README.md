@@ -353,6 +353,18 @@ Create a Jenkins Pipeline job pointing to `infra/multi-region/jenkins/Jenkinsfil
 | `WORKER_CPU` | string | `1024` | Worker task CPU units |
 | `WORKER_MEMORY` | string | `2048` | Worker task memory (MB) |
 
+Terraform validates five of these values before it plans, and a bad value fails the run with a validation error:
+
+| Parameter | Accepted format |
+|-----------|-----------------|
+| `TARGET_URL` | An `http://` or `https://` URL with no spaces or control characters |
+| `THRESHOLDS` | Comma-separated expressions; each is one line and does not start with `-`. Empty items from a doubled or trailing comma are rejected |
+| `SCENARIO_FILE` | Empty, or an absolute path of letters, digits, `.`, `_`, `/` and `-`, without `..` |
+| `OTEL_ENDPOINT` | Empty, or an `http(s)://` URL with no spaces |
+| `PROM_REMOTE_WRITE` | Empty, or an `http(s)://` URL with no spaces |
+
+The master receives these values as separate arguments, never through a shell, so quotes, `;` and `<` in a threshold such as `p95 < 500ms` are safe.
+
 ### Pipeline Stages
 
 ```
