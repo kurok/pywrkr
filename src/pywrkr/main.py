@@ -58,9 +58,12 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
+    check_url_chars,
+    check_url_scheme,
     check_verbosity,
     default_step_name,
     load_scenario,
+    loggable_url,
     validate_scenario_templates,
     validate_target_url,
 )
@@ -1567,6 +1570,30 @@ def _validate_export_interval(parser: argparse.ArgumentParser, args: argparse.Na
         )
 
 
+def _validate_export_endpoints(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject an export endpoint that cannot work, before the run starts.
+
+    Without this a bad endpoint is found only when the final export fails, after
+    the whole benchmark. The message names the option and shows the value only
+    through :func:`loggable_url`, because an endpoint can carry credentials.
+    """
+    for option, value in (
+        ("--otel-endpoint", getattr(args, "otel_endpoint", None)),
+        ("--prom-remote-write", getattr(args, "prom_remote_write", None)),
+    ):
+        if not value:
+            continue
+        try:
+            check_url_chars(value, f" in {option}")
+            check_url_scheme(value, f" in {option}")
+            has_host = bool(urlparse(value).hostname)
+        except ValueError as e:
+            # The messages hold a position or loggable_url text, never the value.
+            parser.error(str(e))
+        if not has_host:
+            parser.error(f"{option} needs a host, got {loggable_url(value)}")
+
+
 def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Reject --http2 when the optional backend is not installed.
 
@@ -1977,6 +2004,7 @@ def _parse_and_validate_args(
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
     _validate_export_interval(parser, args)
+    _validate_export_endpoints(parser, args)
 
     duration = _validate_load_params(parser, args)
     body = _resolve_body(parser, args)

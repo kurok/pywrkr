@@ -1,5 +1,6 @@
 """Output formatting, reporting, and observability exports for pywrkr."""
 
+import base64
 import contextvars
 import csv
 import importlib.resources
@@ -24,7 +25,7 @@ from typing import (
     Sequence,
     TextIO,
 )
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlparse, urlsplit, urlunparse, urlunsplit
 
 from pywrkr.compare import (
     _ALIASES,
@@ -2134,7 +2135,9 @@ def otel_metrics_endpoint(endpoint: str) -> str:
     """
     parsed = urlparse(endpoint)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"--otel-endpoint must be an http:// or https:// URL, got {endpoint!r}")
+        raise ValueError(
+            f"--otel-endpoint must be an http:// or https:// URL, got {loggable_url(endpoint)}"
+        )
     if parsed.path in ("", "/"):
         return urlunparse(parsed._replace(path=OTEL_METRICS_PATH))
     return endpoint
@@ -2438,10 +2441,10 @@ def export_to_otel(
         _logger.error(
             "OTel export failed (endpoint=%s): %s",
             loggable_url(signal_endpoint),
-            _redact_urls(str(e)),
+            _redact_error(str(e), endpoint),
         )
         if error_sink is not None:
-            error_sink.append(_redact_urls(str(e)) or type(e).__name__)
+            error_sink.append(_redact_error(str(e), endpoint) or type(e).__name__)
         return False
 
     if not outcomes:
@@ -2466,6 +2469,30 @@ def export_to_otel(
             error_sink.append(f"{failed} of {len(outcomes)} metric batches were not delivered")
         return False
     return True
+
+
+def _split_endpoint_auth(endpoint: str) -> tuple[str, str | None]:
+    """Split ``user:password@`` off a Pushgateway endpoint.
+
+    urllib reads the authority of ``http://user:pw@host`` itself and, with no
+    explicit port, fails with a message that quotes the password. The
+    credentials are sent as HTTP Basic instead.
+
+    Returns:
+        The endpoint without userinfo, and a ``Basic ...`` header value when
+        there was userinfo (``None`` otherwise).
+
+    Raises:
+        ValueError: *endpoint* does not parse (``http://[::1:x``).
+    """
+    parts = urlsplit(endpoint)
+    userinfo, at, host = parts.netloc.rpartition("@")
+    if not at:
+        return endpoint, None
+    user, _, password = userinfo.partition(":")
+    credentials = f"{unquote(user)}:{unquote(password)}".encode()
+    token = base64.b64encode(credentials).decode("ascii")
+    return urlunsplit(parts._replace(netloc=host)), f"Basic {token}"
 
 
 def export_to_prometheus(
@@ -2503,12 +2530,16 @@ def export_to_prometheus(
             lines.append(f"{prom_name}{labels_str} {value}")
 
         body = "\n".join(lines) + "\n"
-        url = endpoint.rstrip("/") + "/metrics/job/pywrkr"
+        clean_endpoint, authorization = _split_endpoint_auth(endpoint)
+        url = clean_endpoint.rstrip("/") + "/metrics/job/pywrkr"
+        headers = {"Content-Type": "text/plain; version=0.0.4"}
+        if authorization is not None:
+            headers["Authorization"] = authorization
         req = urllib.request.Request(
             url,
             data=body.encode("utf-8"),
             method="POST",
-            headers={"Content-Type": "text/plain; version=0.0.4"},
+            headers=headers,
         )
         # Context-managed: the response was discarded, so the connection was
         # only released whenever the object happened to be collected, and the
@@ -2520,10 +2551,10 @@ def export_to_prometheus(
         _logger.error(
             "Prometheus export failed (endpoint=%s): %s",
             loggable_url(endpoint),
-            _redact_urls(str(e)),
+            _redact_error(str(e), endpoint),
         )
         if error_sink is not None:
-            error_sink.append(_redact_urls(str(e)) or type(e).__name__)
+            error_sink.append(_redact_error(str(e), endpoint) or type(e).__name__)
         return False
 
 
@@ -2747,14 +2778,62 @@ def _compare_with_baseline(
     return report.exit_code
 
 
+def _endpoint_secrets(endpoint: str) -> tuple[list[str], list[str]]:
+    """The credential-bearing parts of *endpoint*: ``(userinfo, values)``.
+
+    ``userinfo`` holds the raw ``user:password`` text, the password and the
+    user when no password follows. ``values`` holds the password and each query
+    value, raw and percent-decoded, so only parts worth scrubbing by value are
+    returned (at least 4 characters; a shorter one would damage other text).
+    A string urlsplit takes for a scheme and no host (``user:pw@host:4318``)
+    or cannot parse at all is split as text.
+    """
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        parts = None
+    if parts is not None and parts.netloc:
+        userinfo = parts.netloc.rpartition("@")[0]
+        query = parts.query
+    else:
+        rest = endpoint.partition("://")[2] or endpoint
+        authority = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        userinfo = authority.rpartition("@")[0]
+        query = endpoint.partition("?")[2].partition("#")[0]
+    secrets: list[str] = []
+    values: list[str] = []
+    if userinfo:
+        secrets += [userinfo, unquote(userinfo)]
+        user, colon, password = userinfo.partition(":")
+        if colon:
+            values += [password, unquote(password)]
+            secrets += [f"{p}@" for p in (password, unquote(password)) if p]
+        else:
+            secrets += [f"{u}@" for u in (user, unquote(user)) if u]
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=False)
+        for raw in query.split("&"):
+            values.append(raw.partition("=")[2])
+        values += [value for _, value in pairs]
+    values = [v for v in values if len(v) >= 4]
+    return secrets, values
+
+
 def _redact_error(message: str, endpoint: str) -> str:
     """Keep an endpoint (which may carry a token) out of an error string.
 
-    Covers the raw endpoint and any URL or ``/path?query`` fragment in the text,
-    including the rewritten form the OTel exporter quotes.
+    Covers the raw endpoint, any URL or ``/path?query`` fragment in the text,
+    including the rewritten form the OTel exporter quotes, and the endpoint's
+    credentials by value: its userinfo, its password and its query values, raw
+    and percent-decoded. Error text from urllib and the OTel SDK quotes these
+    outside any URL (``nonnumeric port: 'pw@host'``).
     """
     if endpoint:
         message = message.replace(endpoint, loggable_url(endpoint))
+        secrets, values = _endpoint_secrets(endpoint)
+        for secret in sorted({*secrets, *values}, key=len, reverse=True):
+            if secret:
+                message = message.replace(secret, "<redacted>")
     return _redact_urls(message)
 
 
