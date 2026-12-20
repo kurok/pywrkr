@@ -1516,6 +1516,8 @@ it a conscious choice. The count of operations skipped this way is reported, not
 its parameter model differs enough that a partial translation would silently drop request bodies.
 `$ref` resolution is single-document; bundle first (e.g. `redocly bundle`) for multi-file specs.
 Which POST feeds which GET is not inferred — placeholders plus `extract` cover that by hand.
+Path keys that do not start with `/` are skipped and listed under Skipped, because a key such as
+`.evil.example/x` would change the target host.
 
 See [`examples/openapi-widget-api.json`](examples/openapi-widget-api.json) and the scenario it
 generates, [`examples/openapi-import-scenario.json`](examples/openapi-import-scenario.json).
