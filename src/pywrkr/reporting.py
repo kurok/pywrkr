@@ -2140,7 +2140,7 @@ def otel_metrics_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-_TOKEN = re.compile(r'(?:[^\s"<>`]|<redacted>)+')
+_TOKEN = re.compile(r'(?:[^\s"<>]|<redacted>)+')
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
 _PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./~-")
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
@@ -2154,7 +2154,7 @@ def _trim_trailing(part: str) -> tuple[str, str]:
     only when the quotes in *part* are odd in number, and ``.,;:!?`` always.
     The characters are counted once and decremented, so the work is linear.
     """
-    counts = {ch: part.count(ch) for ch in "()[]{}'"}
+    counts = {ch: part.count(ch) for ch in "()[]{}'`"}
     end = len(part)
     while end:
         ch = part[end - 1]
@@ -2162,8 +2162,8 @@ def _trim_trailing(part: str) -> tuple[str, str]:
             pass
         elif ch in _CLOSERS and counts[ch] > counts[_CLOSERS[ch]]:
             counts[ch] -= 1
-        elif ch == "'" and counts["'"] % 2:
-            counts["'"] -= 1
+        elif ch in "'`" and counts[ch] % 2:
+            counts[ch] -= 1
         else:
             break
         end -= 1
@@ -2206,51 +2206,60 @@ def _redact_one_url(url: str) -> str:
 
 def _redact_token(token: str) -> str:
     """Redact the URLs, or the ``/path?query``, inside one whitespace-free token."""
-    if "://" in token:
-        limit = len(token)
-        for mark in "?#":
-            found = token.find(mark)
-            if found != -1 and found < limit:
-                limit = found
-        starts: list[int] = []
-        pos = floor = 0
-        while True:
-            found = token.find("://", pos, limit)
-            if found == -1:
-                break
-            start = found
-            # Never walk back past the previous "://": linear on "a://a://...".
-            while start > floor and token[start - 1] in _SCHEME_CHARS:
-                start -= 1
-            starts.append(start)
-            floor = pos = found + 3
-        if not starts:
-            return _redact_path_query(token)
-        pieces = [token[: starts[0]]]
-        for begin, end in zip(starts, starts[1:] + [len(token)]):
-            pieces.append(_redact_one_url(token[begin:end]))
-        return "".join(pieces)
-    return _redact_path_query(token)
+    first = token.find("://")
+    if first == -1:
+        return _redact_path_query(token)
+    # The query/fragment that ends URL restarts is the first one after the
+    # first "://"; text before the first URL is checked for a bare path query.
+    limit = len(token)
+    for mark in "?#":
+        found = token.find(mark, first)
+        if found != -1 and found < limit:
+            limit = found
+    starts: list[int] = []
+    pos = floor = 0
+    while True:
+        found = token.find("://", pos, limit)
+        if found == -1:
+            break
+        start = found
+        # Never walk back past the previous "://": linear on "a://a://...".
+        while start > floor and token[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        starts.append(start)
+        floor = pos = found + 3
+    pieces = [token[: starts[0]]]
+    for begin, end in zip(starts, starts[1:] + [len(token)]):
+        pieces.append(_redact_one_url(token[begin:end]))
+    # Like the old second pass: a bare "/path?query" before, between or after
+    # the URLs (and one whose "scheme" run swallowed query text) still goes.
+    return _redact_path_query("".join(pieces))
 
 
 def _redact_path_query(token: str) -> str:
     """Redact the query of a bare ``/path?query`` in *token*; other text is unchanged."""
-    if "?" not in token:
-        return token
-    body, tail = _trim_trailing(token)
-    question = body.find("?")
-    if question == -1 or question == len(body) - 1:
-        return token
-    begin = question
-    while begin > 0 and body[begin - 1] in _PATH_CHARS:
-        begin -= 1
-    for index in range(begin, question):
-        if body[index] == "/" and (
-            index == 0 or not (body[index - 1].isalnum() or body[index - 1] in "_:/")
-        ):
-            if _query_already_redacted(body[question + 1 :]):
-                return token
-            return body[:question] + "?" + _REDACTED_MARK + tail
+    question = token.find("?")
+    while question != -1:
+        begin = question
+        while begin > 0 and token[begin - 1] in _PATH_CHARS:
+            begin -= 1
+        for index in range(begin, question):
+            if token[index] == "/" and (
+                index == 0 or not (token[index - 1].isalnum() or token[index - 1] in "_:/")
+            ):
+                body, tail = _trim_trailing(token[index:])
+                mark = body.find("?")
+                if mark == -1 or mark == len(body) - 1:
+                    return token
+                query, hash_mark, fragment = body[mark + 1 :].partition("#")
+                if (
+                    query
+                    and (not hash_mark or fragment == _REDACTED_MARK)
+                    and _query_already_redacted(query)
+                ):
+                    return token
+                return token[:index] + body[:mark] + "?" + _REDACTED_MARK + tail
+        question = token.find("?", question + 1)
     return token
 
 

@@ -305,3 +305,31 @@ def test_v4_line_is_redacted_without_filter():
     joined = "\n".join(records)
     assert "hunter2" not in joined
     assert "/p?<redacted>" in joined
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "foo?https://u:SECRET@h/x",
+        "what?https://u:SECRET@h/",
+        "a#b,https://u:SECRET@h/x",
+        "x?a,/p?t=SECRET",
+        "https://h/x?tok=`SECRET`",
+        "see `https://h/x?tok=SECRET`",
+        "(/p?k=SECRET)",
+        "(/p?tok=SECRET))",
+    ],
+)
+def test_redact_urls_finds_urls_after_an_earlier_question_mark(text):
+    out = _redact_urls(text)
+    assert "SECRET" not in out
+    assert _redact_urls(out) == out
+
+
+def test_redact_urls_keeps_paren_before_a_path_query():
+    assert _redact_urls("(/p?k=SECRET)") == "(/p?<redacted>)"
+    assert _redact_urls("(/p?tok=X))") == "(/p?<redacted>))"
+
+
+def test_loggable_url_ignores_a_scheme_marker_inside_the_path():
+    assert loggable_url("u:SECRET@h/r/https://o/x") == "h/r/https://o/x"

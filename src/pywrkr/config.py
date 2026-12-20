@@ -101,7 +101,15 @@ def _strip_fallback_userinfo(head: str) -> str:
     to the first ``/`` is taken as one. Only an ``@`` inside the authority
     counts, so ``/users/@me/x`` and ``${base}/x@y`` come back unchanged.
     """
+    # Userinfo ahead of the first "/" always goes, as before the scheme/host
+    # hunt below: "u:pw@h/a/https://o" and "junk u:pw@h ... ://x" both end up
+    # without "u:pw@".
+    slash = head.find("/")
+    cut = len(head) if slash == -1 else slash
+    head = head[:cut].rpartition("@")[2] + head[cut:]
     marker = head.find("://")
+    if marker != -1 and head.find("/", 0, marker) != -1:
+        marker = -1  # a "://" inside the path is not the authority's
     if marker != -1:
         start = marker + 3
     elif head.startswith("//"):
