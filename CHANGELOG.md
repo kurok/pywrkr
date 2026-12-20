@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A release tag now publishes the versioned container images (for example `4.1.0` and `4.1`). `docker-publish` waited for the release event, which GitHub does not send for a release that another workflow creates, so each release needed a manual run.
 
+### Security
+
+- The single-region Jenkins pipeline (`infra/jenkins/Jenkinsfile`) no longer runs shell commands from the `TARGET_URL` build parameter. The `Validate Parameters` stage put the value into the script text, so a single quote in it ended the argument and the rest ran on the Jenkins agent, and the SSRF check could be skipped. The value now reaches `validate_target_url.py` through an environment variable. If you copied this pipeline, update your copy. (#482)
+
 ## [4.1.0] - 2026-12-16
 
 Ramps and traffic profiles send the load they ask for at any connection count, a `--rate` run reports its actual rate and can fail on a shortfall (`--fail-on-rate`), and `summary` reads `--autofind` and `--url-file` results.
