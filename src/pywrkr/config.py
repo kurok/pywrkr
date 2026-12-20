@@ -90,6 +90,49 @@ def _redact_query(query: str) -> str:
     return "&".join(shown)
 
 
+_SINGLE_SLASH_SCHEME = re.compile(r"[^/@]*:/")
+
+
+def _strip_fallback_userinfo(head: str) -> str:
+    """Drop ``user:pass@`` from *head*, a URL without a parsed scheme and host.
+
+    The authority is located explicitly: after ``://``, after a leading ``//``,
+    or after the ``scheme:/`` of a single-slash typo; failing those the text up
+    to the first ``/`` is taken as one. Only an ``@`` inside the authority
+    counts, so ``/users/@me/x`` and ``${base}/x@y`` come back unchanged.
+    """
+    # Userinfo ahead of the first "/" always goes, as before the scheme/host
+    # hunt below: "u:pw@h/a/https://o" and "junk u:pw@h ... ://x" both end up
+    # without "u:pw@".
+    slash = head.find("/")
+    cut = len(head) if slash == -1 else slash
+    head = head[:cut].rpartition("@")[2] + head[cut:]
+    marker = head.find("://")
+    if marker != -1 and head.find("/", 0, marker) != -1:
+        marker = -1  # a "://" inside the path is not the authority's
+    if marker != -1:
+        start = marker + 3
+    elif head.startswith("//"):
+        start = 0
+    else:
+        typo = _SINGLE_SLASH_SCHEME.match(head)
+        if typo is None:
+            start = -1
+        else:
+            start = typo.end()
+    if start == -1:
+        start = 0
+    else:
+        # "http:///host" and "//host": the run of slashes belongs to the prefix.
+        while start < len(head) and head[start] == "/":
+            start += 1
+    end = head.find("/", start)
+    if end == -1:
+        end = len(head)
+    authority = head[start:end]
+    return head[:start] + authority.rpartition("@")[2] + head[end:]
+
+
 def loggable_url(url: str, *, keep_query_names: bool = False) -> str:
     """A URL fit for a log line or report: no userinfo, and the query redacted.
 
@@ -116,11 +159,7 @@ def loggable_url(url: str, *, keep_query_names: bool = False) -> str:
         else:
             # No authority to anchor on: drop anything up to an "@" too.
             head = url.split("#", 1)[0].split("?", 1)[0]
-            if head.startswith(("/", "$")):
-                shown = _strip_path_params(head)
-            else:
-                authority, slash, rest = head.partition("/")
-                shown = _strip_path_params(authority.rpartition("@")[2] + slash + rest)
+            shown = _strip_path_params(_strip_fallback_userinfo(head))
     except ValueError:
         return "<unparseable url>"
     query = ""

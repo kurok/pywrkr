@@ -51,6 +51,7 @@ from pywrkr.config import (
     StepResult,
     Threshold,
     WorkerStats,
+    _query_name_is_safe,
     loggable_url,
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
@@ -2139,8 +2140,127 @@ def otel_metrics_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>)]+")
-_PATH_QUERY_IN_TEXT = re.compile(r"(?<![\w:/])(/[\w./~-]*)\?[^\s'\"<>)]*")
+_TOKEN = re.compile(r'(?:[^\s"<>]|<redacted>)+')
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./~-")
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+_REDACTED_MARK = "<redacted>"
+
+
+def _trim_trailing(part: str) -> tuple[str, str]:
+    """Split trailing punctuation off *part*: ``(body, tail)``.
+
+    A closing bracket is trailing only when it has no opener in *part*, a quote
+    only when the quotes in *part* are odd in number, and ``.,;:!?`` always.
+    The characters are counted once and decremented, so the work is linear.
+    """
+    counts = {ch: part.count(ch) for ch in "()[]{}'`"}
+    end = len(part)
+    while end:
+        ch = part[end - 1]
+        if ch in ".,;:!?":
+            pass
+        elif ch in _CLOSERS and counts[ch] > counts[_CLOSERS[ch]]:
+            counts[ch] -= 1
+        elif ch in "'`" and counts[ch] % 2:
+            counts[ch] -= 1
+        else:
+            break
+        end -= 1
+    return part[:end], part[end:]
+
+
+def _query_already_redacted(query: str) -> bool:
+    """True when every ``&``-part of *query* is a marker this module wrote itself.
+
+    Accepted: ``<redacted>`` and ``name=<redacted>`` with a name that
+    :func:`pywrkr.config.loggable_url` would show. Anything else, such as text
+    after a marker, is untrusted and gets redacted as a whole.
+    """
+    suffix = "=" + _REDACTED_MARK
+    for piece in query.split("&"):
+        if piece == _REDACTED_MARK:
+            continue
+        if piece.endswith(suffix):
+            name = piece[: -len(suffix)]
+            if name == _REDACTED_MARK or _query_name_is_safe(name):
+                continue
+        return False
+    return True
+
+
+def _redact_one_url(url: str) -> str:
+    """Redact one URL that starts at its scheme and runs to the end of its token."""
+    body, tail = _trim_trailing(url)
+    base, question, rest = body.partition("?")
+    query, hash_mark, fragment = rest.partition("#")
+    if (
+        question
+        and query
+        and (not hash_mark or fragment == _REDACTED_MARK)
+        and _query_already_redacted(query)
+    ):
+        return loggable_url(base) + "?" + query + hash_mark + fragment + tail
+    return loggable_url(body) + tail
+
+
+def _redact_token(token: str) -> str:
+    """Redact the URLs, or the ``/path?query``, inside one whitespace-free token."""
+    first = token.find("://")
+    if first == -1:
+        return _redact_path_query(token)
+    # The query/fragment that ends URL restarts is the first one after the
+    # first "://"; text before the first URL is checked for a bare path query.
+    limit = len(token)
+    for mark in "?#":
+        found = token.find(mark, first)
+        if found != -1 and found < limit:
+            limit = found
+    starts: list[int] = []
+    pos = floor = 0
+    while True:
+        found = token.find("://", pos, limit)
+        if found == -1:
+            break
+        start = found
+        # Never walk back past the previous "://": linear on "a://a://...".
+        while start > floor and token[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        starts.append(start)
+        floor = pos = found + 3
+    pieces = [token[: starts[0]]]
+    for begin, end in zip(starts, starts[1:] + [len(token)]):
+        pieces.append(_redact_one_url(token[begin:end]))
+    # Like the old second pass: a bare "/path?query" before, between or after
+    # the URLs (and one whose "scheme" run swallowed query text) still goes.
+    return _redact_path_query("".join(pieces))
+
+
+def _redact_path_query(token: str) -> str:
+    """Redact the query of a bare ``/path?query`` in *token*; other text is unchanged."""
+    question = token.find("?")
+    while question != -1:
+        begin = question
+        while begin > 0 and token[begin - 1] in _PATH_CHARS:
+            begin -= 1
+        for index in range(begin, question):
+            if token[index] == "/" and (
+                index == 0 or not (token[index - 1].isalnum() or token[index - 1] in "_:/")
+            ):
+                body, tail = _trim_trailing(token[index:])
+                mark = body.find("?")
+                if mark == -1 or mark == len(body) - 1:
+                    return token
+                query, hash_mark, fragment = body[mark + 1 :].partition("#")
+                if (
+                    query
+                    and (not hash_mark or fragment == _REDACTED_MARK)
+                    and _query_already_redacted(query)
+                ):
+                    return token
+                return token[:index] + body[:mark] + "?" + _REDACTED_MARK + tail
+        question = token.find("?", question + 1)
+    return token
 
 
 def _redact_urls(text: str) -> str:
@@ -2149,10 +2269,12 @@ def _redact_urls(text: str) -> str:
     Exporter errors and the OTel SDK's log lines quote the endpoint, sometimes
     rewritten (a path inserted before the query), so a plain substring
     replacement of the configured endpoint misses them. Bare ``/path?query``
-    fragments, which the HTTP client logs, lose their query too.
+    fragments, which the HTTP client logs, lose their query too. The work is
+    linear in ``len(text)``: a peer-controlled string can reach this function.
     """
-    text = _URL_IN_TEXT.sub(lambda m: loggable_url(m.group(0)), text)
-    return _PATH_QUERY_IN_TEXT.sub(lambda m: m.group(1) + "?<redacted>", text)
+    if "://" not in text and "?" not in text:
+        return text
+    return _TOKEN.sub(lambda m: _redact_token(m.group(0)), text)
 
 
 class _RedactUrlsFilter(logging.Filter):
