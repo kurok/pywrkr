@@ -6,8 +6,6 @@ FAIL on the pre-fix code and PASS after the fix.
 
 import asyncio
 import contextlib
-import hashlib
-import hmac
 import json
 import os
 import socket
@@ -21,6 +19,7 @@ import pywrkr
 from pywrkr.config import DEFAULT_RESERVOIR_SIZE, ReservoirSampler
 from pywrkr.config import normalize_timeline as _normalize_timeline
 from pywrkr.distributed import (
+    _auth_mac,
     _deserialize_config,
     _recv_msg,
     _send_msg,
@@ -1242,10 +1241,11 @@ class TestWorkerWaitTimeout(unittest.IsolatedAsyncioTestCase):
             )
             challenge = await _recv_msg(reader)
             await asyncio.sleep(0.8)  # past the 0.3 s window, inside the auth timeout
-            proof = hmac.new(
-                secret.encode(), bytes.fromhex(challenge["nonce"]), digestmod=hashlib.sha256
-            ).hexdigest()
-            await _send_msg(writer, {"type": "auth", "hmac": proof})
+            worker_nonce = os.urandom(32)
+            proof = _auth_mac(secret, b"worker", bytes.fromhex(challenge["nonce"]), worker_nonce)
+            await _send_msg(
+                writer, {"type": "auth", "v": 2, "nonce": worker_nonce.hex(), "hmac": proof}
+            )
             # The master may still prove itself; after that it closes us.
             with contextlib.suppress(OSError, ConnectionError, asyncio.IncompleteReadError):
                 while await reader.read(65536):

@@ -2269,6 +2269,14 @@ environment keeps it out of the process table. The secret **authenticates** the 
 still cross the network in clear text: run it on a trusted network, or tunnel it (SSH, WireGuard, a
 service mesh). pywrkr has no TLS for this channel.
 
+With a secret, the master and every worker must run the same pywrkr version. The handshake binds
+each proof to a role and to both sides' nonces, and a peer that speaks the older handshake is
+refused in both directions, with a message that says to upgrade it. The proof stops a listener that
+does not know the secret from passing as the master, but it does not protect the connection after
+the handshake: a peer that can reach the real master can still relay the handshake between it and a
+worker, and then read or change the frames that follow. That is why the advice above to use a
+trusted network or a tunnel stands.
+
 ```bash
 export PYWRKR_WORKER_SECRET='<shared secret>'  # same value on master and every worker
 pywrkr http://target:8080/ --master --expect-workers 3 -c 300 -d 60

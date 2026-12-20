@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The single-region Jenkins pipeline (`infra/jenkins/Jenkinsfile`) no longer runs shell commands from the `TARGET_URL` build parameter. The `Validate Parameters` stage put the value into the script text, so a single quote in it ended the argument and the rest ran on the Jenkins agent, and the SSRF check could be skipped. The value now reaches `validate_target_url.py` through an environment variable. If you copied this pipeline, update your copy. (#482)
+- **Breaking:** with `--worker-secret`, the master and every worker must now run this version. The worker handshake could be reflected: both sides proved the secret with `HMAC-SHA256(secret, nonce)`, with no role and no link to the peer's nonce, and a worker signed any nonce it was sent. A listener that did not know the secret could relay one worker's challenge to a second worker, return the answer as the master's proof, and make the first worker run its config. Handshake version 2 sends `"v": 2` and a nonce from each side, and each proof is an HMAC over a role label and both nonces under a key derived from the secret. There is no fallback: a worker refuses an older master, and a master closes an older worker, and each logs that the other side must be upgraded. Upgrade the master and all workers together. Runs without a secret are unchanged, and the connection after the handshake is still plain TCP. (#486)
 
 ## [4.1.0] - 2026-12-16
 
