@@ -205,13 +205,14 @@ def _parse_document(text: str, origin: str) -> dict:
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as yaml_error:
-            # PyYAML's full message quotes lines of the document.
+            # PyYAML's full message quotes lines of the document. `problem` can
+            # still name a tag or alias token (same as _parse_scenario_content).
             mark = getattr(yaml_error, "problem_mark", None)
             location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
             problem = getattr(yaml_error, "problem", None) or getattr(
                 yaml_error, "reason", "invalid input"
             )
-            raise SpecError(f"{origin}: not valid JSON or YAML:{location}: {problem}") from None
+            raise SpecError(f"{origin}: not valid JSON or YAML{location}: {problem}") from None
     if not isinstance(data, dict):
         raise SpecError(
             f"{origin}: expected an OpenAPI object at the document root, got {type(data).__name__}"
@@ -275,7 +276,7 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
         raise SpecError(f"Unsupported spec location scheme {scheme!r}: use a path, http or https")
     else:
         if not os.path.isfile(source):
-            shown = loggable_url(source) if ("?" in source or "@" in source) else source
+            shown = loggable_url(source) if any(c in source for c in "?@#;") else source
             raise SpecError(f"Spec file not found: {shown}")
         with open(source, "r", encoding="utf-8") as handle:
             text = handle.read()

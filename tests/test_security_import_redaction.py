@@ -52,6 +52,15 @@ def test_invalid_yaml_local_file_has_no_document_text(tmp_path):
     assert str(path) in str(exc.value)
 
 
+def test_yaml_error_without_a_position_has_no_double_colon():
+    pytest.importorskip("yaml")
+    with mock.patch("pywrkr.openapi_import._fetch_remote", return_value="a: \x07"):
+        with pytest.raises(SpecError) as exc:
+            load_spec(URL)
+    assert "YAML:" in str(exc.value) or "YAML at" in str(exc.value)
+    assert "::" not in str(exc.value)
+
+
 def test_openapi_import_cli_redacts_stderr(capsys):
     argv = ["pywrkr", "openapi-import", URL]
     with mock.patch("pywrkr.openapi_import._fetch_remote", return_value='{"swagger": "2.0"}'):
@@ -63,14 +72,22 @@ def test_openapi_import_cli_redacts_stderr(capsys):
     assert "PASSW" not in err
 
 
-def test_missing_spec_that_looks_like_a_url_is_redacted():
+@pytest.mark.parametrize(
+    "source",
+    [
+        "api.example/o.json?access_token=SECRET",
+        "api.example/o.json#access_token=SECRET",
+        "api.example/o.json;token=SECRET",
+    ],
+)
+def test_missing_spec_that_looks_like_a_url_is_redacted(source):
     with pytest.raises(SpecError) as exc:
-        load_spec("api.example/o.json?access_token=SECRET")
+        load_spec(source)
     assert "SECRET" not in str(exc.value)
     assert "api.example/o.json" in str(exc.value)
 
 
-def test_missing_local_spec_shows_its_path():
+def test_local_spec_errors_show_the_path():
     """Regression: local paths stay as typed."""
     with pytest.raises(SpecError) as exc:
         load_spec("/nonexistent/spec.json")
@@ -112,10 +129,11 @@ def test_har_base64_warning_redacts_the_url(tmp_path, caplog):
     assert "PW@" not in text
 
 
-def test_har_control_char_warning_redacts_the_url(caplog):
-    entries = [HarEntry(method="GET", url="https://u:PW@app.example/a?token=SECRET\n/x")]
+def test_har_control_character_warning_redacts_the_url(caplog):
+    entries = [HarEntry(method="GET", url="https://u:PW@app.example/a?token=SECRET\x1b/x")]
     with caplog.at_level(logging.WARNING):
         har_to_url_file(entries)
     assert "control characters" in caplog.text
+    assert "\x1b" not in caplog.text
     assert "SECRET" not in caplog.text
     assert "PW@" not in caplog.text
