@@ -14,6 +14,7 @@ on:
     paths:
       - "Dockerfile"
       - "requirements-image.txt"
+      - "requirements-build.txt"
       - "src/**"
       - "pyproject.toml"
       - ".github/workflows/docker-publish.yml"
@@ -22,6 +23,7 @@ on:
     paths:
       - "Dockerfile"
       - "requirements-image.txt"
+      - "requirements-build.txt"
       - "src/**"
       - "pyproject.toml"
       - ".github/workflows/docker-publish.yml"

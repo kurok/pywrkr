@@ -306,8 +306,11 @@ in `pyproject.toml`, regenerate the file with the command in its header.
 The image is published for `linux/amd64` and `linux/arm64`, so it pulls natively on Apple Silicon and
 other arm64 hosts. It runs as a non-root user (uid 10001) and has a `HEALTHCHECK`. The image built for a
 release carries a SLSA build-provenance attestation on **both** registries: the attestation is stored
-as an OCI referrer next to the image and names every tag of both registries, and it pins the two
-digest-pinned build inputs (the Python base image and the `uv` builder).
+as an OCI referrer next to the image and names every tag of both registries, and it pins the
+digest-pinned Python base image. The build backend (`setuptools`, `wheel`, `build`) is not recorded
+in it; it is pinned by version and sha256 in `requirements-build.txt` and installed with
+`pip --require-hashes`, and the wheel is built with `--no-isolation`, so it is not resolved from the index.
+A local `docker build .` needs BuildKit (the builder's `RUN --network=none`).
 
 ## Quick Start
 

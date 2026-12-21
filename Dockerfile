@@ -1,12 +1,20 @@
-# Builder: uv only exists here. The runtime stage has no build tooling in it.
+# Builder: the build tool and the backend come from requirements-build.txt,
+# pinned by version and sha256 as in publish.yml. --no-isolation stops `build`
+# from resolving setuptools and wheel from the index into a throwaway
+# environment, and --network=none makes the build step fail if anything still
+# tries to reach one. The runtime stage has no build tooling in it.
+# requirements-build.txt is compiled for 3.12 and accepted on 3.13 because no
+# pin carries a python_version marker at or above 3.12 (a test checks that).
+# BuildKit is required for RUN --network=none.
 FROM python:3.13-alpine@sha256:1a63a53928ce53d2b0baf08092a703f4840ac5dfbd61fd48802dbf48e08c801e AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc /uv /usr/local/bin/uv
-
 WORKDIR /build
+COPY requirements-build.txt ./
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: --no-deps \
+        -r requirements-build.txt
 COPY pyproject.toml README.md LICENSE ./
 COPY src/ src/
-RUN uv build --wheel --out-dir dist/
+RUN --network=none python -m build --wheel --no-isolation --outdir dist/
 
 # Runtime.
 #
@@ -15,16 +23,17 @@ RUN uv build --wheel --out-dir dist/
 # compiled from source at build time. pyproject declares requires-python
 # >= 3.11, so nothing here needs an unreleased interpreter.
 #
-# Both images are pinned by digest. A floating tag makes the build-provenance
-# attestation attest to inputs that can change underneath it.
+# The base image is pinned by digest, and so is every Python package installed
+# in either stage. A floating tag makes the build-provenance attestation attest
+# to inputs that can change underneath it.
 FROM python:3.13-alpine@sha256:1a63a53928ce53d2b0baf08092a703f4840ac5dfbd61fd48802dbf48e08c801e
 
 LABEL org.opencontainers.image.source="https://github.com/kurok/pywrkr"
 LABEL org.opencontainers.image.description="pywrkr — Python HTTP benchmarking tool"
 LABEL org.opencontainers.image.licenses="MIT"
 
-# uv is not copied here. Everything is installed with the interpreter's own
-# pip, so the runtime image carries no extra tooling.
+# Everything is installed with the interpreter's own pip, so the runtime image
+# carries no extra tooling.
 #
 # The dependencies come from requirements-image.txt, pinned by version and
 # sha256 (#342): --require-hashes makes pip refuse anything the index serves
@@ -62,8 +71,8 @@ WORKDIR /home/pywrkr
 
 # --help, not --version: pywrkr has no --version flag, so that check would
 # have failed on every probe and marked the container permanently unhealthy.
-# This matches infra/docker/Dockerfile, and proves the entrypoint is installed
-# and importable, which is the most a CLI image can usefully assert.
+# This proves the entrypoint is installed and importable, which is the most a
+# CLI image can usefully assert.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD pywrkr --help > /dev/null 2>&1 || exit 1
 
