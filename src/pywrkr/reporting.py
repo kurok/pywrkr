@@ -2483,14 +2483,17 @@ def _split_endpoint_auth(endpoint: str) -> tuple[str, str | None]:
         there was userinfo (``None`` otherwise).
 
     Raises:
-        ValueError: *endpoint* does not parse (``http://[::1:x``).
+        ValueError: *endpoint* does not parse (``http://[::1:x``). A
+            ``UnicodeDecodeError`` (a ValueError) means userinfo has an
+            invalid percent escape.
     """
     parts = urlsplit(endpoint)
     userinfo, at, host = parts.netloc.rpartition("@")
     if not at:
         return endpoint, None
     user, _, password = userinfo.partition(":")
-    credentials = f"{unquote(user)}:{unquote(password)}".encode()
+    # Strict: a bad escape (%FF) must fail the export, not send a wrong password.
+    credentials = f"{unquote(user, errors='strict')}:{unquote(password, errors='strict')}".encode()
     token = base64.b64encode(credentials).decode("ascii")
     return urlunsplit(parts._replace(netloc=host)), f"Basic {token}"
 
@@ -2533,14 +2536,16 @@ def export_to_prometheus(
         clean_endpoint, authorization = _split_endpoint_auth(endpoint)
         url = clean_endpoint.rstrip("/") + "/metrics/job/pywrkr"
         headers = {"Content-Type": "text/plain; version=0.0.4"}
-        if authorization is not None:
-            headers["Authorization"] = authorization
         req = urllib.request.Request(
             url,
             data=body.encode("utf-8"),
             method="POST",
             headers=headers,
         )
+        if authorization is not None:
+            # Unredirected: urllib would otherwise replay the credentials to
+            # whatever host a redirect names.
+            req.add_unredirected_header("Authorization", authorization)
         # Context-managed: the response was discarded, so the connection was
         # only released whenever the object happened to be collected, and the
         # run emitted a ResourceWarning on the way out.
@@ -2807,7 +2812,9 @@ def _endpoint_secrets(endpoint: str) -> tuple[list[str], list[str]]:
         user, colon, password = userinfo.partition(":")
         if colon:
             values += [password, unquote(password)]
-            secrets += [f"{p}@" for p in (password, unquote(password)) if p]
+            # "pw@" alone would damage unrelated text ("max@example.com"), so a
+            # short password is only removed as part of the whole userinfo.
+            secrets += [f"{p}@" for p in (password, unquote(password)) if len(p) >= 4]
         else:
             secrets += [f"{u}@" for u in (user, unquote(user)) if u]
     if query:
@@ -2816,6 +2823,9 @@ def _endpoint_secrets(endpoint: str) -> tuple[list[str], list[str]]:
             values.append(raw.partition("=")[2])
         values += [value for _, value in pairs]
     values = [v for v in values if len(v) >= 4]
+    # Exception text often quotes a value through repr(): "\n" and "\xe9".
+    quoted = [f(v)[1:-1] for v in values for f in (repr, ascii)]
+    values += [r for r in quoted if len(r) >= 4]
     return secrets, values
 
 
@@ -2827,6 +2837,10 @@ def _redact_error(message: str, endpoint: str) -> str:
     credentials by value: its userinfo, its password and its query values, raw
     and percent-decoded. Error text from urllib and the OTel SDK quotes these
     outside any URL (``nonnumeric port: 'pw@host'``).
+
+    Limits: values are matched as text, so a query value of 4 or more
+    characters is replaced wherever it appears in the message, and a shorter
+    one is not touched. Fragments and ``;params`` are not scrubbed by value.
     """
     if endpoint:
         message = message.replace(endpoint, loggable_url(endpoint))

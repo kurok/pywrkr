@@ -1586,10 +1586,17 @@ def _validate_export_endpoints(parser: argparse.ArgumentParser, args: argparse.N
         try:
             check_url_chars(value, f" in {option}")
             check_url_scheme(value, f" in {option}")
-            has_host = bool(urlparse(value).hostname)
+            parts = urlparse(value)
+            has_host = bool(parts.hostname)
         except ValueError as e:
             # The messages hold a position or loggable_url text, never the value.
             parser.error(str(e))
+        try:
+            port_ok = parts.port is None or parts.port >= 0
+        except ValueError:  # not a number, or outside 0-65535
+            port_ok = False
+        if not port_ok:
+            parser.error(f"{option} has an invalid port, got {loggable_url(value)}")
         if not has_host:
             parser.error(f"{option} needs a host, got {loggable_url(value)}")
 

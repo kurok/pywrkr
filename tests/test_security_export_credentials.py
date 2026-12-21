@@ -190,3 +190,69 @@ def test_cli_accepts_valid_endpoints():
     )
     with patch("pywrkr.reporting.OTEL_AVAILABLE", True):
         _parse_and_validate_args(parser, args)
+
+
+def test_prometheus_basic_auth_is_not_replayed_to_a_redirect_target(recorder):
+    port, _ = recorder
+    other = type("O", (_Recorder,), {"seen": []})
+    target = HTTPServer(("127.0.0.1", 0), other)
+    thread = threading.Thread(target=target.serve_forever, daemon=True)
+    thread.start()
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - http.server API
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/x")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    redirector = HTTPServer(("127.0.0.1", 0), Redirect)
+    rthread = threading.Thread(target=redirector.serve_forever, daemon=True)
+    rthread.start()
+    try:
+        endpoint = f"http://ci:SEKRET@127.0.0.1:{redirector.server_address[1]}"
+        export_to_prometheus({}, endpoint, {})
+    finally:
+        for srv, th in ((redirector, rthread), (target, thread)):
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=5)
+    assert all("authorization" not in h for h in other.seen)
+
+
+def test_redact_error_short_password_only_goes_with_its_userinfo():
+    message = "mail max@example.com; sent ci:x@h"
+    out = _redact_error(message, "http://ci:x@h")
+    assert "max@example.com" in out
+    assert "ci:x" not in out
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "message", "secret"),
+    [
+        ("http://h/?token=abc%0Adef", "bad 'abc\\ndef' value", "abc\\ndef"),
+        ("http://ci:p%C3%A9ssw@h:9", "bad 'p\\xe9ssw' credential", "p\\xe9ssw"),
+    ],
+)
+def test_redact_error_scrubs_repr_escaped_values(endpoint, message, secret):
+    assert secret not in _redact_error(message, endpoint)
+
+
+def test_prometheus_bad_percent_escape_fails_without_the_value(caplog):
+    sink: list[str] = []
+    with patch("urllib.request.urlopen") as opened:
+        assert export_to_prometheus({}, "http://ci:pw%FFx@h:9", {}, sink) is False
+    opened.assert_not_called()
+    assert sink and "pw" not in " ".join(sink)
+
+
+@pytest.mark.parametrize("option", ["--otel-endpoint", "--prom-remote-write"])
+@pytest.mark.parametrize("value", ["http://h:abc", "http://h:99999", "http://u:SEKRET@h:70000"])
+def test_cli_rejects_a_bad_port(option, value):
+    code, message = _run_cli(option, value)
+    assert code == 64
+    assert option in message
+    assert "SEKRET" not in message
