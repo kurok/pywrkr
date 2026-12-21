@@ -380,7 +380,15 @@ class SSLConfig:
     """SSL/TLS configuration for HTTP connections."""
 
     verify: bool = False  # Whether to verify SSL certificates
-    ca_bundle: str | None = None  # Path to CA bundle file
+    ca_bundle: str | None = None  # Path to CA bundle file (implies verify)
+    #: Lab opt-out (#491): send credentials over TLS that is not verified.
+    allow_insecure_credentials: bool = False
+
+    def __post_init__(self) -> None:
+        # A bundle only means something when certificates are checked, so naming
+        # one turns verification on instead of being silently ignored (#491).
+        if self.ca_bundle:
+            self.verify = True
 
     @classmethod
     def from_env(cls, warn_missing_bundle: bool = True) -> "SSLConfig":
@@ -389,7 +397,15 @@ class SSLConfig:
         Environment variables:
             PYWRKR_SSL_VERIFY: Set to '1', 'true', or 'yes' to enable SSL
                 verification.  Any other non-empty value triggers a warning.
-            PYWRKR_CA_BUNDLE: Path to a custom CA bundle file.
+            PYWRKR_CA_BUNDLE: Path to a custom CA bundle file. Implies
+                verification; combined with an explicit PYWRKR_SSL_VERIFY=0 it
+                is a contradiction and raises ``ValueError``.
+            PYWRKR_ALLOW_INSECURE_CREDENTIALS: Same truthy values; allows
+                credentials over TLS that is not verified.
+
+        Raises:
+            ValueError: PYWRKR_CA_BUNDLE is set while PYWRKR_SSL_VERIFY
+                explicitly turns verification off.
         """
         _TRUTHY = {"1", "true", "yes"}
         _FALSY = {"0", "false", "no", ""}
@@ -404,11 +420,24 @@ class SSLConfig:
             )
 
         ca_bundle = os.environ.get("PYWRKR_CA_BUNDLE") or None
+        if ca_bundle and verify_env in {"0", "false", "no"}:
+            raise ValueError(
+                "PYWRKR_CA_BUNDLE is set but PYWRKR_SSL_VERIFY turns verification off; "
+                "a CA bundle only applies when certificates are verified. "
+                "Unset one of them."
+            )
         if warn_missing_bundle and ca_bundle and not os.path.isfile(ca_bundle):
             logger.warning("PYWRKR_CA_BUNDLE path does not exist: %s", ca_bundle)
 
-        config = cls(verify=verify, ca_bundle=ca_bundle)
-        logger.debug("SSL config from environment: verify=%s, ca_bundle=%s", verify, ca_bundle)
+        allow = os.environ.get("PYWRKR_ALLOW_INSECURE_CREDENTIALS", "").lower() in _TRUTHY
+
+        config = cls(verify=verify, ca_bundle=ca_bundle, allow_insecure_credentials=allow)
+        logger.debug(
+            "SSL config from environment: verify=%s, ca_bundle=%s, allow_insecure_credentials=%s",
+            config.verify,
+            ca_bundle,
+            allow,
+        )
         return config
 
 

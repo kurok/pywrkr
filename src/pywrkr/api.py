@@ -23,12 +23,18 @@ import asyncio
 import copy
 import dataclasses
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from pywrkr.backends import check_ca_bundle
+from pywrkr.backends import (
+    check_ca_bundle,
+    check_credentials_over_tls,
+    credentials_in_use,
+)
 from pywrkr.config import (
     BenchmarkConfig,
+    SSLConfig,
     Threshold,
     WorkerStats,
     check_basic_auth,
@@ -70,6 +76,9 @@ Config = BenchmarkConfig
 #: Exit code the CLI uses for a breached threshold; mirrored on Result so a
 #: caller can reproduce CLI semantics without importing anything else.
 EXIT_THRESHOLD_BREACH = EXIT_THRESHOLD
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -332,6 +341,10 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 f"Set them on the Config instead."
             )
         config = copy.copy(target)
+        if config.ssl_config == SSLConfig():
+            # Untouched default: the environment applies, as for a bare URL.
+            # An explicitly set ssl_config is used as given.
+            config.ssl_config = SSLConfig.from_env()
         if thresholds:
             config.thresholds = thresholds
     else:
@@ -350,6 +363,10 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 # "got multiple values for keyword argument 'url'".
                 message += ". The target URL is the first argument."
             raise TypeError(message)
+        if "ssl_config" not in kwargs:
+            # Like the CLI, read PYWRKR_SSL_VERIFY / PYWRKR_CA_BUNDLE /
+            # PYWRKR_ALLOW_INSECURE_CREDENTIALS when the caller gave no setting.
+            kwargs["ssl_config"] = SSLConfig.from_env()
         config = BenchmarkConfig(url=target, thresholds=thresholds, **kwargs)
 
     # arun never runs the WebSocket runner, so ws:// and wss:// are refused.
@@ -361,6 +378,12 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
     check_ca_bundle(config.ssl_config, [config.url], config.scenario)
+    check_credentials_over_tls(config, [config.url])
+    if config.ssl_config.allow_insecure_credentials and credentials_in_use(config, [config.url]):
+        logger.warning(
+            "Credentials are sent without certificate verification "
+            "(allow_insecure_credentials is set)."
+        )
 
     # Library mode: no banner and no result printing. Quiet mode also skips
     # print_results, so the json/csv/html-report paths on a Config are not
@@ -396,6 +419,11 @@ async def arun(
         TypeError: The target or an option is not usable.
         ValueError: The target URL is not usable (blank, a scheme other than
             http or https, no host, or a port outside 1-65535).
+        InsecureCredentialsError: Credentials (basic auth, cookies, credential
+            headers, URL userinfo) would go to an https target without
+            verification. Verify (``PYWRKR_SSL_VERIFY=1`` is read when no
+            ``ssl_config`` is given) or set
+            ``SSLConfig(allow_insecure_credentials=True)``.
         CABundleError: ``ssl_config.ca_bundle`` cannot be used and the run would
             open it (verification on and an https or wss target or step).
     """

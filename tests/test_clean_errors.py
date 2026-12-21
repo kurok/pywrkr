@@ -29,6 +29,15 @@ from pywrkr.openapi_import import SpecError, _fetch_remote
 from pywrkr.reporting import _write_output_files, print_results, write_output
 from tests.test_tls import OPENSSL, make_test_ca
 
+
+def _unverified_with_bundle(path: str) -> SSLConfig:
+    """A bundle with verification off: only reachable by setting the field after
+    construction, since a bundle given to the constructor implies verify (#491)."""
+    cfg = SSLConfig(ca_bundle=path)
+    cfg.verify = False
+    return cfg
+
+
 CAN_RESTRICT = os.name != "nt" and (not hasattr(os, "geteuid") or os.geteuid() != 0)
 
 
@@ -158,9 +167,7 @@ class TestValidateCaBundle(unittest.TestCase):
             check_worker_target(BenchmarkConfig(url="https://10.0.0.1/", ssl_config=bad))
         check_worker_target(BenchmarkConfig(url="http://10.0.0.1/", ssl_config=bad))
         check_worker_target(
-            BenchmarkConfig(
-                url="https://10.0.0.1/", ssl_config=SSLConfig(verify=False, ca_bundle="/x.pem")
-            )
+            BenchmarkConfig(url="https://10.0.0.1/", ssl_config=_unverified_with_bundle("/x.pem"))
         )
         steps = [
             ScenarioStep(path="/x"),
@@ -191,7 +198,7 @@ class TestValidateCaBundle(unittest.TestCase):
             (good, ["http://h/"], step("//[x/y"), False),
             (good, ["http://h/"], step("//a]b/"), False),
             (good, ["http://h/"], step("//[${a}]/y"), False),
-            (SSLConfig(verify=False, ca_bundle="/nope.pem"), ["https://h/"], None, False),
+            (_unverified_with_bundle("/nope.pem"), ["https://h/"], None, False),
             (SSLConfig(verify=True, ca_bundle=None), ["https://h/"], None, False),
         ]
         for cfg, urls, scenario, expected in cases:
@@ -306,8 +313,11 @@ def test_bad_ca_bundle_ignored_for_http_and_without_verify(server, capsys):
     code, _, err = run_cli([server, "-n", "3", "--ssl-verify", "--ca-bundle", "/nope.pem"], capsys)
     assert code == 0
     assert "--ca-bundle" not in err
+    # --ca-bundle now implies verification (#491), so a bad bundle is reported
+    # even without --ssl-verify instead of being ignored.
     code, _, err = run_cli(["https://127.0.0.1:1/", "-n", "1", "--ca-bundle", "/nope.pem"], capsys)
-    assert "--ca-bundle /nope.pem" not in err
+    assert code == 64
+    assert "Error: --ca-bundle /nope.pem: no such file" in err
 
 
 @pytest.mark.parametrize("flag,kind", [("--csv", "CSV percentile data"), ("--html-report", "HTML")])

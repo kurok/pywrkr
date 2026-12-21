@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import ssl
 import time
 from abc import ABC, abstractmethod
@@ -69,6 +70,14 @@ class CABundleError(ValueError):
 
     The message names the setting and the path, for example
     ``--ca-bundle /nope.pem: no such file``, so a caller can print it as is.
+    """
+
+
+class InsecureCredentialsError(ValueError):
+    """Raised when credentials would be sent over TLS that is not verified (#491).
+
+    The message names ``--ssl-verify``, ``PYWRKR_SSL_VERIFY=1``, ``--ca-bundle``
+    and the lab opt-out, so a caller can print it as is.
     """
 
 
@@ -285,6 +294,94 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
         for step in scenario.steps:
             candidates += (step.ws, step.path)
     return any(is_tls(u) for u in candidates)
+
+
+_CREDENTIAL_HEADER_WORDS = (
+    "auth",
+    "token",
+    "api-key",
+    "apikey",
+    "api_key",
+    "secret",
+    "cookie",
+    "session",
+    "password",
+    "passwd",
+    "credential",
+    "csrf",
+    "signature",
+)
+# A name ending in "key" after a separator (Ocp-Apim-Subscription-Key, X_Key),
+# but not an unrelated word such as Monkey.
+_KEY_SUFFIX = re.compile(r"[-_]key$")
+
+
+def _is_credential_header(name: str) -> bool:
+    """Whether a request header name usually carries a credential."""
+    lowered = name.strip().lower()
+    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS) or bool(
+        _KEY_SUFFIX.search(lowered)
+    )
+
+
+def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> bool:
+    """True when the run sends a credential: Basic auth, cookies, a credential
+    header (on the config or on a scenario step) or userinfo in a target URL."""
+    if config.basic_auth or config.cookies:
+        return True
+    names = list(config.headers or {})
+    if config.scenario is not None:
+        for step in config.scenario.steps:
+            names += list(step.headers or {})
+    if any(_is_credential_header(name) for name in names):
+        return True
+    for target in targets:
+        try:
+            if urlparse(target).username:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def check_credentials_over_tls(config: "BenchmarkConfig", targets: Iterable[str]) -> None:
+    """Refuse a run that would send credentials over unverified TLS (#491).
+
+    Verification stays off by default, so a run against a self-signed target
+    still works; but once a credential is in use it must be verified, or the
+    caller must opt out (``--allow-insecure-credentials``,
+    ``PYWRKR_ALLOW_INSECURE_CREDENTIALS=1`` or
+    ``SSLConfig(allow_insecure_credentials=True)``).
+
+    A step ``path`` or ``ws`` that starts with ``${`` is only known when it
+    runs, so with credentials in use it counts as possibly TLS.
+
+    Raises:
+        InsecureCredentialsError: Credentials are in use, the run uses TLS,
+            verification is off and the opt-out is not set.
+    """
+    ssl_config = config.ssl_config
+    if ssl_config.verify or ssl_config.allow_insecure_credentials:
+        return
+    targets = list(targets)
+    if not credentials_in_use(config, targets):
+        return
+    scenario = config.scenario
+    templated = scenario is not None and any(
+        isinstance(v, str) and v.startswith("${")
+        for step in scenario.steps
+        for v in (step.ws, step.path)
+    )
+    if not (run_uses_tls(targets, scenario) or templated):
+        return
+    raise InsecureCredentialsError(
+        "refusing to send credentials (basic auth, cookies, credential headers or "
+        "URL userinfo) over TLS without certificate verification: anyone on the "
+        "network path could read them. Use --ssl-verify (or PYWRKR_SSL_VERIFY=1), "
+        "optionally with --ca-bundle FILE for a private CA. For a lab target you "
+        "trust, opt out with --allow-insecure-credentials "
+        "(or PYWRKR_ALLOW_INSECURE_CREDENTIALS=1)."
+    )
 
 
 def check_ca_bundle(

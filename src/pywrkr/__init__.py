@@ -58,6 +58,7 @@ __all__ = [
     "BackendUnavailableError",
     "CABundleError",
     "HttpxBackend",
+    "InsecureCredentialsError",
     "create_backend",
     "http2_available",
     # pywrkr.compare
@@ -188,6 +189,7 @@ from pywrkr.backends import (
     BackendUnavailableError,
     CABundleError,
     HttpxBackend,
+    InsecureCredentialsError,
     create_backend,
     http2_available,
 )

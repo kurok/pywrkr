@@ -174,7 +174,7 @@ Any `Config` field works as a keyword — `headers`, `cookies`, `tags` and `ssl_
 result = pywrkr.run(url, headers={"Authorization": "Bearer …"}, tags={"env": "staging"})
 ```
 
-`run()` and `arun()` raise `CABundleError` before any request when `ssl_config.ca_bundle` cannot be used and the run would open it (verification on and an `https://` or `wss://` target or step). A scheme that comes from a template, such as `${d.url}`, is not seen, so that step is checked only when it runs.
+`run()` and `arun()` read `PYWRKR_SSL_VERIFY`, `PYWRKR_CA_BUNDLE` and `PYWRKR_ALLOW_INSECURE_CREDENTIALS` when you pass no `ssl_config`, and raise `InsecureCredentialsError` (a `ValueError`) before any request when credentials would go to an `https://` target without verification, unless `SSLConfig(allow_insecure_credentials=True)` is set. The pytest plugin calls `run()` and gets the same check. They also raise `CABundleError` before any request when `ssl_config.ca_bundle` cannot be used and the run would open it (verification on and an `https://` or `wss://` target or step). A scheme that comes from a template, such as `${d.url}`, is not seen, so that step is checked only when it runs.
 
 Nothing is printed, no signal handlers are installed, and a breached threshold comes back as a
 **verdict on the result** rather than an `exit()`:
@@ -374,7 +374,8 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
               [-A user:pass] [-C COOKIES] [--no-session-cookies]
               [--allow-partial] [--follow-redirects] [--http2]
               [-k | --keepalive | --no-keepalive] [-l] [-v VERBOSITY]
-              [--timeout TIMEOUT] [--ssl-verify] [--ca-bundle FILE]
+              [--timeout TIMEOUT] [--ssl-verify] [--allow-insecure-credentials]
+              [--ca-bundle FILE]
               [--no-read-body] [-R] [-e FILE] [-w] [--json FILE]
               [--html-report FILE] [--live] [--latency-breakdown] [--tag TAGS]
               [--otel-endpoint URL] [--prom-remote-write URL]
@@ -449,8 +450,9 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--otel-endpoint` | Export metrics to an OpenTelemetry collector (OTLP/HTTP): its base URL (`/v1/metrics` is added when the URL has no path) or the full metrics endpoint |
 | | `--prom-remote-write` | Push metrics to Prometheus Pushgateway endpoint |
 | | `--export-interval` | Stream metric snapshots every N seconds instead of only at the end (needs an export endpoint) |
-| | `--ssl-verify` / `PYWRKR_SSL_VERIFY` | Enable TLS certificate verification (default: disabled). Recommended when using `--basic-auth` or `--cookie` against `https://` targets |
-| | `--ca-bundle PATH` / `PYWRKR_CA_BUNDLE` | Path to a custom CA certificate bundle (PEM format). Used when `--ssl-verify` is enabled and the target uses a private or corporate CA |
+| | `--ssl-verify` / `PYWRKR_SSL_VERIFY` | Enable TLS certificate verification (default: disabled). Required when credentials (`--basic-auth`, `--cookie`, credential headers, URL userinfo) go to an `https://` or `wss://` target, unless `--allow-insecure-credentials` is set |
+| | `--ca-bundle PATH` / `PYWRKR_CA_BUNDLE` | Path to a custom CA certificate bundle (PEM format). Implies `--ssl-verify`. Use it when the target uses a private or corporate CA |
+| | `--allow-insecure-credentials` / `PYWRKR_ALLOW_INSECURE_CREDENTIALS` | Lab use only: send credentials over `https://`/`wss://` without certificate verification (prints a WARNING). Without it such a run exits 64 |
 
 WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocket-benchmarking), distributed options (`--master`, `--worker`, `--allow-partial`, ...) under [Distributed Mode](#distributed-mode), and autofind options under [Auto-Ramping / Step Load](#auto-ramping--step-load-autofind).
 
@@ -1299,8 +1301,8 @@ that poison whatever you measure next. That teardown is deliberately excluded fr
 duration: waiting on an unresponsive peer is not load, and counting it would deflate every rate
 derived from it.
 
-`wss://` uses the same TLS settings as `https://` — `--ssl-verify` and `--ca-bundle` behave
-identically. That holds for a `wss:` step inside a scenario too: the step's own scheme decides, so
+`wss://` uses the same TLS settings as `https://` — `--ssl-verify`, `--ca-bundle` and the
+credentials rule below behave identically. That holds for a `wss:` step inside a scenario too: the step's own scheme decides, so
 a `wss://` step under an `http://` base URL still gets those options rather than the base URL's.
 
 #### Mixed HTTP + WebSocket scenarios
@@ -2356,7 +2358,9 @@ pywrkr https://internal.corp.example.com/api/health \
   --duration 60
 ```
 
-The same options are available via environment variables: `PYWRKR_SSL_VERIFY=true` and `PYWRKR_CA_BUNDLE=/path/to/ca.pem`.
+The same options are available via environment variables: `PYWRKR_SSL_VERIFY=true`, `PYWRKR_CA_BUNDLE=/path/to/ca.pem` and `PYWRKR_ALLOW_INSECURE_CREDENTIALS=1`.
+
+**Credentials are never sent over unverified TLS by accident.** Verification stays off by default, but a run that would send Basic auth (`-A`), cookies (`-C`), a credential header (a name containing `auth`, `token`, `api-key`, `secret` or `cookie`, on the command line or in a scenario step) or URL userinfo to an `https://` or `wss://` target without verification is refused: pywrkr prints an error and exits 64 before any request. Fix it with `--ssl-verify` (or `PYWRKR_SSL_VERIFY=1`), optionally with `--ca-bundle FILE` for a private CA. For a lab target you trust, opt out with `--allow-insecure-credentials` or `PYWRKR_ALLOW_INSECURE_CREDENTIALS=1`; a WARNING is then printed. The check is name-based: it looks at header names, cookies, `-A` and URL userinfo, and does not inspect request bodies. A scenario step whose `path` or `ws` starts with a template (`${...}`) may turn out to be TLS, so it counts as TLS when credentials are in use. A bare `--ca-bundle` (or `PYWRKR_CA_BUNDLE`) turns verification on; `PYWRKR_CA_BUNDLE` together with `PYWRKR_SSL_VERIFY=0` is a contradiction and exits 64, while `--ca-bundle` on the command line wins over `PYWRKR_SSL_VERIFY=0`. In a distributed run the master makes the check, workers use the master's setting, and a worker frame without `verify` means on.
 
 A bad bundle is reported before the run starts when verification is on and a target or scenario step is `https://` or `wss://`. A step whose scheme comes from a template (`${d.url}`) is not seen, so it is checked only when it runs.
 
