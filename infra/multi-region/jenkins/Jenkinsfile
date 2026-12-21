@@ -48,6 +48,11 @@ pipeline {
         // table as the single-region pipeline, under a key per environment.
         TF_STATE_BUCKET = 'pywrkr-terraform-state'
         TF_LOCK_TABLE   = 'pywrkr-terraform-locks'
+        // Internal hosts that TARGET_URL, OTEL_ENDPOINT and PROM_REMOTE_WRITE may
+        // name (#484): comma-separated, exact host names. Every other target must
+        // resolve to public addresses only. Set here, never as a build parameter:
+        // the build user must not be able to widen it.
+        INTERNAL_TARGET_HOSTS = ''
     }
 
     stages {
@@ -59,6 +64,15 @@ pipeline {
 
         stage('Validate Parameters') {
             steps {
+                // Everything free-text is checked by a script with unit tests, before
+                // any AWS call. Jenkins exports the parameters as environment
+                // variables, so none of them is part of this script text.
+                script {
+                    def rc = sh(script: 'python3 infra/multi-region/jenkins/validate_parameters.py', returnStatus: true)
+                    if (rc != 0) {
+                        error('Build parameters rejected (see the lines above, each starts with the parameter name).')
+                    }
+                }
                 script {
                     // ENVIRONMENT names the state key and every resource, and these
                     // values are interpolated into shell commands: allow only plain values.
@@ -94,33 +108,10 @@ pipeline {
                         error("No worker secret in ${missing} as a SecureString under the aws/ssm key: create /${PROJECT_NAME}-${params.ENVIRONMENT}-<region code>/pywrkr/worker-secret in each (see infra/multi-region/README.md)")
                     }
                     def regions = params.AWS_REGIONS.split(',').collect { it.trim() }
+                    // The caps and the production confirmation are checked by
+                    // validate_parameters.py above; these two only feed the log line.
                     def workerCount = params.WORKER_COUNT_PER_REGION.toInteger()
-                    def maxWorkers = 10
-
-                    // Safety: production target confirmation
-                    def targetUrl = params.TARGET_URL
-                    def isInternal = targetUrl.contains('localhost') ||
-                                     targetUrl.contains('127.0.0.1') ||
-                                     targetUrl.contains('10.') ||
-                                     targetUrl.contains('172.16.') ||
-                                     targetUrl.contains('192.168.') ||
-                                     targetUrl.contains('.internal') ||
-                                     targetUrl.contains('example.com')
-
-                    if (!isInternal && params.CONFIRM_PRODUCTION_TARGET != 'yes') {
-                        error("Target URL '${targetUrl}' appears to be a production endpoint. Set CONFIRM_PRODUCTION_TARGET=yes to proceed.")
-                    }
-
-                    // Safety: max workers
-                    if (workerCount > maxWorkers) {
-                        error("WORKER_COUNT_PER_REGION (${workerCount}) exceeds maximum (${maxWorkers})")
-                    }
-
-                    // Safety: max duration
                     def durationSec = params.TEST_DURATION.toInteger()
-                    if (durationSec > 300) {
-                        error("TEST_DURATION (${durationSec}s) exceeds maximum (300s). Increase max_duration_seconds if needed.")
-                    }
 
                     env.REGIONS_LIST = params.AWS_REGIONS
                     env.REGION_COUNT = regions.size().toString()
@@ -200,52 +191,59 @@ pipeline {
             steps {
                 script {
                     def regions = params.AWS_REGIONS.split(',').collect { it.trim() }
-                    def workerCount = params.WORKER_COUNT_PER_REGION.toInteger()
-                    def thresholdList = params.THRESHOLDS ? params.THRESHOLDS.split(',').collect { "\"${it.trim()}\"" }.join(', ') : ''
+                    def cidrIndex = ['us-east-1': 1, 'eu-west-1': 2, 'ap-southeast-1': 3]
 
-                    // Generate terraform.auto.tfvars
-                    def regionsBlock = regions.collect { region ->
-                        def cidrIndex = ['us-east-1': 1, 'eu-west-1': 2, 'ap-southeast-1': 3]
+                    // JSON, not HCL text (#484): a quote or newline in a parameter
+                    // cannot add or replace a Terraform variable. The values were
+                    // checked by validate_parameters.py; this is the second barrier.
+                    def regionMap = [:]
+                    regions.each { region ->
                         def idx = cidrIndex.getOrDefault(region, regions.indexOf(region) + 1)
-                        """  "${region}" = {
-    enabled       = true
-    vpc_cidr      = "10.${idx}.0.0/16"
-    az_count      = 2
-    worker_count  = ${workerCount}
-    master_cpu    = ${params.MASTER_CPU}
-    master_memory = ${params.MASTER_MEMORY}
-    worker_cpu    = ${params.WORKER_CPU}
-    worker_memory = ${params.WORKER_MEMORY}
-  }"""
-                    }.join('\n')
-
-                    def tfvars = """
-project_name       = "${PROJECT_NAME}"
-environment        = "${params.ENVIRONMENT}"
-home_region        = "${HOME_REGION}"
-egress_mode        = "${params.EGRESS_MODE}"
-target_url         = "${params.TARGET_URL}"
-test_duration      = ${params.TEST_DURATION}
-users              = ${params.USERS}
-connections        = ${params.CONNECTIONS}
-rate               = ${params.RATE}
-thresholds         = [${thresholdList}]
-scenario_file      = "${params.SCENARIO_FILE}"
-image_tag          = "${params.IMAGE_TAG}"
-otel_endpoint      = "${params.OTEL_ENDPOINT}"
-prom_remote_write  = "${params.PROM_REMOTE_WRITE}"
-confirm_production = "${params.CONFIRM_PRODUCTION_TARGET}"
-
-regions = {
-${regionsBlock}
-}
-
-tags = {
-  jenkins_build = "${env.BUILD_NUMBER}"
-  jenkins_job   = "${env.JOB_NAME}"
-}
-"""
-                    writeFile file: "${TF_DIR}/jenkins.auto.tfvars", text: tfvars
+                        regionMap[region.toString()] = [
+                            enabled:       true,
+                            vpc_cidr:      "10.${idx}.0.0/16".toString(),
+                            az_count:      2,
+                            worker_count:  params.WORKER_COUNT_PER_REGION.toInteger(),
+                            master_cpu:    params.MASTER_CPU.toInteger(),
+                            master_memory: params.MASTER_MEMORY.toInteger(),
+                            worker_cpu:    params.WORKER_CPU.toInteger(),
+                            worker_memory: params.WORKER_MEMORY.toInteger(),
+                        ]
+                    }
+                    // False only when the TARGET_URL host is in INTERNAL_TARGET_HOSTS.
+                    // Anything but a plain 'false' keeps the guard on.
+                    def denyPrivate = sh(script: 'python3 infra/multi-region/jenkins/validate_parameters.py --deny-private-targets', returnStdout: true).trim() != 'false'
+                    def tfvars = [
+                        project_name:       PROJECT_NAME.toString(),
+                        environment:        params.ENVIRONMENT.toString(),
+                        home_region:        HOME_REGION.toString(),
+                        egress_mode:        params.EGRESS_MODE.toString(),
+                        target_url:         params.TARGET_URL.toString(),
+                        test_duration:      params.TEST_DURATION.toInteger(),
+                        users:              params.USERS.toInteger(),
+                        connections:        params.CONNECTIONS.toInteger(),
+                        rate:               params.RATE.toInteger(),
+                        thresholds:         (params.THRESHOLDS ?: '').split(',').collect { it.trim().toString() }.findAll { it },
+                        scenario_file:      params.SCENARIO_FILE.toString(),
+                        image_tag:          params.IMAGE_TAG.toString(),
+                        otel_endpoint:      params.OTEL_ENDPOINT.toString(),
+                        prom_remote_write:  params.PROM_REMOTE_WRITE.toString(),
+                        confirm_production: params.CONFIRM_PRODUCTION_TARGET.toString(),
+                        deny_private_targets: denyPrivate,
+                        regions:            regionMap,
+                        tags: [
+                            jenkins_build: env.BUILD_NUMBER.toString(),
+                            jenkins_job:   env.JOB_NAME.toString(),
+                        ],
+                    ]
+                    // A file from before #484 would be loaded too: Terraform reads
+                    // every *.auto.tfvars and *.auto.tfvars.json.
+                    sh 'rm -f "$TF_DIR/jenkins.auto.tfvars"'
+                    writeFile(
+                        file: "${TF_DIR}/jenkins.auto.tfvars.json",
+                        text: groovy.json.JsonOutput.prettyPrint(
+                                  groovy.json.JsonOutput.toJson(tfvars)),
+                    )
 
                     dir(TF_DIR) {
                         // A workspace from before #315 can still hold local state for
@@ -427,7 +425,7 @@ tags = {
             }
             script {
                 // The state lives in S3, so nothing here is needed after the run:
-                // drop the plan, the generated tfvars and the provider cache. A
+                // drop the plan, the generated tfvars (JSON) and the provider cache. A
                 // local state file left behind (a migration that did not happen)
                 // is the only record of what it describes: keep it.
                 if (fileExists('infra/multi-region/terraform/terraform.tfstate')) {

@@ -155,6 +155,7 @@ module "master" {
   pywrkr_tags           = var.pywrkr_tags
   otel_endpoint         = var.otel_endpoint
   prom_remote_write     = var.prom_remote_write
+  deny_private_targets  = var.deny_private_targets
   worker_secret_arn     = data.aws_ssm_parameter.worker_secret.arn
   worker_secret_version = data.aws_ssm_parameter.worker_secret.version
   tags                  = var.tags
@@ -163,14 +164,15 @@ module "master" {
 module "workers" {
   source = "../pywrkr-worker"
 
-  name_prefix        = var.name_prefix
-  cluster_id         = module.ecs_cluster.cluster_id
-  image              = var.image
-  cpu                = var.worker_cpu
-  memory             = var.worker_memory
-  execution_role_arn = module.iam.execution_role_arn
-  task_role_arn      = module.iam.task_role_arn
-  worker_count       = var.worker_count
+  name_prefix          = var.name_prefix
+  cluster_id           = module.ecs_cluster.cluster_id
+  image                = var.image
+  cpu                  = var.worker_cpu
+  memory               = var.worker_memory
+  execution_role_arn   = module.iam.execution_role_arn
+  task_role_arn        = module.iam.task_role_arn
+  worker_count         = var.worker_count
+  deny_private_targets = var.deny_private_targets
   worker_subnet_ids = (
     var.egress_mode == "nat_eip"
     ? module.network.worker_subnet_ids

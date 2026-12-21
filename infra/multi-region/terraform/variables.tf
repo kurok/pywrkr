@@ -114,6 +114,11 @@ variable "test_duration" {
   description = "Test duration in seconds, passed to pywrkr -d flag as a float"
   type        = number
   default     = 60
+
+  validation {
+    condition     = var.test_duration > 0 && var.test_duration <= var.max_duration_seconds
+    error_message = "test_duration must be greater than 0 and at most max_duration_seconds."
+  }
 }
 
 variable "users" {
@@ -212,6 +217,12 @@ variable "confirm_production" {
   description = "Must be 'yes' to target non-internal URLs. Safety gate to prevent accidental production load."
   type        = string
   default     = "no"
+}
+
+variable "deny_private_targets" {
+  description = "Make the master and worker tasks refuse to connect to non-public addresses (PYWRKR_DENY_PRIVATE_TARGETS), whatever DNS answers when the task runs. Jenkins sets false only when the TARGET_URL host is in INTERNAL_TARGET_HOSTS. An IMAGE_TAG older than the release with this setting ignores it."
+  type        = bool
+  default     = true
 }
 
 variable "max_duration_seconds" {
