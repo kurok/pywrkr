@@ -415,3 +415,57 @@ def test_removed_lines_are_clean(fmt: str, capsys: pytest.CaptureFixture) -> Non
     assert_clean(err)
     assert not any(line.startswith("::error") for line in err.splitlines())
     assert "\\x1b[2K" in out.getvalue()
+
+
+# --- review follow-ups -------------------------------------------------------------------
+
+
+def test_safe_text_short_limits_never_exceed_the_limit() -> None:
+    assert safe_text("abcdef", 2) == "ab"
+    assert safe_text("abcdef", 0) == ""
+    assert safe_text("abcdef", 3) == "abc"
+    assert safe_text("abcdef", 4) == "a..."
+
+
+def test_safe_text_does_not_cut_inside_an_escape() -> None:
+    out = safe_text("a" * 496 + "\x1b" + "x", max_length=500)
+    assert out == "a" * 496 + "..."
+    assert len(out) <= 500
+    out = safe_text("a" * 496 + "\n" + "xyz", max_length=500)
+    assert out == "a" * 496 + "..."
+    assert safe_text("a" * 494 + "\u202e" + "xyz", max_length=500).endswith("a...")
+
+
+def test_exporter_log_filter_escapes_the_message() -> None:
+    from pywrkr.reporting import _RedactUrlsFilter
+
+    record = logging.LogRecord(
+        "opentelemetry.exporter", logging.ERROR, __file__, 1,
+        "Failed to export metrics batch code: %s, reason: %s", (400, "Bad\x1b[2K\x9b"), None,
+    )  # fmt: skip
+    assert _RedactUrlsFilter().filter(record) is True
+    text = record.getMessage()
+    assert_clean(text)
+    assert "Bad\\x1b[2K\\x9b" in text
+
+
+def test_worker_reported_http_versions_are_clean() -> None:
+    from pywrkr.distributed import _deserialize_stats
+    from pywrkr.reporting import _format_http_versions
+
+    payload = WorkerStats()
+    data = {"total_requests": 1, "http_versions": {"1.1\x1b[2J\u202e": 1}}
+    try:
+        stats = _deserialize_stats(data)
+    except ValueError:  # the payload needs more fields: build it from a real one
+        from pywrkr.distributed import _serialize_stats
+
+        raw = _serialize_stats(payload)
+        raw["http_versions"] = data["http_versions"]
+        stats = _deserialize_stats(raw)
+    assert any(not k.isprintable() for k in stats.http_versions)
+    assert_clean(_format_http_versions(stats.http_versions))
+    config = BenchmarkConfig(url="http://127.0.0.1:9/", duration=1.0, http2=True)
+    out = io.StringIO()
+    _print_console_results(stats, 1.0, 1, time.monotonic(), config, file=out)
+    assert_clean(out.getvalue())

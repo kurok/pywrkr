@@ -320,7 +320,7 @@ def _format_success_rate(stats: "WorkerStats") -> str | None:
 
 def _format_http_versions(http_versions: "Mapping[str, int]") -> str:
     """``1.1: 1,990, 2: 10``, in version order."""
-    return ", ".join(f"{ver}: {n:,}" for ver, n in sorted(http_versions.items()))
+    return ", ".join(f"{safe_text(ver)}: {n:,}" for ver, n in sorted(http_versions.items()))
 
 
 def _format_wire_bytes(stats: WorkerStats) -> str:
@@ -2300,7 +2300,7 @@ class _RedactUrlsFilter(logging.Filter):
         """
         try:
             message = record.getMessage()
-            redacted = _redact_urls(message)
+            redacted = safe_text(_redact_urls(message))
             if redacted != message:
                 record.msg, record.args = redacted, None
         except Exception:
@@ -3221,7 +3221,7 @@ def _print_console_results(
         total_versioned = sum(stats.http_versions.values()) or 1
         for version, count in sorted(stats.http_versions.items()):
             pct = count / total_versioned * 100
-            print(f"    HTTP/{version}: {count:>10,} ({pct:5.1f}%)", file=out)
+            print(f"    HTTP/{safe_text(version)}: {count:>10,} ({pct:5.1f}%)", file=out)
         fallback = sum(c for v, c in stats.http_versions.items() if v != "2")
         if config.http2 and fallback:
             print(
