@@ -35,6 +35,7 @@ from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
 from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +183,7 @@ class ImportReport:
             lines.append("")
             lines.append("Skipped:")
             lines.extend(f"  - {reason}" for reason in self.skipped)
-        return lines
+        return [safe_text(line) for line in lines]
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +313,7 @@ def _fetch_remote(
     import urllib.error
     import urllib.request
 
-    shown = loggable_url(url)
+    shown = safe_text(loggable_url(url))
     try:
         is_https = urlparse(url).scheme == "https"
     except ValueError:
@@ -368,12 +369,12 @@ def _fetch_remote(
                 f"{shown}: too many redirects (more than {_MAX_SPEC_REDIRECTS}) "
                 f"or a redirect that cannot be followed (HTTP {e.code})"
             ) from None
-        message = f"{shown}: server returned {e.code} {e.reason}"
+        message = f"{shown}: server returned {e.code} {safe_text(e.reason, max_length=200)}"
         if e.code >= 500:
             raise SpecFetchError(message) from None
         raise SpecError(message) from None
     except urllib.error.URLError as e:
-        message = f"{shown}: could not fetch the spec: {e}"
+        message = f"{shown}: could not fetch the spec: {safe_text(str(e))}"
         if isinstance(e.reason, ssl_module.SSLCertVerificationError):
             message += ". Use --ca-bundle FILE to trust a private CA."
         raise SpecFetchError(message) from None
@@ -381,9 +382,9 @@ def _fetch_remote(
         # The exception text can quote the URL (InvalidURL), so name the type only.
         raise SpecFetchError(f"{shown}: could not fetch the spec: {type(e).__name__}") from None
     except OSError as e:
-        raise SpecFetchError(f"{shown}: could not fetch the spec: {e}") from None
+        raise SpecFetchError(f"{shown}: could not fetch the spec: {safe_text(str(e))}") from None
     except ValueError as e:
-        raise SpecError(f"{shown}: could not fetch the spec: {e}") from None
+        raise SpecError(f"{shown}: could not fetch the spec: {safe_text(str(e))}") from None
 
 
 def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
@@ -421,7 +422,8 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
 
     if "swagger" in spec and "openapi" not in spec:
         raise SpecError(
-            f"{origin}: this is Swagger {spec['swagger']}, which pywrkr does not read. "
+            f"{origin}: this is Swagger {safe_text(spec['swagger'], max_length=40)}, "
+            "which pywrkr does not read. "
             "Convert it to OpenAPI 3 first (e.g. with swagger2openapi or the "
             "editor.swagger.io converter) and import the result."
         )
@@ -431,7 +433,10 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
             f"{origin}: no `openapi` version field. This does not look like an OpenAPI document."
         )
     if not version.startswith("3."):
-        raise SpecError(f"{origin}: OpenAPI {version} is not supported; pywrkr reads 3.0 and 3.1")
+        raise SpecError(
+            f"{origin}: OpenAPI {safe_text(version, max_length=40)} is not supported; "
+            "pywrkr reads 3.0 and 3.1"
+        )
     if not isinstance(spec.get("paths"), dict):
         raise SpecError(f"{origin}: no `paths` object, so there is nothing to generate")
     return spec
