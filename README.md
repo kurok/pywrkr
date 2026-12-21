@@ -2023,6 +2023,12 @@ pywrkr --prom-remote-write http://pushgateway:9091 \
 
 Uses stdlib `urllib` — no extra dependencies. Pushes metrics in Prometheus text format to `{endpoint}/metrics/job/pywrkr`.
 
+The endpoint may carry credentials as `http://user:password@pushgateway:9091` (percent-encode special
+characters); they are sent as HTTP Basic authentication and are removed from logs, `--json`, HTML
+reports and summaries, including any value in the endpoint's query string. Both `--otel-endpoint`
+and `--prom-remote-write` are checked at startup: an endpoint with a scheme other than http or
+https, no host, or whitespace in it exits 64 before the run starts.
+
 #### Live streaming during the run (`--export-interval`)
 
 By default metrics are pushed **once, at the end**. For the runs where observability matters most
