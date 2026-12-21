@@ -199,6 +199,27 @@ def test_literal_host_changing_path_is_refused_at_load(tmp_path: Path) -> None:
         assert bad not in str(excinfo.value)
 
 
+def test_literal_prefix_before_placeholder_is_refused_at_load(tmp_path: Path) -> None:
+    for bad in ("@evil.test/${id}", "api/${id}"):
+        path = tmp_path / "s.json"
+        path.write_text(json.dumps({"name": "s", "steps": [{"path": bad}]}))
+        with pytest.raises(ValueError, match="must start with"):
+            load_scenario(str(path))
+        config = BenchmarkConfig(
+            url="http://10.0.0.1", scenario=Scenario(steps=[ScenarioStep(path=bad)]), _quiet=True
+        )
+        with pytest.raises(ValueError, match="must start with"):
+            check_scenario_steps(config)
+    for good in ("${next}", "/a/${id}"):
+        path = tmp_path / "s.json"
+        path.write_text(json.dumps({"name": "s", "steps": [{"path": good}]}))
+        load_scenario(str(path))
+        config = BenchmarkConfig(
+            url="http://10.0.0.1", scenario=Scenario(steps=[ScenarioStep(path=good)]), _quiet=True
+        )
+        check_scenario_steps(config)
+
+
 def test_same_origin_paths_still_work(tmp_path: Path) -> None:
     for path in ("", "/a", "?q=1", "/a/${id}"):
         servers = Servers(["7"])

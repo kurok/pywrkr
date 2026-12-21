@@ -1385,9 +1385,10 @@ async def scenario_worker(
                     try:
                         request_url = make_url(f"{base_url}{step_path}", config.random_param)
                     except ValueError:
-                        # urlsplit refuses some rendered values (an unbalanced
-                        # "["). Count it rather than end the virtual user. The
-                        # message is not kept: it can quote the value.
+                        # Defensive guard: the same-origin check above makes this
+                        # unreachable in normal use. urlsplit refuses some rendered
+                        # values (an unbalanced "["). Count it rather than end the
+                        # virtual user. The message is not kept: it can quote the value.
                         _record_unsendable_step(
                             stats, step_name, "InvalidURL", "the request URL is not valid", user_id
                         )
