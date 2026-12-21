@@ -34,7 +34,16 @@ updates:
   # the build-provenance attestation mean anything -- and what makes it go
   # stale silently without something watching it.
   - package-ecosystem: "docker"
-    directory: "/"
+    # The multi-region image (#532) pins the same base by digest. Both files
+    # are updated in one pull request: the images must share one base, and a
+    # PR for one alone would fail tests/test_docker_pinned_deps.py.
+    directories:
+      - "/"
+      - "/infra/multi-region"
+    groups:
+      python-base:
+        patterns:
+          - "python"
     schedule:
       interval: "weekly"
     commit-message:

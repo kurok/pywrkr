@@ -10,6 +10,7 @@ and the committed requirements file consistent with ``pyproject.toml``.
 from __future__ import annotations
 
 import re
+import subprocess
 from importlib.metadata import PackageNotFoundError, requires
 from pathlib import Path
 
@@ -26,6 +27,55 @@ REQUIREMENTS = ROOT / "requirements-image.txt"
 BUILD_REQUIREMENTS = "requirements-build.txt"
 SOURCE = ROOT / "requirements-image.in"
 WORKFLOW = ROOT / ".github" / "workflows" / "docker-publish.yml"
+
+_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    ".tox",
+    ".terraform",
+    ".claude",
+    "build",
+    "dist",
+}
+
+
+def _is_dockerfile(name: str) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return (base == "Dockerfile" or base.startswith("Dockerfile.")) and not base.endswith(
+        ".dockerignore"
+    )
+
+
+def _find_dockerfiles() -> list[Path]:
+    """Every tracked Dockerfile (Dockerfile, */Dockerfile, Dockerfile.*), from git.
+
+    Without git (a source archive), a glob of the tree stands in for it.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(
+            path
+            for path in ROOT.rglob("Dockerfile*")
+            if path.is_file()
+            and _is_dockerfile(path.name)
+            and not _SKIP_DIRS & set(path.relative_to(ROOT).parts)
+        )
+    names = [n for n in out.split("\0") if n and _is_dockerfile(n)]
+    return sorted(ROOT / n for n in names if (ROOT / n).is_file())
+
+
+DOCKERFILES = _find_dockerfiles()
+EVERY_DOCKERFILE = pytest.mark.parametrize(
+    "dockerfile", DOCKERFILES, ids=lambda p: str(p.relative_to(ROOT))
+)
 
 
 def _normalize(name: str) -> str:
@@ -47,10 +97,10 @@ def _requirements() -> dict[str, str]:
     return entries
 
 
-def _stage_run_lines() -> list[list[str]]:
+def _stage_run_lines(dockerfile: Path = DOCKERFILE) -> list[list[str]]:
     """The RUN lines of each stage, in order; the last stage is the runtime."""
     stages: list[list[str]] = []
-    for line in _logical_lines(DOCKERFILE.read_text()):
+    for line in _logical_lines(dockerfile.read_text()):
         keyword = line.split(None, 1)[0].upper()
         if keyword == "FROM":
             stages.append([])
@@ -59,8 +109,8 @@ def _stage_run_lines() -> list[list[str]]:
     return stages
 
 
-def _runtime_run_lines() -> list[str]:
-    return _stage_run_lines()[-1]
+def _runtime_run_lines(dockerfile: Path = DOCKERFILE) -> list[str]:
+    return _stage_run_lines(dockerfile)[-1]
 
 
 def _commands(run_lines: list[str]) -> list[str]:
@@ -75,12 +125,12 @@ def _commands(run_lines: list[str]) -> list[str]:
 PIP_INSTALL = re.compile(r"\bpip3?\s+(install|wheel)\b")
 
 
-def _pip_installs() -> list[str]:
-    return [c for c in _commands(_runtime_run_lines()) if PIP_INSTALL.search(c)]
+def _pip_installs(dockerfile: Path = DOCKERFILE) -> list[str]:
+    return [c for c in _commands(_runtime_run_lines(dockerfile)) if PIP_INSTALL.search(c)]
 
 
-def _builder_commands() -> list[str]:
-    stages = _stage_run_lines()
+def _builder_commands(dockerfile: Path = DOCKERFILE) -> list[str]:
+    stages = _stage_run_lines(dockerfile)
     assert len(stages) >= 2, "the Dockerfile has no builder stage"
     return _commands([run for stage in stages[:-1] for run in stage])
 
@@ -304,3 +354,179 @@ def test_a_change_to_the_build_inputs_rebuilds_the_image(workflow):
 def test_the_published_image_carries_an_sbom(workflow):
     push = next(s for s in workflow["jobs"]["build-and-push"]["steps"] if s.get("id") == "push")
     assert push["with"].get("sbom") is True
+
+
+# --- Every Dockerfile in the repository (#532) ------------------------------
+#
+# The checks above read the root Dockerfile. The multi-region image
+# (infra/multi-region/Dockerfile) is built by its own pipeline and pushed to
+# ECR, and it had the weakness #503 fixed in the root one: a floating base
+# tag, an unpinned `pip install build` and an isolated build. These run the
+# same checks on every Dockerfile that a glob finds.
+
+DIGEST_BASE = re.compile(
+    r"^FROM\s+(?:--platform=\S+\s+)?\S+@sha256:[0-9a-f]{64}(\s+AS\s+\S+)?$", re.I
+)
+
+
+def test_the_glob_finds_both_dockerfiles():
+    found = {str(p.relative_to(ROOT)) for p in DOCKERFILES}
+    assert {"Dockerfile", "infra/multi-region/Dockerfile"} <= found, found
+
+
+def _from_lines(dockerfile: Path) -> list[str]:
+    return [
+        line
+        for line in _logical_lines(dockerfile.read_text())
+        if line.split(None, 1)[0].upper() == "FROM"
+    ]
+
+
+@EVERY_DOCKERFILE
+def test_every_base_image_is_pinned_by_digest(dockerfile):
+    froms = _from_lines(dockerfile)
+    assert froms, "no FROM line"
+    stage_names = set()
+    for line in froms:
+        match = re.match(r"FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?$", line, re.I)
+        assert match, line
+        if match.group(1) in stage_names:  # FROM an earlier stage
+            continue
+        assert DIGEST_BASE.match(line), f"{dockerfile.name}: base is not pinned by digest: {line}"
+        if match.group(2):
+            stage_names.add(match.group(2))
+
+
+@EVERY_DOCKERFILE
+def test_every_dockerfile_uses_the_same_base_image(dockerfile):
+    """A stable interpreter, the one the root image uses; no release candidate."""
+    root_bases = {re.search(r"FROM\s+(\S+)", line).group(1) for line in _from_lines(DOCKERFILE)}
+    assert len(root_bases) == 1
+    for line in _from_lines(dockerfile):
+        assert re.search(r"FROM\s+(\S+)", line).group(1) in root_bases, line
+        assert "-rc" not in line, line
+
+
+@EVERY_DOCKERFILE
+def test_nothing_is_installed_from_the_index_without_a_hash(dockerfile):
+    stages = _stage_run_lines(dockerfile)
+    for index, stage in enumerate(stages):
+        for command in _commands(stage):
+            assert not re.search(r"\bapk\s+add\b", command), f"unhashed index install: {command}"
+            if not PIP_INSTALL.search(command):
+                continue
+            if "/tmp/*.whl" in command or "dist/*.whl" in command:
+                # The wheel built from this checkout: no index involved.
+                assert "--no-deps" in command, command
+                assert "pip wheel" not in command, command
+                continue
+            assert "--require-hashes" in command, f"stage {index}: {command}"
+            assert "--only-binary :all:" in command, f"stage {index}: {command}"
+            assert "--no-deps" in command, f"stage {index}: {command}"
+            assert re.search(r"\s-r\s+\S+", command), f"stage {index}: {command}"
+
+
+@EVERY_DOCKERFILE
+def test_every_builder_installs_pinned_build_inputs_and_builds_offline(dockerfile):
+    stages = _stage_run_lines(dockerfile)
+    assert len(stages) >= 2, f"{dockerfile.name} has no builder stage"
+    commands = _builder_commands(dockerfile)
+    builds = _build_index(commands)
+    assert builds, "no build command found in the builder stage"
+    installs = [
+        i
+        for i, c in enumerate(commands)
+        if PIP_INSTALL.search(c) and f"-r {BUILD_REQUIREMENTS}" in c and "--require-hashes" in c
+    ]
+    assert installs, f"the builder does not install {BUILD_REQUIREMENTS} with --require-hashes"
+    assert min(installs) < min(builds)
+    for i in builds:
+        assert "--no-isolation" in commands[i] or "--no-build-isolation" in commands[i], commands[i]
+    build_runs = [
+        run
+        for stage in stages[:-1]
+        for run in stage
+        if any(BUILD_COMMAND.search(c) for c in _commands([run]))
+    ]
+    assert build_runs
+    for run in build_runs:
+        assert re.match(r"RUN\s+--network=none\s", run, re.I), run
+    assert re.search(rf"^COPY {re.escape(BUILD_REQUIREMENTS)} ", dockerfile.read_text(), re.M)
+
+
+@EVERY_DOCKERFILE
+def test_every_runtime_stage_installs_the_hashed_image_requirements(dockerfile):
+    """The runtime dependencies, including the otel extra, come from the hashed lock."""
+    from_file = [i for i in _pip_installs(dockerfile) if "-r /tmp/requirements-image.txt" in i]
+    assert len(from_file) == 1, _pip_installs(dockerfile)
+    for flag in ("--require-hashes", "--no-deps", "--only-binary :all:"):
+        assert flag in from_file[0], flag
+    assert any("pip check" in run for run in _runtime_run_lines(dockerfile))
+    assert re.search(r"^COPY requirements-image\.txt /tmp/$", dockerfile.read_text(), re.M)
+
+
+def test_the_lock_the_images_install_covers_the_otel_extra():
+    names = set(_requirements())
+    for needed in (
+        "opentelemetry-api",
+        "opentelemetry-sdk",
+        "opentelemetry-exporter-otlp-proto-http",
+    ):
+        assert needed in names, needed
+
+
+MULTI_REGION_WORKFLOW = ROOT / ".github" / "workflows" / "multi-region-image.yml"
+MULTI_REGION_DOCKERFILE = "infra/multi-region/Dockerfile"
+
+
+def test_a_pull_request_builds_the_multi_region_image_read_only():
+    workflow = yaml.safe_load(MULTI_REGION_WORKFLOW.read_text())
+    on = workflow.get("on", workflow.get(True))
+    assert set(on) == {"pull_request"}, "only a pull request builds this image"
+    for path in (
+        MULTI_REGION_DOCKERFILE,
+        BUILD_REQUIREMENTS,
+        "requirements-image.txt",
+        "src/**",
+        "pyproject.toml",
+    ):
+        assert path in on["pull_request"]["paths"], path
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert len(jobs) == 1
+    (job,) = jobs.values()
+    assert job["permissions"] == {"contents": "read"}
+    text = MULTI_REGION_WORKFLOW.read_text()
+    assert "login-action" not in text and "secrets." not in text
+    build = next(
+        s for s in job["steps"] if s.get("uses", "").startswith("docker/build-push-action@")
+    )
+    assert build["with"]["file"] == MULTI_REGION_DOCKERFILE
+    assert build["with"]["context"] == "."
+    assert build["with"]["push"] is False
+    for step in job["steps"]:
+        if "uses" in step:
+            assert re.search(r"@[0-9a-f]{40}$", step["uses"]), step["uses"]
+
+
+def test_dependabot_watches_every_dockerfile_directory():
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    watched: set[str] = set()
+    for update in config["updates"]:
+        if update["package-ecosystem"] == "docker":
+            watched.update(update.get("directories", []))
+            if "directory" in update:
+                watched.add(update["directory"])
+    for dockerfile in DOCKERFILES:
+        rel = dockerfile.parent.relative_to(ROOT).as_posix()
+        directory = "/" if rel == "." else "/" + rel
+        assert directory in watched, f"dependabot does not watch {dockerfile.relative_to(ROOT)}"
+
+
+def test_the_jenkins_pipeline_builds_the_multi_region_image_with_buildkit():
+    """RUN --network=none needs BuildKit, which a plain `docker build` may not use."""
+    jenkinsfile = (ROOT / "infra" / "multi-region" / "jenkins" / "Jenkinsfile").read_text()
+    builds = [ln for ln in jenkinsfile.splitlines() if "docker build" in ln]
+    assert builds
+    for line in builds:
+        assert "DOCKER_BUILDKIT=1 docker build" in line, line

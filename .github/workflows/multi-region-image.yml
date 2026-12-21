@@ -1,0 +1,72 @@
+name: Multi-region image build check
+
+# infra/multi-region/Dockerfile is built by the multi-region Jenkins pipeline
+# and pushed to ECR, and no other workflow builds it. This one builds it for a
+# pull request, so a change to the Dockerfile, to the files it installs from
+# (requirements-build.txt, requirements-image.txt) or to the source it packages
+# fails here and not in the pipeline (#532).
+#
+# Nothing is pushed and there is no registry login. The token is read-only, and
+# the job never runs for a push or a tag, so a pull request's Dockerfile is not
+# built while a write-scoped token is in reach (#308).
+
+on:
+  pull_request:
+    paths:
+      - "infra/multi-region/Dockerfile"
+      - "infra/multi-region/scenarios/**"
+      - "requirements-build.txt"
+      - "requirements-image.txt"
+      - "src/**"
+      - "pyproject.toml"
+      - "README.md"
+      - "LICENSE"
+      - ".dockerignore"
+      - ".github/workflows/multi-region-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-multi-region:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # The repository root is the context, as in the Jenkinsfile. The build
+      # needs BuildKit for RUN --network=none, and fails if any pip install
+      # is not covered by a hash.
+      - name: Build the multi-region image (linux/amd64)
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7
+        with:
+          context: .
+          file: infra/multi-region/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: pywrkr-multi-region:check
+
+      - name: Check the image
+        run: |
+          set -eu
+          image=pywrkr-multi-region:check
+          docker run --rm "$image" --help > /dev/null
+          docker run --rm --entrypoint python "$image" -c \
+            "import httpx, h2, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http, rich, yaml, aiohttp"
+          # As ECS runs it. The target is a closed port, so pywrkr records
+          # connection errors and exits 1 (as check-image.sh notes); it still
+          # writes its report. The `;` makes the exit status that of `test -s`,
+          # so the step fails only when no report is written.
+          docker run --rm --entrypoint sh "$image" -c \
+            'pywrkr http://127.0.0.1:1/ -n 1 --json /tmp/r.json >/dev/null; test -s /tmp/r.json'
+          docker run --rm --entrypoint ls "$image" /scenarios

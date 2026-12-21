@@ -123,7 +123,7 @@ pipeline {
         stage('Build Docker Image') {
             steps {
                 script {
-                    sh "docker build -f ${DOCKER_DIR}/Dockerfile -t ${PROJECT_NAME}:${params.IMAGE_TAG} ."
+                    sh "DOCKER_BUILDKIT=1 docker build -f ${DOCKER_DIR}/Dockerfile -t ${PROJECT_NAME}:${params.IMAGE_TAG} ."
                 }
             }
         }
