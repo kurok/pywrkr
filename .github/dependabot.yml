@@ -42,3 +42,16 @@ updates:
     labels:
       - "dependencies"
     open-pull-requests-limit: 5
+
+  # The multi-region image (#532) pins its base image by digest as well. The
+  # Dockerfile is built from the repository root, but Dependabot reads the
+  # FROM lines from the directory that holds it.
+  - package-ecosystem: "docker"
+    directory: "/infra/multi-region"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "fix(deps)"
+    labels:
+      - "dependencies"
+    open-pull-requests-limit: 5

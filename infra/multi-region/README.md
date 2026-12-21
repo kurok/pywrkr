@@ -285,6 +285,12 @@ docker build -t pywrkr:v1.0 -f infra/multi-region/Dockerfile .
 # Push to home region ECR — ECR replication handles the rest
 ```
 
+The build needs BuildKit (the default in current Docker) and the repository root as the context. The
+image is pinned: the base is `python:3.13-alpine` by digest, and every Python package comes from
+`requirements-build.txt` (builder) or `requirements-image.txt` (runtime) with a version and a hash, so
+the same commit gives the same dependencies. A pull request that changes the Dockerfile, those files,
+`src/` or `pyproject.toml` builds the image in the `multi-region-image` workflow.
+
 **3. Wait for ECR replication** (usually under 60 seconds):
 
 ```bash
