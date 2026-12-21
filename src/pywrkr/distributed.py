@@ -310,8 +310,10 @@ def check_worker_target(config: BenchmarkConfig) -> None:
       rendered, so its scheme is left to the WebSocket client.
     * ``otel_endpoint`` and ``prom_remote_write``, when set, must be http(s).
 
-    A link-local or instance-metadata host in any of these, or in an HTTP
-    step that changes the host (``@169.254.169.254/...``), is allowed but
+    * An HTTP step path must start with ``/``, ``?`` or ``#`` when it is
+      literal, so a step cannot move a request to another host (#493).
+
+    A link-local or instance-metadata host in any of these is allowed but
     logged: the master chose it, not this host. The host itself is not
     restricted -- the master picks the target anyway; the secret, or a
     loopback master, is what makes that master trusted.
@@ -334,14 +336,9 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     # would open it: a TLS target or scenario step with verification on.
     check_ca_bundle(config.ssl_config, [config.url], config.scenario, "ca_bundle from master")
     if config.scenario is not None:
-        base = urlparse(config.url)
         for i, step in enumerate(config.scenario.steps, 1):
             if step.ws is not None:
                 _warn_if_link_local(step.path, f"scenario step {i} URL")
-            elif "${" not in step.path:
-                _warn_if_link_local(
-                    f"{base.scheme}://{base.netloc}{step.path}", f"scenario step {i} URL"
-                )
     for name in ("otel_endpoint", "prom_remote_write"):
         endpoint = getattr(config, name)
         if endpoint:

@@ -1119,7 +1119,7 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
         with self.assertNoLogs("pywrkr.distributed", level="WARNING"):
             check_worker_target(cfg)
 
-    def test_host_changing_step_to_metadata_is_logged(self):
+    def test_host_changing_step_to_metadata_is_refused(self):
         from pywrkr.config import Scenario, ScenarioStep
 
         cfg = pywrkr.BenchmarkConfig(
@@ -1127,7 +1127,7 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
             scenario=Scenario(steps=[ScenarioStep(path="@169.254.169.254/latest/")]),
             _quiet=True,
         )
-        with self.assertLogs("pywrkr.distributed", level="WARNING"):
+        with self.assertRaises(ValueError):
             check_worker_target(cfg)
 
     def test_link_local_and_metadata_hosts_are_logged(self):

@@ -301,6 +301,16 @@ def validate_target_url(url: object, *, allow_ws: bool = False, context: str = "
         raise ValueError(f"URL{context} has an invalid port: port must be 1-65535")
 
 
+def is_same_origin_path(path: str) -> bool:
+    """True if *path* cannot change the authority of ``scheme://netloc`` it follows.
+
+    Text after a leading ``/``, ``?`` or ``#`` stays in the path, query or
+    fragment; anything else (``@host``, ``.host``, ``:port``, more port digits)
+    would extend or replace the host.
+    """
+    return path == "" or path[0] in "/?#"
+
+
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     """Refuse a scenario step whose path or ``ws`` URL pywrkr will not use.
 
@@ -310,7 +320,9 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
 
     Raises:
         ValueError: A step path is not a string, a ``ws`` step names a different
-            path, or a path has a bad scheme or a whitespace or control character.
+            path, a path has a bad scheme or a whitespace or control character,
+            or a literal HTTP step path does not start with ``/``, ``?`` or
+            ``#`` (it would change the target host).
     """
     if config.scenario is None:
         return
@@ -325,6 +337,8 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
                 check_url_scheme(step.path, f" in scenario step {i}{context}", WS_SCHEMES)
         elif "${" not in step.path:
             check_url_chars(step.path, f" in scenario step {i} path{context}")
+            if not is_same_origin_path(step.path):
+                raise ValueError(f"Scenario step {i} path{context} must start with '/', '?' or '#'")
 
 
 T = TypeVar("T")
@@ -1605,6 +1619,8 @@ def load_scenario(path: str) -> Scenario:
     for i, step in enumerate(steps, 1):
         if isinstance(step.path, str) and "${" not in step.path:
             check_url_chars(step.path, f" in scenario step {i} path")
+            if not step.is_websocket and not is_same_origin_path(step.path):
+                raise ValueError(f"Scenario step {i} path must start with '/', '?' or '#'")
 
     feeders = parse_data_spec(data.get("data"), os.path.dirname(os.path.abspath(path)))
     # Not strict about unknown data sets yet: --data may still supply one.

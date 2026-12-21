@@ -757,6 +757,15 @@ Each step takes a `path`, plus optional `method`, `headers`, `body`, `think_time
 `assert_status`, and `assert_body_contains`. The target host comes from the positional URL, or
 from the scenario's own `base_url` when no URL is given.
 
+**Step paths stay on the target host.** A step `path` is appended to `scheme://host[:port]`, so an
+HTTP step's path must be empty or start with `/`, `?` or `#`. A literal path that does not (for
+example `@10.0.0.5/x`) is refused when the scenario loads (exit 64). A path built from `${...}`
+is checked after substitution: a value that would change the host, such as one an earlier step
+extracted from a response or one read from a data file, is counted as a `StepPathError` for that
+step, the iteration ends, and the virtual user carries on with its next iteration. The value is
+not written to the log or the report. A full URL in a path never worked and is refused too. `ws:`
+steps carry an absolute URL by design and are not affected.
+
 #### Step assertions
 
 `assert_status` alone lets a load test pass while the API returns well-formed garbage. Each step
@@ -898,7 +907,8 @@ deep in a large JSON response.
 
 **Where `${var}` works:** the step `path`, header names and values, and the `body` — including
 inside nested JSON object/array bodies. Values are inserted verbatim, so URL-encode anything that
-needs it on the server side. `${...}` is the entire template language: no expressions, no logic.
+needs it on the server side; a path that begins with a placeholder must render to a value starting
+with `/`, `?` or `#`. `${...}` is the entire template language: no expressions, no logic.
 
 **Variable scope:** each virtual user has its own variable set, cleared at the start of every
 iteration. Users never see each other's tokens, and every iteration starts from the same known

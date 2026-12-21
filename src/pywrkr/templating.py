@@ -45,6 +45,7 @@ __all__ = [
     "ON_TEMPLATE_ERROR_CHOICES",
     "ExtractError",
     "Extractor",
+    "StepPathError",
     "TemplateError",
     "TemplateFunctions",
     "apply_extractors",
@@ -117,6 +118,23 @@ class HeaderInjectionError(Exception):
         self.header = header
         #: The header name as written in the scenario, for error_types bookkeeping.
         self.template = header if template is None else template
+
+
+class StepPathError(Exception):
+    """Raised when a rendered HTTP step path would change the target host.
+
+    The path is appended to ``scheme://host[:port]``, so a value that does not
+    start with ``/``, ``?`` or ``#`` (``@other.host/x``, ``.other.host/x``, digits
+    that extend the port) moves the request, and the run's credentials, to
+    another authority. The rendered value can hold a token or text a server
+    chose, so the message and the error key never include it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "rendered path must be empty or start with '/', '?' or '#'; "
+            "it would change the target host"
+        )
 
 
 def is_valid_var_name(name: object) -> bool:

@@ -34,6 +34,7 @@ from pywrkr.config import (
     count_content_encoding,
     default_step_name,
     fit_rps_per_second,
+    is_same_origin_path,
     loggable_url,
     merge_stats,
     normalize_content_encoding,
@@ -74,6 +75,7 @@ from pywrkr.reporting import (
 from pywrkr.streaming import Snapshot, StreamingExporter
 from pywrkr.templating import (
     HeaderInjectionError,
+    StepPathError,
     TemplateError,
     TemplateFunctions,
     apply_extractors,
@@ -1017,6 +1019,25 @@ def _prepare_step_body(step_body, headers: dict) -> bytes | None:
     return step_body
 
 
+def _record_unsendable_step(
+    stats: WorkerStats, step_name: str, key: str, reason: object, user_id: int
+) -> None:
+    """Count one step that was never sent, and log the first of each *key*.
+
+    The error key is fixed and the reason must not quote rendered text, so a
+    token in a path cannot reach error_types, the log or a report.
+    """
+    stats.total_requests += 1
+    _record_step_request(stats, step_name)
+    _record_step_error(stats, step_name)
+    stats.error_types[key] += 1
+    stats.errors += 1
+    if stats.error_types[key] == 1:
+        logger.warning(
+            "Scenario user %d step '%s': %s", user_id, safe_text(step_name), safe_text(reason)
+        )
+
+
 def _render_step(
     step,
     base_headers: dict[str, str],
@@ -1039,8 +1060,13 @@ def _render_step(
             False.
         HeaderInjectionError: A rendered header name or value carries a control
             character.
+        StepPathError: An HTTP step's rendered path would change the target
+            host (it does not start with ``/``, ``?`` or ``#``). The value is
+            not in the message.
     """
     path = substitute(step.path, variables, keep_literal, rows, functions)
+    if not step.is_websocket and not is_same_origin_path(path):
+        raise StepPathError()
 
     headers = dict(base_headers)
     for key, value in step.headers.items():
@@ -1287,6 +1313,15 @@ async def scenario_worker(
                             )
                         iteration_aborted = True
                         break
+                    except StepPathError as exc:
+                        # The rendered path would move the request to another
+                        # host. Same handling as a header injection: one
+                        # counted error, the iteration ends, the user lives on.
+                        # The key is fixed: the value may hold a token.
+                        _record_unsendable_step(stats, step_name, "StepPathError", exc, user_id)
+                        interval_count += 1
+                        iteration_aborted = True
+                        break
 
                     if step.is_websocket:
                         # A ws: step carries an absolute URL, so it does not get
@@ -1347,7 +1382,18 @@ async def scenario_worker(
                             return
                         continue
 
-                    request_url = make_url(f"{base_url}{step_path}", config.random_param)
+                    try:
+                        request_url = make_url(f"{base_url}{step_path}", config.random_param)
+                    except ValueError:
+                        # urlsplit refuses some rendered values (an unbalanced
+                        # "["). Count it rather than end the virtual user. The
+                        # message is not kept: it can quote the value.
+                        _record_unsendable_step(
+                            stats, step_name, "InvalidURL", "the request URL is not valid", user_id
+                        )
+                        interval_count += 1
+                        iteration_aborted = True
+                        break
 
                     # Fresh dict per request so TraceConfig callbacks don't
                     # bleed timing from the previous step into this one.
