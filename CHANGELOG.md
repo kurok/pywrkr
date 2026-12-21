@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Target credentials can come from the environment or a file, so they stay out of the process table (CWE-214). `PYWRKR_BASIC_AUTH` (`user:pass`; `-A` wins), `PYWRKR_COOKIE` (a Cookie header value; any `-C` replaces it) and `PYWRKR_HEADERS` (one `Name: Value` per line; merged, and `-H` wins for the same name ignoring case) are read by the CLI, and an empty one counts as unset. `-A @FILE` (a value that starts with `@` and has no `:`) reads one `user:pass` line, `-H @FILE` reads one header per line, and `-C @FILE` (no `=`) reads one cookie per line; files are UTF-8, at most 64 KiB, and pywrkr warns when one is readable by other users. Errors name the source and line, never a value, and the `-H` format error no longer repeats the header. `--autofind` and `ws://` targets name the variable in their error. **Behaviour change:** a literal `-C` value that starts with `@` and has no `=` is now a file path (before, it was sent as a cookie). **Behaviour change:** a cookie with CR, LF or NUL is refused from every source. `SECURITY.md` now says that `--master` sends the credentials to the workers in clear text. `--worker` with an unreadable `-A`, `-H` or `-C` `@FILE` now exits 64 when the arguments are parsed, as every converter runs before the worker starts. (#505)
+
 ### Fixed
 
 - A release tag now publishes the versioned container images (for example `4.1.0` and `4.1`). `docker-publish` waited for the release event, which GitHub does not send for a release that another workflow creates, so each release needed a manual run.

@@ -458,13 +458,17 @@ class TestCliValidation(unittest.TestCase):
         ):
             with self.subTest(flag=flag):
                 self.stderr.truncate(0)
-                self.assert_rejected("ws://host/feed", flag, value, containing="do not apply")
+                self.assert_rejected(
+                    "ws://host/feed", flag, value, containing="not apply to a ws://"
+                )
 
     def test_boolean_http_flags_are_rejected(self):
         for flag in ("--http2", "-l", "-R", "--latency-breakdown"):
             with self.subTest(flag=flag):
                 self.stderr.truncate(0)
-                self.assert_rejected("ws://host/feed", flag, "-d", "1", containing="do not apply")
+                self.assert_rejected(
+                    "ws://host/feed", flag, "-d", "1", containing="not apply to a ws://"
+                )
 
     def test_output_flags_still_work_on_a_websocket_target(self):
         """-w/--html and --json describe output, not an HTTP request."""

@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import stat
 import sys
 from typing import NoReturn
 from urllib.parse import urlparse
@@ -119,20 +120,157 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def parse_header(s: str) -> tuple[str, str]:
-    """Parse a 'Name: Value' header string into a (name, value) tuple."""
+_FLAG_BASIC_AUTH = "--basic-auth (-A)"
+_FLAG_HEADER = "--header (-H)"
+_FLAG_COOKIE = "--cookie (-C)"
+
+#: Largest ``@FILE`` credential file read; a real one holds a few lines.
+_CRED_FILE_MAX = 65536
+
+_CTRL_MESSAGE = "may not contain CR, LF or NUL"
+
+
+def _header_check(s: str) -> tuple[str, str]:
+    """Split a 'Name: Value' header line into a (name, value) tuple.
+
+    Raises:
+        ValueError: the line has no colon, or holds CR, LF or NUL. The message
+            never contains the line, because it may carry a token.
+    """
     if ":" not in s:
-        raise argparse.ArgumentTypeError(f"Invalid header format: {s} (expected 'Name: Value')")
+        raise ValueError("Invalid header format (expected 'Name: Value')")
     name, value = s.split(":", 1)
     name, value = name.strip(), value.strip()
     # An embedded CR/LF survives .strip() and is a header-injection attempt as
-    # far as the HTTP client is concerned. Refusing it here, with the offending
-    # header named, beats failing every request once the run is underway.
+    # far as the HTTP client is concerned. Refusing it here beats failing every
+    # request once the run is underway.
     if any(c in name or c in value for c in "\r\n\0"):
-        raise argparse.ArgumentTypeError(
-            f"Invalid header {name!r}: names and values may not contain CR, LF or NUL"
-        )
+        raise ValueError(f"Invalid header: names and values {_CTRL_MESSAGE}")
     return name, value
+
+
+def parse_header(s: str) -> tuple[str, str]:
+    """Parse a 'Name: Value' header string into a (name, value) tuple."""
+    try:
+        return _header_check(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _check_cookie(value: str, where: str) -> None:
+    """Refuse a cookie with CR, LF or NUL (header injection), whatever its source.
+
+    Raises:
+        ValueError: naming *where* the value came from, never the value.
+    """
+    if any(c in value for c in "\r\n\0"):
+        raise ValueError(f"{where}: a cookie {_CTRL_MESSAGE}")
+
+
+def _split_credential_lines(text: str, where: str) -> list[tuple[int, str]]:
+    """Split *text* into (line number, line) pairs for a credential source.
+
+    Only ``\\n`` separates lines (a vertical tab or form feed is data), and one
+    trailing CR is dropped. A CR or NUL left inside a line is refused, with the
+    line number and never the value. Whitespace-only lines are skipped.
+    """
+    lines = []
+    for number, line in enumerate(text.split("\n"), start=1):
+        line = line.removesuffix("\r")
+        if "\r" in line or "\0" in line:
+            raise argparse.ArgumentTypeError(
+                f"{where} line {number}: contains a CR or NUL character"
+            )
+        if line.strip():
+            lines.append((number, line))
+    return lines
+
+
+def _read_credential_lines(path: str, flag: str) -> list[tuple[int, str]]:
+    """Read the lines of a credential file, as (line number, line) pairs.
+
+    The file is read as UTF-8 (a BOM is dropped), at most ``_CRED_FILE_MAX``
+    bytes. A pipe or ``/dev/fd/N`` works. Nothing in an error holds the content.
+
+    Raises:
+        argparse.ArgumentTypeError: the file cannot be read, is too large, is not
+            UTF-8, or has no line.
+    """
+
+    def fail(reason: str) -> argparse.ArgumentTypeError:
+        return argparse.ArgumentTypeError(f"{flag}: cannot read {path}: {reason}")
+
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(_CRED_FILE_MAX + 1)
+            mode = os.fstat(handle.fileno()).st_mode
+    except OSError as e:
+        raise fail(e.strerror or type(e).__name__) from None
+    except ValueError:  # an embedded NUL in the path
+        raise fail("invalid path") from None
+    if len(data) > _CRED_FILE_MAX:
+        raise fail(f"file too large (more than {_CRED_FILE_MAX} bytes)")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise fail("not valid UTF-8") from None
+    lines = _split_credential_lines(text, f"{flag}: {path}")
+    if not lines:
+        raise fail("file is empty")
+    if os.name == "posix" and stat.S_ISREG(mode) and mode & 0o044:
+        print(
+            f"WARNING: {flag}: {path} is readable by other users; run chmod 600 on it",
+            file=sys.stderr,
+        )
+    return lines
+
+
+def _basic_auth_arg(s: str) -> str:
+    """``-A`` converter: ``user:pass``, or ``@FILE`` holding one such line."""
+    if not s.startswith("@") or ":" in s:
+        return s
+    lines = _read_credential_lines(s[1:], _FLAG_BASIC_AUTH)
+    if len(lines) != 1:
+        raise argparse.ArgumentTypeError(
+            f"{_FLAG_BASIC_AUTH}: {s[1:]} must hold exactly one user:pass line"
+        )
+    return lines[0][1]
+
+
+def _header_arg(s: str) -> list[tuple[str, str]]:
+    """``-H`` converter: ``Name: Value``, or ``@FILE`` with one such line each."""
+    if not s.startswith("@") or ":" in s:
+        try:
+            return [_header_check(s)]
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+    path = s[1:]
+    headers = []
+    for number, line in _read_credential_lines(path, _FLAG_HEADER):
+        try:
+            headers.append(_header_check(line))
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f"{_FLAG_HEADER}: {path} line {number}: {e}") from None
+    return headers
+
+
+def _cookie_arg(s: str) -> list[str]:
+    """``-C`` converter: ``name=value``, or ``@FILE`` with one such line each."""
+    if not s.startswith("@") or "=" in s:
+        try:
+            _check_cookie(s, _FLAG_COOKIE)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+        return [s]
+    path = s[1:]
+    cookies = []
+    for number, line in _read_credential_lines(path, _FLAG_COOKIE):
+        try:
+            _check_cookie(line, f"{_FLAG_COOKIE}: {path} line {number}")
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+        cookies.append(line)
+    return cookies
 
 
 class _Parser(argparse.ArgumentParser):
@@ -184,11 +322,14 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-H",
         "--header",
-        action="append",
-        type=parse_header,
+        action="extend",
+        type=_header_arg,
         default=[],
         dest="headers",
-        help="HTTP header (e.g. -H 'Content-Type: application/json')",
+        metavar="HEADER",
+        help="HTTP header (e.g. -H 'Content-Type: application/json'), repeatable. "
+        "-H @FILE reads one 'Name: Value' per line. A value on the command line is "
+        "visible to other local users; use @FILE or PYWRKR_HEADERS for a token",
     )
     parser.add_argument("-b", "--body", default=None, help="Request body string")
     parser.add_argument(
@@ -198,16 +339,24 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         "-A",
         "--basic-auth",
         default=None,
+        type=_basic_auth_arg,
         metavar="user:pass",
-        help="Basic HTTP authentication (ab-style); the password may be empty (user:)",
+        help="Basic HTTP authentication (ab-style); the password may be empty (user:). "
+        "-A @FILE reads one user:pass line. A value on the command line is visible to "
+        "other local users; use @FILE or PYWRKR_BASIC_AUTH for a password",
     )
     parser.add_argument(
         "-C",
         "--cookie",
-        action="append",
+        action="extend",
+        type=_cookie_arg,
         default=[],
         dest="cookies",
-        help="Cookie 'name=value' (repeatable, ab-style)",
+        metavar="name=value",
+        help="Cookie 'name=value' (repeatable, ab-style). -C @FILE reads one "
+        "name=value per line (a value with no '=' that starts with @ is a file). "
+        "A value on the command line is visible to other local users; use @FILE or "
+        "PYWRKR_COOKIE for a session cookie",
     )
     parser.add_argument(
         "--no-session-cookies",
@@ -1412,14 +1561,15 @@ def _validate_websocket_mode(
             )
 
     rejected = [
-        flag
+        _credential_label(args, dest, flag) if dest == "cookies" else flag
         for dest, flag, default in _HTTP_ONLY_IN_WS_MODE
         if getattr(args, dest, default) not in (default, [] if default is None else default)
     ]
     if rejected:
+        many = len(rejected) > 1
         parser.error(
-            f"{', '.join(rejected)} describe an HTTP request and do not apply to a "
-            "ws:// or wss:// target"
+            f"{', '.join(rejected)} {'describe' if many else 'describes'} an HTTP request "
+            f"and {'do' if many else 'does'} not apply to a ws:// or wss:// target"
         )
 
     if args.ws_message_interval < 0:
@@ -1531,6 +1681,76 @@ def _resolve_worker_secret(args: argparse.Namespace) -> str | None:
     return args.worker_secret or os.environ.get("PYWRKR_WORKER_SECRET") or None
 
 
+def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Fill ``-A``, ``-C`` and ``-H`` from PYWRKR_BASIC_AUTH, PYWRKR_COOKIE and PYWRKR_HEADERS.
+
+    A flag on the command line wins: ``-A`` over the variable, any ``-C`` replaces
+    the variable, and headers merge with the command line winning for a name
+    (ignoring case). An empty variable is unset. Errors name the variable and
+    the line, never the value. The names used are kept in
+    ``args.credential_env_sources``.
+    """
+    sources: list[str] = []
+    args.credential_cli_headers = bool(args.headers)
+    args.credential_cli_cookies = bool(args.cookies)
+
+    basic = os.environ.get("PYWRKR_BASIC_AUTH", "")
+    if basic.strip() and args.basic_auth is None:
+        try:
+            check_basic_auth(basic)
+        except ValueError:
+            parser.error("PYWRKR_BASIC_AUTH expects user:pass (no ':' found)")
+        if any(c in basic for c in "\r\n\0"):
+            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
+        args.basic_auth = basic
+        sources.append("PYWRKR_BASIC_AUTH")
+
+    cookie = os.environ.get("PYWRKR_COOKIE", "")
+    if cookie.strip() and not args.cookies:
+        try:
+            _check_cookie(cookie, "PYWRKR_COOKIE")
+        except ValueError as e:
+            parser.error(str(e))
+        args.cookies = [cookie]
+        sources.append("PYWRKR_COOKIE")
+
+    raw_headers = os.environ.get("PYWRKR_HEADERS", "")
+    if raw_headers.strip():
+        try:
+            lines = _split_credential_lines(raw_headers, "PYWRKR_HEADERS")
+        except argparse.ArgumentTypeError as e:
+            parser.error(str(e))
+        env_headers = []
+        for number, line in lines:
+            try:
+                env_headers.append(_header_check(line))
+            except ValueError as e:
+                parser.error(f"PYWRKR_HEADERS line {number}: {e}")
+        taken = {name.lower() for name, _ in args.headers}
+        kept = [(name, value) for name, value in env_headers if name.lower() not in taken]
+        if env_headers:
+            # Named even when the command line overrides every name, so a later
+            # error lists both sources.
+            sources.append("PYWRKR_HEADERS")
+        args.headers = kept + list(args.headers)
+    args.credential_env_sources = sources
+
+
+def _credential_label(args: argparse.Namespace, dest: str, flag: str) -> str:
+    """Name the source of a credential for an error: the flag, or the variable."""
+    sources = getattr(args, "credential_env_sources", [])
+    env = {
+        "headers": "PYWRKR_HEADERS",
+        "basic_auth": "PYWRKR_BASIC_AUTH",
+        "cookies": "PYWRKR_COOKIE",
+    }[dest]
+    if env not in sources:
+        return flag
+    if dest == "headers" and getattr(args, "credential_cli_headers", False):
+        return f"{flag} and {env}"
+    return env
+
+
 def _validate_url_and_mode(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -1566,6 +1786,10 @@ def _validate_url_and_mode(
             # KeyboardInterrupt traceback at whoever pressed Ctrl-C.
             print("\nWorker: interrupted.", file=sys.stderr)
             sys.exit(EXIT_INTERRUPTED)
+
+    # After the --worker exit, which takes the request settings from the master,
+    # and before every check that looks at the final credentials.
+    _apply_credential_env(parser, args)
 
     _validate_mode_conflicts(parser, args)
 
@@ -1762,15 +1986,15 @@ def _validate_load_params(
         if args.method != "GET":
             unsupported.append("-m/--method")
         if args.headers:
-            unsupported.append("-H/--header")
+            unsupported.append(_credential_label(args, "headers", "-H/--header"))
         if args.body:
             unsupported.append("-b/--body")
         if args.post_file:
             unsupported.append("-p/--post-file")
         if args.basic_auth:
-            unsupported.append("-A/--basic-auth")
+            unsupported.append(_credential_label(args, "basic_auth", "-A/--basic-auth"))
         if args.cookies:
-            unsupported.append("-C/--cookie")
+            unsupported.append(_credential_label(args, "cookies", "-C/--cookie"))
         if args.verify_length:
             unsupported.append("-l/--verify-length")
         if unsupported:
