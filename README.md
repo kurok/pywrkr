@@ -412,11 +412,11 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | `-n` | `--num-requests` | Total number of requests (ab-style; cannot be combined with `-d`) |
 | `-t` | `--threads` | Number of worker groups (default: 4) |
 | `-m` | `--method` | HTTP method: GET, POST, PUT, DELETE, etc. (default: GET) |
-| `-H` | `--header` | Custom header, e.g. `-H "Content-Type: application/json"` (repeatable) |
+| `-H` | `--header` | Custom header, e.g. `-H "Content-Type: application/json"` (repeatable). `-H @FILE` (a value that starts with `@` and has no `:`) reads one `Name: Value` per line. Also read from `PYWRKR_HEADERS` (see below) |
 | `-b` | `--body` | Request body string |
 | `-p` | `--post-file` | File containing POST body data |
-| `-A` | `--basic-auth` | Basic HTTP auth as `user:pass` (the password may be empty: `user:`); a value with no `:` is refused |
-| `-C` | `--cookie` | Cookie as `name=value` (repeatable) — always sent, in every mode |
+| `-A` | `--basic-auth` | Basic HTTP auth as `user:pass` (the password may be empty: `user:`); a value with no `:` is refused. `-A @FILE` (a value that starts with `@` and has no `:`) reads exactly one `user:pass` line; `-A @user:pass` stays a literal user name. Also read from `PYWRKR_BASIC_AUTH` |
+| `-C` | `--cookie` | Cookie as `name=value` (repeatable) — always sent, in every mode. `-C @FILE` (a value that starts with `@` and has no `=`) reads one `name=value` per line. Also read from `PYWRKR_COOKIE` (see below) |
 | | `--no-session-cookies` | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar |
 | | `--http2` | Use the HTTP/2 backend (needs `pywrkr[http2]`). `-c` then bounds concurrent streams, not connections |
 | | `--data` | Attach a CSV/JSON data set as `NAME=FILE` (repeatable), referenced as `${NAME.column}`. Requires `--scenario` |
@@ -454,6 +454,28 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--ca-bundle PATH` / `PYWRKR_CA_BUNDLE` | Path to a custom CA certificate bundle (PEM format). Implies `--ssl-verify`. Use it when the target uses a private or corporate CA |
 | | `--allow-insecure-credentials` / `PYWRKR_ALLOW_INSECURE_CREDENTIALS` | Lab use only: send credentials over `https://`/`wss://` without certificate verification (prints a WARNING). Without it such a run exits 64 |
 | | `PYWRKR_DENY_PRIVATE_TARGETS` (environment only) | Refuse to open a target connection to any address that is not public (loopback, RFC 1918, link-local, carrier-grade NAT, multicast, and IPv6 forms that wrap them), checked where each connection is made, so it holds whatever DNS answers at run time, for IP literals and after redirects. `1`, `true` or `yes` turn it on; unset, empty, `0`, `false` or `no` leave it off (the default); any other value is an error (exit 64). Not a flag or config field, so a master cannot change it for a worker. Not supported with `--http2` (the run is refused). The single-region Terraform stack sets it on its tasks |
+
+#### Keeping target credentials out of the process table
+
+A value given to `-A`, `-C` or `-H` is visible to other local users in `ps` while the run lasts. Give it in a file or an environment variable instead:
+
+| Variable | Format | When the flag is also given |
+|---|---|---|
+| `PYWRKR_BASIC_AUTH` | `user:pass` | `-A` wins |
+| `PYWRKR_COOKIE` | a Cookie header value, `a=1; b=2` | any `-C` replaces it |
+| `PYWRKR_HEADERS` | one `Name: Value` per line | merged; `-H` wins for the same name, ignoring case |
+
+An empty variable counts as unset. The CLI reads these variables; the library API does not. A `@FILE` is read as UTF-8 (at most 64 KiB), blank lines are skipped and a trailing CR is removed. There is no comment syntax, because `#` is valid in a header name. A path that contains `:` (or `=` for `-C`) cannot be used; use the variable. An error never repeats a value from a file or a variable, and pywrkr warns when a credential file is readable by other users.
+
+```bash
+umask 077
+printf 'svc:%s\n' "$SERVICE_PASSWORD" > auth.txt   # mode 0600
+pywrkr -A @auth.txt -d 10 -c 10 https://staging.example.com/
+# or
+PYWRKR_BASIC_AUTH="svc:$SERVICE_PASSWORD" pywrkr -d 10 -c 10 https://staging.example.com/
+```
+
+In `--master` mode the credentials are sent to the workers in the run configuration (see [SECURITY.md](SECURITY.md))
 
 WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocket-benchmarking), distributed options (`--master`, `--worker`, `--allow-partial`, ...) under [Distributed Mode](#distributed-mode), and autofind options under [Auto-Ramping / Step Load](#auto-ramping--step-load-autofind).
 
