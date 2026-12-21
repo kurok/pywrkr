@@ -890,7 +890,9 @@ scenario file loads — not mid-run.
 A header rendered from an extracted value is checked for CR, LF and NUL before the request is
 built. The server controls what goes into that variable, so a stray newline in a response body
 would otherwise reach the HTTP client as a header-injection attempt: the iteration aborts with a
-`HeaderInjection: <header>` key in the error distribution, and the virtual user carries on. `-H`
+`HeaderInjection: <header>` key in the error distribution, and the virtual user carries on. The
+key shows the header name as written in the scenario (`HeaderInjection: ${h}`), never the rendered
+name, so response text cannot create new keys. `-H`
 values are checked the same way, at parse time.
 
 Those dedicated counters record every occurrence, but the headline `Total Errors` (and therefore

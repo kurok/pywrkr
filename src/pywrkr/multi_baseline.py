@@ -40,6 +40,7 @@ from pywrkr.reporting import (
     failed_run_reason,
     write_baseline,
 )
+from pywrkr.terminal import safe_text
 
 _GLOB_CHARS = "*?["
 
@@ -127,6 +128,9 @@ def load_multi_baseline(path: str) -> dict:
         if entry["method"].upper() not in HTTP_METHODS:
             # The value is not echoed: a hand-edited file must not print arbitrary text.
             raise ResultsError(f"{path}: endpoint #{number} has an unknown HTTP method")
+        if not entry["url"].isprintable():
+            # Not echoed, for the same reason: pywrkr never writes such a URL.
+            raise ResultsError(f"{path}: endpoint #{number} has a URL with control characters")
         malformed = malformed_result_field(entry)
         if malformed is not None:
             raise ResultsError(f"{path}: endpoint #{number} has a malformed {malformed!r}")
@@ -271,7 +275,9 @@ def _closing_line(comparison: MultiComparison) -> str:
         elif not failed:
             line = f"all {n} compared {noun} passed the gate"
         else:
-            names = ", ".join(f"#{c.index} {c.method} {c.url}" for c in failed)
+            names = ", ".join(
+                f"#{c.index} {safe_text(c.method)} {safe_text(c.url)}" for c in failed
+            )
             line = f"{len(failed)} of {n} compared {noun} failed the gate ({names})"
     unmatched = len(comparison.new) + len(comparison.removed)
     if unmatched:
@@ -335,9 +341,9 @@ def render_multi_report(
         else ("(in the baseline only)")
     )
     lines = (
-        [("NEW", new_note, key) for _, key in comparison.new]
-        + [("REMOVED", removed_note, key) for key in comparison.removed]
-        + [("NOT RUN", "(interrupted)", key) for _, key in comparison.not_run]
+        [("NEW", new_note, safe_text(key)) for _, key in comparison.new]
+        + [("REMOVED", removed_note, safe_text(key)) for key in comparison.removed]
+        + [("NOT RUN", "(interrupted)", safe_text(key)) for _, key in comparison.not_run]
     )
     closing = _closing_line(comparison)
     print(file=out)
@@ -432,10 +438,12 @@ def run_multi_baseline_gate(
 
 def _announce(comparison: MultiComparison) -> None:
     """Say on stderr what the gate left out (or failed on), whatever the stdout format."""
-    names = [f"NEW {k}" for _, k in comparison.new] + [f"REMOVED {k}" for k in comparison.removed]
+    names = [f"NEW {safe_text(k)}" for _, k in comparison.new] + [
+        f"REMOVED {safe_text(k)}" for k in comparison.removed
+    ]
     if comparison.strict:
         mismatched = [
-            f"#{c.index} {c.method} {c.url}"
+            f"#{c.index} {safe_text(c.method)} {safe_text(c.url)}"
             for c in comparison.endpoints
             if c.report.config_warnings
         ]
