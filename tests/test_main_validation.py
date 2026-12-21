@@ -633,18 +633,40 @@ class TestSslCredentialWarning:
         change what these tests see."""
         monkeypatch.delenv("PYWRKR_SSL_VERIFY", raising=False)
         monkeypatch.delenv("PYWRKR_CA_BUNDLE", raising=False)
+        monkeypatch.delenv("PYWRKR_ALLOW_INSECURE_CREDENTIALS", raising=False)
 
-    def test_warning_with_basic_auth_no_verify(self, capsys):
-        _parse(["-A", "user:pass", "https://example.com/"])
-        captured = capsys.readouterr()
-        assert "WARNING" in captured.err
-        assert "--ssl-verify" in captured.err
+    def _refused(self, capsys, argv):
+        """The parse exits 64 with an Error naming the way out; returns stderr."""
+        with pytest.raises(SystemExit) as exc:
+            _parse(argv)
+        assert exc.value.code == 64
+        err = capsys.readouterr().err
+        assert err.startswith("Error: refusing to send credentials")
+        for hint in (
+            "--ssl-verify",
+            "PYWRKR_SSL_VERIFY=1",
+            "--ca-bundle",
+            "--allow-insecure-credentials",
+        ):
+            assert hint in err
+        return err
 
-    def test_warning_with_cookie_no_verify(self, capsys):
-        _parse(["-C", "session=abc", "https://example.com/"])
-        captured = capsys.readouterr()
-        assert "WARNING" in captured.err
-        assert "--ssl-verify" in captured.err
+    def test_refused_with_basic_auth_no_verify(self, capsys):
+        self._refused(capsys, ["-A", "user:pass", "https://example.com/"])
+
+    def test_refused_with_cookie_no_verify(self, capsys):
+        self._refused(capsys, ["-C", "session=abc", "https://example.com/"])
+
+    def test_opt_out_flag_keeps_the_warning(self, capsys):
+        _parse(["--allow-insecure-credentials", "-A", "user:pass", "https://example.com/"])
+        err = capsys.readouterr().err
+        assert "WARNING: SSL verification is disabled while credentials" in err
+        assert "NOTE" not in err
+
+    def test_opt_out_env_keeps_the_warning(self, capsys, monkeypatch):
+        monkeypatch.setenv("PYWRKR_ALLOW_INSECURE_CREDENTIALS", "1")
+        _parse(["-C", "a=b", "https://example.com/"])
+        assert "WARNING: SSL verification is disabled while credentials" in capsys.readouterr().err
 
     def test_no_warning_when_ssl_verify_enabled(self, capsys):
         _parse(["--ssl-verify", "-A", "user:pass", "https://example.com/"])
@@ -665,11 +687,9 @@ class TestSslCredentialWarning:
         "header",
         ["Authorization: Bearer x", "X-API-Key: k", "cookie: a=b", "X-Auth-Token: t", "Api-Key: k"],
     )
-    def test_warning_with_a_credential_header_no_verify(self, capsys, header):
+    def test_refused_with_a_credential_header_no_verify(self, capsys, header):
         """-H Authorization carries a credential just as -A does (#309)."""
-        _parse(["-H", header, "https://example.com/"])
-        captured = capsys.readouterr()
-        assert "WARNING: SSL verification is disabled while credentials" in captured.err
+        self._refused(capsys, ["-H", header, "https://example.com/"])
 
     def test_https_without_verify_notes_it_once(self, capsys):
         """Unverified TLS stays the default, but is no longer silent (#309)."""
@@ -677,9 +697,8 @@ class TestSslCredentialWarning:
         err = capsys.readouterr().err
         assert err.count("NOTE: the target's TLS certificate is not verified") == 1
 
-    def test_warning_with_userinfo_in_the_url(self, capsys):
-        _parse(["https://user:pass@example.com/"])
-        assert "WARNING: SSL verification is disabled" in capsys.readouterr().err
+    def test_refused_with_userinfo_in_the_url(self, capsys):
+        self._refused(capsys, ["https://user:pass@example.com/"])
 
     @pytest.mark.parametrize("url", ["HTTPS://example.com/", "wss://example.com/socket"])
     def test_note_covers_every_tls_scheme_spelling(self, capsys, url):
@@ -691,10 +710,9 @@ class TestSslCredentialWarning:
         url_file.write_text("https://example.com/a\nhttp://example.com/b\n")
         _parse(["--url-file", str(url_file)])
         assert "NOTE: the target's TLS certificate is not verified" in capsys.readouterr().err
-        _parse(["--url-file", str(url_file), "-H", "Authorization: Bearer x"])
-        assert "WARNING: SSL verification is disabled" in capsys.readouterr().err
+        self._refused(capsys, ["--url-file", str(url_file), "-H", "Authorization: Bearer x"])
 
-    def test_warning_with_a_credential_header_in_a_scenario_step(self, capsys, tmp_path):
+    def test_refused_with_a_credential_header_in_a_scenario_step(self, capsys, tmp_path):
         scenario = tmp_path / "s.json"
         scenario.write_text(
             json.dumps(
@@ -704,8 +722,7 @@ class TestSslCredentialWarning:
                 }
             )
         )
-        _parse(["--scenario", str(scenario)])
-        assert "WARNING: SSL verification is disabled" in capsys.readouterr().err
+        self._refused(capsys, ["--scenario", str(scenario)])
 
     def test_no_note_when_verifying_or_on_plain_http(self, capsys):
         _parse(["--ssl-verify", "https://example.com/"])

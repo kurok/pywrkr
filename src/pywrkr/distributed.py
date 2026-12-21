@@ -347,17 +347,31 @@ def check_worker_target(config: BenchmarkConfig) -> None:
 
 def _serialize_ssl_config(ssl_cfg: SSLConfig) -> dict:
     """Serialize SSLConfig to a JSON-safe dict."""
-    return {"verify": ssl_cfg.verify, "ca_bundle": ssl_cfg.ca_bundle}
+    return {
+        "verify": ssl_cfg.verify,
+        "ca_bundle": ssl_cfg.ca_bundle,
+        "allow_insecure_credentials": ssl_cfg.allow_insecure_credentials,
+    }
 
 
 def _deserialize_ssl_config(data: dict | None) -> SSLConfig:
-    """Deserialize a dict back into SSLConfig."""
+    """Deserialize a dict back into SSLConfig.
+
+    A missing ``verify`` means on, not off (#491): the master always sends it,
+    so its absence is a damaged or foreign frame and must not weaken TLS.
+    """
     if not data:
-        return SSLConfig()
+        return SSLConfig(verify=True)
     ca_bundle = data.get("ca_bundle")
     if ca_bundle is not None and not isinstance(ca_bundle, str):
         raise TypeError(f"ca_bundle must be a string, got {type(ca_bundle).__name__}")
-    return SSLConfig(verify=data.get("verify", False), ca_bundle=ca_bundle)
+    verify = data.get("verify", True)
+    if not isinstance(verify, bool):
+        raise TypeError(f"verify must be a boolean, got {type(verify).__name__}")
+    allow = data.get("allow_insecure_credentials", False)
+    if not isinstance(allow, bool):
+        raise TypeError(f"allow_insecure_credentials must be a boolean, got {type(allow).__name__}")
+    return SSLConfig(verify=verify, ca_bundle=ca_bundle, allow_insecure_credentials=allow)
 
 
 def _serialize_threshold(th: Threshold) -> dict:

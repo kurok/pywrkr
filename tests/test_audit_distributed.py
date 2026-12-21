@@ -1060,13 +1060,10 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
 
         for url, verify in (("http://10.0.0.1/", True), ("https://10.0.0.1/", False)):
             with self.subTest(url=url, verify=verify):
+                # A bundle implies verify (#491), so "off" has no bundle to open.
+                ssl_config = SSLConfig(ca_bundle="/only/on/master.pem" if verify else None)
                 cfg = _deserialize_config(
-                    _serialize_config(
-                        pywrkr.BenchmarkConfig(
-                            url=url,
-                            ssl_config=SSLConfig(verify=verify, ca_bundle="/only/on/master.pem"),
-                        )
-                    )
+                    _serialize_config(pywrkr.BenchmarkConfig(url=url, ssl_config=ssl_config))
                 )
                 check_worker_target(cfg)
 

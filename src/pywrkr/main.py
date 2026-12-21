@@ -24,7 +24,11 @@ from pywrkr import ci, reporting
 from pywrkr.backends import (
     HTTP2_INSTALL_HINT,
     CABundleError,
+    InsecureCredentialsError,
+    _is_credential_header,  # noqa: F401  (re-exported; the helper lives in backends)
     check_ca_bundle,
+    check_credentials_over_tls,
+    credentials_in_use,
     http2_available,
     run_uses_tls,
 )
@@ -279,10 +283,19 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         help="Verify SSL certificates (default: off, or set PYWRKR_SSL_VERIFY=1)",
     )
     parser.add_argument(
+        "--allow-insecure-credentials",
+        action="store_true",
+        default=False,
+        help="Lab use only: allow credentials (-A, -C, credential headers, URL userinfo) "
+        "over https/wss without certificate verification. Without it such a run is "
+        "refused (or set PYWRKR_ALLOW_INSECURE_CREDENTIALS=1)",
+    )
+    parser.add_argument(
         "--ca-bundle",
         default=None,
         metavar="FILE",
-        help="Path to CA bundle for SSL verification (or set PYWRKR_CA_BUNDLE)",
+        help="Path to CA bundle for SSL verification; implies --ssl-verify "
+        "(or set PYWRKR_CA_BUNDLE)",
     )
     parser.add_argument(
         "--no-read-body",
@@ -1922,15 +1935,6 @@ def _apply_data_options(
         parser.error(str(e))
 
 
-_CREDENTIAL_HEADER_WORDS = ("auth", "token", "api-key", "apikey", "api_key", "secret", "cookie")
-
-
-def _is_credential_header(name: str) -> bool:
-    """Whether a request header name usually carries a credential."""
-    lowered = name.strip().lower()
-    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS)
-
-
 def _check_output_paths(args: argparse.Namespace) -> None:
     """Fail before the run when an output file's directory cannot exist.
 
@@ -2046,10 +2050,18 @@ def _parse_and_validate_args(
 
     # Build SSL config from CLI args + environment
     # The CLI reports a missing bundle itself (below) when the run would use it.
-    env_ssl = SSLConfig.from_env(warn_missing_bundle=False)
+    try:
+        env_ssl = SSLConfig.from_env(warn_missing_bundle=False)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    # A --ca-bundle implies verification (SSLConfig.__post_init__), so it also
+    # wins over PYWRKR_SSL_VERIFY=0.
     ssl_config = SSLConfig(
         verify=args.ssl_verify or env_ssl.verify,
         ca_bundle=args.ca_bundle or env_ssl.ca_bundle,
+        allow_insecure_credentials=args.allow_insecure_credentials
+        or env_ssl.allow_insecure_credentials,
     )
 
     # Every target this run will reach: the URL (or scenario base_url) and
@@ -2078,20 +2090,28 @@ def _parse_and_validate_args(
         logger.warning("PYWRKR_CA_BUNDLE path does not exist: %s", env_ssl.ca_bundle)
     tls_unverified = run_uses_tls(targets, scenario) and not ssl_config.verify
 
-    header_names = [name for name, _ in args.headers]
-    if scenario is not None:
-        header_names += [name for step in scenario.steps for name in (step.headers or {})]
-    credentials_in_use = bool(
-        args.basic_auth
-        or args.cookies
-        or any(_is_credential_header(name) for name in header_names)
-        or any(urlparse(t).username for t in targets)
+    credential_check = BenchmarkConfig(
+        url=args.url or "",
+        headers=dict(args.headers),
+        basic_auth=args.basic_auth,
+        cookies=args.cookies,
+        scenario=scenario,
+        ssl_config=ssl_config,
     )
-    if credentials_in_use and tls_unverified:
+    try:
+        check_credentials_over_tls(credential_check, targets)
+    except InsecureCredentialsError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if (
+        tls_unverified
+        and ssl_config.allow_insecure_credentials
+        and credentials_in_use(credential_check, targets)
+    ):
         print(
-            "WARNING: SSL verification is disabled while credentials are in use. "
-            "Your credentials may be exposed to a man-in-the-middle attack. "
-            "Use --ssl-verify, or PYWRKR_SSL_VERIFY=1, to enable certificate validation.",
+            "WARNING: SSL verification is disabled while credentials are in use "
+            "(--allow-insecure-credentials). Your credentials may be exposed to a "
+            "man-in-the-middle attack.",
             file=sys.stderr,
         )
     elif tls_unverified:

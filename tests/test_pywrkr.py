@@ -6278,7 +6278,8 @@ class TestDistributedHelpers(unittest.TestCase):
         from pywrkr.distributed import _deserialize_ssl_config
 
         cfg = _deserialize_ssl_config(None)
-        self.assertFalse(cfg.verify)
+        self.assertTrue(cfg.verify)
+        self.assertTrue(_deserialize_ssl_config({}).verify)
 
     def test_serialize_scenario_with_base_url(self):
         from pywrkr.config import Scenario, ScenarioStep

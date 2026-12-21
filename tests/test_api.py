@@ -605,7 +605,9 @@ class TestCaBundlePreflight(AioHTTPTestCase):
         return f"http://127.0.0.1:{self.server.port}/"
 
     def _bad(self, verify=True):
-        return SSLConfig(verify=verify, ca_bundle="/nope.pem")
+        cfg = SSLConfig(ca_bundle="/nope.pem")
+        cfg.verify = verify  # a bundle implies verify (#491); set it back for the unused case
+        return cfg
 
     def _runners(self):
         return (
