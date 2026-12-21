@@ -210,7 +210,7 @@ class TestRemoteFetch(unittest.TestCase):
         import urllib.error
 
         error = urllib.error.HTTPError("http://x/spec.json", 404, "Not Found", {}, None)
-        with patch("urllib.request.urlopen", side_effect=error):
+        with patch("pywrkr.openapi_import._open_spec", side_effect=error):
             with self.assertRaises(SpecError) as ctx:
                 load_spec("http://x/spec.json")
         self.assertIn("404", str(ctx.exception))
@@ -218,7 +218,9 @@ class TestRemoteFetch(unittest.TestCase):
     def test_a_connection_failure_is_reported(self):
         import urllib.error
 
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
+        with patch(
+            "pywrkr.openapi_import._open_spec", side_effect=urllib.error.URLError("refused")
+        ):
             with self.assertRaises(SpecError) as ctx:
                 load_spec("http://x/spec.json")
         self.assertIn("could not fetch", str(ctx.exception))
@@ -233,7 +235,7 @@ class TestRemoteFetch(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return json.dumps(WIDGET_SPEC).encode()
 
         def fake_urlopen(request, timeout=None, context=None):
@@ -241,7 +243,7 @@ class TestRemoteFetch(unittest.TestCase):
             captured["context"] = context
             return FakeResponse()
 
-        with patch("urllib.request.urlopen", fake_urlopen):
+        with patch("pywrkr.openapi_import._open_spec", fake_urlopen):
             load_spec("http://x/spec.json", timeout=7.5)
         self.assertEqual(captured["timeout"], 7.5)
         # Plain http needs no TLS context; https is covered below.
@@ -259,18 +261,18 @@ class TestRemoteFetch(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 return json.dumps(WIDGET_SPEC).encode()
 
         def fake_urlopen(request, timeout=None, context=None):
             captured["context"] = context
             return FakeResponse()
 
-        with patch("urllib.request.urlopen", fake_urlopen):
+        with patch("pywrkr.openapi_import._open_spec", fake_urlopen):
             load_spec("https://x/spec.json", ssl_config=SSLConfig(verify=True))
         self.assertTrue(captured["context"].check_hostname)
 
-        with patch("urllib.request.urlopen", fake_urlopen):
+        with patch("pywrkr.openapi_import._open_spec", fake_urlopen):
             load_spec("https://x/spec.json", ssl_config=SSLConfig(verify=False))
         self.assertFalse(captured["context"].check_hostname)
 

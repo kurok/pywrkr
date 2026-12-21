@@ -220,14 +220,106 @@ def _parse_document(text: str, origin: str) -> dict:
     return data
 
 
-def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
-    """Download a spec, honouring --ssl-verify / --ca-bundle."""
+#: A spec larger than this is refused (a hostile or broken host could stream forever).
+_MAX_SPEC_BYTES = 32 * 1024 * 1024
+_MAX_SPEC_REDIRECTS = 5
+
+
+def _make_redirect_handler():
+    """Build the redirect handler (urllib is imported lazily, as in _fetch_remote)."""
+    import urllib.request
+
+    class _SpecRedirectHandler(urllib.request.HTTPRedirectHandler):
+        """Follow at most five redirects, and only to http(s), never https to http.
+
+        The Authorization header built from the URL's userinfo is added with
+        ``add_unredirected_header``, so urllib drops it on every redirect.
+        """
+
+        max_redirections = _MAX_SPEC_REDIRECTS
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            old = urlparse(req.full_url).scheme
+            new = urlparse(newurl).scheme.lower()
+            if new not in ("http", "https"):
+                raise SpecError(
+                    f"{loggable_url(req.full_url)}: redirect to an unsupported scheme {new!r}"
+                )
+            if old == "https" and new == "http":
+                raise SpecError(
+                    f"{loggable_url(req.full_url)}: redirect from https to http refused"
+                )
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _SpecRedirectHandler
+
+
+def _open_spec(request, timeout: float, context):
+    """Open *request* with http and https only (no ftp, file or data handlers)."""
+    import urllib.request
+
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(context=context),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),
+        _make_redirect_handler()(),
+    ):
+        opener.add_handler(handler)
+    # Scheme is validated by the caller; only http(s) reaches this point.
+    return opener.open(request, timeout=timeout)  # nosec B310
+
+
+def _split_userinfo(url: str) -> tuple[str, str | None]:
+    """Return ``(url without userinfo, "Basic ..." header value or None)``."""
+    from base64 import b64encode
+    from urllib.parse import unquote, urlunsplit
+
+    parts = urlsplit(url)
+    if "@" not in parts.netloc:
+        return url, None
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    user, _, password = userinfo.partition(":")
+    try:
+        user = unquote(user, errors="strict")
+        password = unquote(password, errors="strict")
+    except UnicodeDecodeError:
+        raise SpecError(
+            f"{loggable_url(url)}: the user name or password in the URL is not valid UTF-8"
+        ) from None
+    if not user and not password:
+        # `http://@host/` and `http://:@host/` carry no credential.
+        return urlunsplit(parts._replace(netloc=hostport)), None
+    token = b64encode(f"{user}:{password}".encode()).decode("ascii")
+    return urlunsplit(parts._replace(netloc=hostport)), f"Basic {token}"
+
+
+def _fetch_remote(
+    url: str, ssl_config=None, timeout: float = 30.0, allow_insecure_credentials: bool = False
+) -> str:
+    """Download a spec, honouring --ssl-verify / --ca-bundle.
+
+    ``user:password@`` in the URL is sent as Basic auth on the first request
+    only. It is refused over https without certificate verification unless
+    ``allow_insecure_credentials`` (or ``ssl_config.allow_insecure_credentials``)
+    is set.
+    """
+    import http.client
     import ssl as ssl_module
     import urllib.error
     import urllib.request
 
+    shown = loggable_url(url)
+    try:
+        is_https = urlparse(url).scheme == "https"
+    except ValueError:
+        raise SpecError(f"{shown}: not a valid URL") from None
     context: "ssl_module.SSLContext | None" = None
-    if urlparse(url).scheme == "https":
+    verified = True
+    if is_https:
         if ssl_config is not None:
             from pywrkr.backends import CABundleError, ssl_context_from
 
@@ -235,24 +327,63 @@ def _fetch_remote(url: str, ssl_config=None, timeout: float = 30.0) -> str:
                 context = ssl_context_from(ssl_config)
             except CABundleError as e:
                 raise SpecError(str(e)) from None
+            verified = ssl_config.verify
+            allow_insecure_credentials = (
+                allow_insecure_credentials or ssl_config.allow_insecure_credentials
+            )
         else:
             context = ssl_module.create_default_context()
-    request = urllib.request.Request(url, headers={"Accept": "application/json, text/yaml, */*"})
+    clean_url, authorization = _split_userinfo(url)
+    if authorization and is_https and not verified and not allow_insecure_credentials:
+        raise SpecError(
+            f"{shown}: refusing to send the user name and password from the URL over TLS "
+            "without certificate verification: anyone on the network path could read "
+            "them. Use --ssl-verify (or PYWRKR_SSL_VERIFY=1), optionally with --ca-bundle "
+            "FILE for a private CA. For a lab host you trust, opt out with "
+            "--allow-insecure-credentials (or PYWRKR_ALLOW_INSECURE_CREDENTIALS=1)."
+        )
+    request = urllib.request.Request(
+        clean_url, headers={"Accept": "application/json, text/yaml, */*"}
+    )
+    if authorization:
+        request.add_unredirected_header("Authorization", authorization)
     try:
-        # Scheme is validated by the caller; only http(s) reaches this point.
-        with urllib.request.urlopen(  # nosec B310
-            request, timeout=timeout, context=context
-        ) as response:
-            return response.read().decode("utf-8")
+        with _open_spec(request, timeout, context) as response:
+            data = response.read(_MAX_SPEC_BYTES + 1)
+            # With a Content-Length, `length` is what is still owed: a server
+            # that closed early must not pass for a complete spec.
+            short = bool(getattr(response, "length", None)) and len(data) <= _MAX_SPEC_BYTES
+        if len(data) > _MAX_SPEC_BYTES:
+            raise SpecError(f"{shown}: spec is larger than {_MAX_SPEC_BYTES // (1024 * 1024)} MiB")
+        if short:
+            raise SpecFetchError(f"{shown}: the spec download was cut short")
+        return data.decode("utf-8")
+    except SpecError:
+        raise
     except urllib.error.HTTPError as e:
-        message = f"{loggable_url(url)}: server returned {e.code} {e.reason}"
+        e.close()
+        if 300 <= e.code < 400:
+            # urllib's own text here spans several lines.
+            raise SpecError(
+                f"{shown}: too many redirects (more than {_MAX_SPEC_REDIRECTS}) "
+                f"or a redirect that cannot be followed (HTTP {e.code})"
+            ) from None
+        message = f"{shown}: server returned {e.code} {e.reason}"
         if e.code >= 500:
             raise SpecFetchError(message) from None
         raise SpecError(message) from None
-    except (urllib.error.URLError, OSError) as e:
-        raise SpecFetchError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
+    except urllib.error.URLError as e:
+        message = f"{shown}: could not fetch the spec: {e}"
+        if isinstance(e.reason, ssl_module.SSLCertVerificationError):
+            message += ". Use --ca-bundle FILE to trust a private CA."
+        raise SpecFetchError(message) from None
+    except http.client.HTTPException as e:
+        # The exception text can quote the URL (InvalidURL), so name the type only.
+        raise SpecFetchError(f"{shown}: could not fetch the spec: {type(e).__name__}") from None
+    except OSError as e:
+        raise SpecFetchError(f"{shown}: could not fetch the spec: {e}") from None
     except ValueError as e:
-        raise SpecError(f"{loggable_url(url)}: could not fetch the spec: {e}") from None
+        raise SpecError(f"{shown}: could not fetch the spec: {e}") from None
 
 
 def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
@@ -268,7 +399,11 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     bodies. Converting properly is a separate job, and public converters
     already do it well.
     """
-    scheme = urlparse(source).scheme
+    try:
+        scheme = urlparse(source).scheme
+    except ValueError:
+        # e.g. an unclosed `[` in the host: the message would not hide userinfo.
+        raise SpecError(f"{loggable_url(source)}: not a valid URL") from None
     if scheme in ("http", "https"):
         text = _fetch_remote(source, ssl_config, timeout)
         origin = loggable_url(source)

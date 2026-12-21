@@ -1475,7 +1475,11 @@ pywrkr openapi-import spec.yaml --include '/api/v2' --exclude '/admin' \
 | `--base-url` | Override the spec's `servers[]` entry |
 | `--assert-status` | Add `assert_status` from each operation's documented success code |
 | `--think-time` | Scenario-wide think time between steps |
-| `--timeout`, `--ssl-verify`, `--ca-bundle` | For fetching a remote spec |
+| `--timeout` | Timeout for fetching a remote spec |
+| `--ssl-verify` / `PYWRKR_SSL_VERIFY`, `--ca-bundle FILE` / `PYWRKR_CA_BUNDLE` | Verify the spec host's TLS certificate (off by default, as for a benchmark; an `https` spec then prints a one-line NOTE). `--ca-bundle` implies `--ssl-verify` |
+| `--allow-insecure-credentials` / `PYWRKR_ALLOW_INSECURE_CREDENTIALS` | Lab use only: send `user:password@` from an `https` spec URL without verification. Without it, such a fetch is refused (exit 64) |
+
+The spec fetch follows at most 5 redirects, only to `http` or `https`, and never from `https` to `http`; a spec larger than 32 MiB is refused. A `user:password@` in the spec URL is sent as Basic auth on the first request only (it is dropped on every redirect) and never printed.
 
 **It does not invent data.** That is the whole design. A spec says an endpoint takes a `user_id`;
 it rarely says which user ids exist. Guessing produces a scenario that benchmarks a 404 handler,

@@ -259,14 +259,14 @@ def test_the_scheme_error_redacts_the_url(url):
 class TestOtherMessagesRedactTheUrl:
     def test_spec_fetch_errors(self, url, monkeypatch):
         import urllib.error
-        import urllib.request
 
+        from pywrkr import openapi_import as oi
         from pywrkr.openapi_import import SpecError, _fetch_remote
 
         def boom(*a, **k):
             raise urllib.error.URLError("refused")
 
-        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        monkeypatch.setattr(oi, "_open_spec", boom)
         with pytest.raises(SpecError) as exc:
             _fetch_remote(url)
         _assert_clean(str(exc.value))
@@ -274,7 +274,7 @@ class TestOtherMessagesRedactTheUrl:
         def http_err(*a, **k):
             raise urllib.error.HTTPError(url, 500, "bad", None, None)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(urllib.request, "urlopen", http_err)
+        monkeypatch.setattr(oi, "_open_spec", http_err)
         with pytest.raises(SpecError) as exc2:
             _fetch_remote(url)
         _assert_clean(str(exc2.value))

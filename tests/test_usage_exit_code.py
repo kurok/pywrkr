@@ -693,7 +693,6 @@ def test_unwritable_baseline_after_the_run_is_1(tmp_path, capsys):
 )
 def test_fetch_remote_classifies_failures(failure, expected, monkeypatch):
     import urllib.error
-    import urllib.request
 
     from pywrkr import openapi_import as oi
 
@@ -706,7 +705,7 @@ def test_fetch_remote_classifies_failures(failure, expected, monkeypatch):
             "value": ValueError("bad url"),
         }[failure]
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(oi, "_open_spec", fake)
     with pytest.raises(oi.SpecError) as exc:
         oi._fetch_remote("http://127.0.0.1:9/s.json")
     assert type(exc.value).__name__ == expected

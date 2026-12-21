@@ -1188,12 +1188,51 @@ invented.
         "--ssl-verify",
         action="store_true",
         default=False,
-        help="Verify TLS certificates when fetching a remote spec",
+        help="Verify TLS certificates when fetching a remote spec "
+        "(default: off, or set PYWRKR_SSL_VERIFY=1)",
     )
     parser.add_argument(
-        "--ca-bundle", default=None, metavar="FILE", help="CA bundle for the remote spec fetch"
+        "--ca-bundle",
+        default=None,
+        metavar="FILE",
+        help="CA bundle for the remote spec fetch; implies --ssl-verify (or PYWRKR_CA_BUNDLE)",
+    )
+    parser.add_argument(
+        "--allow-insecure-credentials",
+        action="store_true",
+        default=False,
+        help="Lab use only: send user:password@ from an https spec URL without "
+        "certificate verification (or set PYWRKR_ALLOW_INSECURE_CREDENTIALS=1)",
     )
     return parser
+
+
+def _resolve_ssl_config(args: argparse.Namespace) -> tuple[SSLConfig, SSLConfig]:
+    """Merge the TLS flags with the ``PYWRKR_*`` environment (#492).
+
+    Shared by the main command and ``openapi-import``, so both read
+    ``PYWRKR_SSL_VERIFY``, ``PYWRKR_CA_BUNDLE`` and
+    ``PYWRKR_ALLOW_INSECURE_CREDENTIALS`` the same way.
+
+    Returns:
+        ``(ssl_config, env_ssl)``: the merged settings, and what the
+        environment alone gave (the caller reports a missing bundle itself).
+        Exits 64 when the environment contradicts itself.
+    """
+    try:
+        env_ssl = SSLConfig.from_env(warn_missing_bundle=False)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    # A --ca-bundle implies verification (SSLConfig.__post_init__), so it also
+    # wins over PYWRKR_SSL_VERIFY=0.
+    ssl_config = SSLConfig(
+        verify=args.ssl_verify or env_ssl.verify,
+        ca_bundle=args.ca_bundle or env_ssl.ca_bundle,
+        allow_insecure_credentials=args.allow_insecure_credentials
+        or env_ssl.allow_insecure_credentials,
+    )
+    return ssl_config, env_ssl
 
 
 def _run_openapi_import(args: argparse.Namespace) -> None:
@@ -1207,6 +1246,27 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         assert_status=args.assert_status,
         think_time=args.think_time,
     )
+    ssl_config, _ = _resolve_ssl_config(args)
+    try:
+        spec_url = urlparse(args.spec)
+    except ValueError:
+        spec_url = None  # load_spec reports it
+    if spec_url is not None and spec_url.scheme == "https" and not ssl_config.verify:
+        # Off by default for consistency with the benchmark (#491); say so once.
+        print(
+            "NOTE: the spec host's TLS certificate is not verified (the default). "
+            "Use --ssl-verify, PYWRKR_SSL_VERIFY=1 or --ca-bundle FILE.",
+            file=sys.stderr,
+        )
+        if ssl_config.allow_insecure_credentials and "@" in spec_url.netloc:
+            userinfo = spec_url.netloc.rpartition("@")[0]
+            if userinfo.strip(":"):
+                print(
+                    "WARNING: the spec URL's user name and password are sent without "
+                    "certificate verification (--allow-insecure-credentials). They may be "
+                    "exposed to a man-in-the-middle attack.",
+                    file=sys.stderr,
+                )
     try:
         content, report = convert_openapi(
             spec_source=args.spec,
@@ -1214,7 +1274,7 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
             output_format=args.format,
             config=config,
             name=args.name,
-            ssl_config=SSLConfig(verify=args.ssl_verify, ca_bundle=args.ca_bundle),
+            ssl_config=ssl_config,
             timeout=args.timeout,
         )
     except SpecFetchError as e:
@@ -2049,19 +2109,7 @@ def _parse_and_validate_args(
 
     # Build SSL config from CLI args + environment
     # The CLI reports a missing bundle itself (below) when the run would use it.
-    try:
-        env_ssl = SSLConfig.from_env(warn_missing_bundle=False)
-    except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
-    # A --ca-bundle implies verification (SSLConfig.__post_init__), so it also
-    # wins over PYWRKR_SSL_VERIFY=0.
-    ssl_config = SSLConfig(
-        verify=args.ssl_verify or env_ssl.verify,
-        ca_bundle=args.ca_bundle or env_ssl.ca_bundle,
-        allow_insecure_credentials=args.allow_insecure_credentials
-        or env_ssl.allow_insecure_credentials,
-    )
+    ssl_config, env_ssl = _resolve_ssl_config(args)
 
     # Every target this run will reach: the URL (or scenario base_url) and
     # each --url-file entry.
