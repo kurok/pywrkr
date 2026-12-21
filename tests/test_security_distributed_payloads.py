@@ -94,6 +94,8 @@ class TestDeserializeStatsTypes(unittest.TestCase):
             "lat_seen_below_len": {"latencies": [0.1, 0.2], "latencies_total_seen": 1},
             "bd_seen_huge_empty": {"breakdowns": [], "breakdowns_total_seen": 2**53},
             "bd_seen_below_len": {"breakdowns": [{}, {}], "breakdowns_total_seen": 1},
+            "lat_seen_huge_one_sample": {"latencies": [0.1], "latencies_total_seen": 2**53},
+            "bd_seen_huge_one_sample": {"breakdowns": [{}], "breakdowns_total_seen": 2**53},
         }
         for name, payload in cases.items():
             with self.subTest(name):
@@ -317,6 +319,13 @@ class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
                 merged, _ = result
                 self.assertEqual(len(merged.latencies), 250)
                 self.assertEqual(merged.total_requests, 250)
+
+    async def test_huge_seen_with_one_sample_does_not_take_over(self):
+        payload = {"latencies": [9.0], "latencies_total_seen": 2**53}
+        result, _ = await self._run([self._result(payload)])
+        merged, _ = result
+        self.assertEqual(len(merged.latencies), 250)
+        self.assertNotIn(9.0, list(merged.latencies))
 
     async def test_negative_seen_does_not_erase_good_latencies(self):
         result, _ = await self._run([self._result({"latencies_total_seen": -(2**40)})])

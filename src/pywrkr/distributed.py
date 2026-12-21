@@ -866,6 +866,13 @@ def _checked_seen(name: str, seen: int, kept: int) -> int:
         raise ValueError(f"{name} is {seen}, less than the {kept} samples sent")
     if kept == 0 and seen > 0:
         raise ValueError(f"{name} is {seen} but no samples were sent")
+    # A reservoir drops samples only once it is full, so one that is not full
+    # has seen exactly what it kept. Without this, one sample with a huge
+    # total_seen would take over the merged reservoir.
+    if kept < DEFAULT_RESERVOIR_SIZE and seen != kept:
+        raise ValueError(
+            f"{name} is {seen}, but a reservoir holding {kept} samples has seen exactly {kept}"
+        )
     return seen
 
 
