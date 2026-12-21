@@ -423,12 +423,18 @@ def evaluate_assertions(
                 continue
             if json_rule.expected == ANY_VALUE:
                 continue
-            if not _json_matches(actual, json_rule.expected):
-                failures.append(
-                    AssertionFailure(
+            try:
+                matched = _json_matches(actual, json_rule.expected)
+                if not matched:
+                    failure = AssertionFailure(
                         f"AssertJson: {json_rule.expr} != {json_rule.expected!r}",
                         f"was {actual!r}",
                     )
-                )
+            except (RecursionError, ExtractError):
+                # Nested deeper than json.dumps or repr can handle.
+                matched = False
+                failure = AssertionFailure(f"AssertJson: {json_rule.expr}: value nested too deeply")
+            if not matched:
+                failures.append(failure)
 
     return failures

@@ -202,6 +202,45 @@ class TestJsonErrorKeys(unittest.TestCase):
         self.assertIn("not valid JSON", str(failures[0]))
 
 
+class TestNestedTooDeepToWrite(unittest.TestCase):
+    """json.loads accepts nesting that json.dumps cannot write back."""
+
+    DEEP = b'{"a":' + b"[" * 50_000 + b"]" * 50_000 + b"}"
+
+    def test_extract_dumps_recursion_is_an_extract_failure(self):
+        rules = {"t": compile_extractor("t", "json", "$.a")}
+        with patch("pywrkr.templating.json.dumps", side_effect=RecursionError):
+            values, failures = apply_extractors(rules, b'{"a":[1]}', {})
+        self.assertEqual(values, {})
+        self.assertEqual(failures, ["t: extracted value is nested too deeply"])
+
+    def test_assert_dumps_recursion_is_a_failed_assertion(self):
+        from pywrkr.assertions import evaluate_assertions, parse_step_assertions
+
+        rules = parse_step_assertions({"assert_json": {"$.a": "x"}}, "Step 0")
+        with patch("pywrkr.templating.json.dumps", side_effect=RecursionError):
+            failures = evaluate_assertions(rules, 200, b'{"a":[1]}', {}, 0.01)
+        self.assertEqual([f.key for f in failures], ["AssertJson: $.a: value nested too deeply"])
+
+    def test_real_depth_extract_and_assert(self):
+        from pywrkr.assertions import evaluate_assertions, parse_step_assertions
+
+        try:
+            json.dumps(json.loads(self.DEEP))
+            self.skipTest("this interpreter can write the document back")
+        except RecursionError:
+            pass
+        except ValueError:
+            self.skipTest("this interpreter cannot parse the document")
+        rules = {"t": compile_extractor("t", "json", "$.a")}
+        values, failures = apply_extractors(rules, self.DEEP, {})
+        self.assertEqual(values, {})
+        self.assertEqual(failures, ["t: extracted value is nested too deeply"])
+        arules = parse_step_assertions({"assert_json": {"$.a": "x"}}, "Step 0")
+        found = evaluate_assertions(arules, 200, self.DEEP, {}, 0.01)
+        self.assertEqual([f.key for f in found], ["AssertJson: $.a: value nested too deeply"])
+
+
 @requires_http2
 class TestHttpxUnsendable(unittest.IsolatedAsyncioTestCase):
     CASES = {

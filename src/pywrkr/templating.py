@@ -494,7 +494,11 @@ def stringify(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
-    return json.dumps(value, separators=(",", ":"))
+    try:
+        return json.dumps(value, separators=(",", ":"))
+    except RecursionError:
+        # json.loads accepts deeper nesting than json.dumps can write back.
+        raise ExtractError("extracted value is nested too deeply") from None
 
 
 # ---------------------------------------------------------------------------
@@ -627,7 +631,7 @@ def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
             # The parser's text names a position in a body the server chose, so
             # it is logged and not put in the message, which becomes an error
             # key: one constant key however the body is malformed.
-            logger.debug("JSON parse failed: %s", type(exc).__name__)
+            logger.debug("JSON parse failed: %s: %s", type(exc).__name__, exc)
             raise ExtractError("response body is not valid JSON") from None
     return cache[_JSON_CACHE_KEY]
 
