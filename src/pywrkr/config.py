@@ -614,6 +614,8 @@ def fit_rps_per_second(counts: "list[int]", duration: float) -> list[int]:
     nodes) is folded into the last slot so the total still equals the request
     count. Use :func:`rps_slot_duration` to pick *duration*.
     """
+    if not math.isfinite(duration):
+        raise ValueError("duration must be finite")
     slots = max(1, math.ceil(duration)) if duration > 0 else 1
     fitted = list(counts[:slots])
     if len(fitted) < slots:
