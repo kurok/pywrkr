@@ -121,18 +121,22 @@ class HeaderInjectionError(Exception):
 
 
 class StepPathError(Exception):
-    """Raised when a rendered HTTP step path would change the target host.
+    """Raised when a rendered step path or ``ws`` URL would leave the target host.
 
     The path is appended to ``scheme://host[:port]``, so a value that does not
     start with ``/``, ``?`` or ``#`` (``@other.host/x``, ``.other.host/x``, digits
     that extend the port) moves the request, and the run's credentials, to
     another authority. The rendered value can hold a token or text a server
     chose, so the message and the error key never include it.
+
+    A ``ws:`` step is an absolute URL; one whose host comes from a ``${...}``
+    must stay on the target host.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, message: str | None = None) -> None:
         super().__init__(
-            "rendered path must be empty or start with '/', '?' or '#'; "
+            message
+            or "rendered path must be empty or start with '/', '?' or '#'; "
             "it would change the target host"
         )
 
