@@ -178,10 +178,16 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        # The url input is a target, never an option or a subcommand. The value
+        # is not echoed: it may itself hold a workflow command.
+        URL_RE='^([hH][tT][tT][pP][sS]?|[wW][sS][sS]?)://'
+        if [ -n "$PYWRKR_URL" ] && ! [[ "$PYWRKR_URL" =~ $URL_RE ]]; then
+          echo "::error::The url input must start with http://, https://, ws:// or wss://. Pass pywrkr flags in the args input."
+          exit 1
+        fi
         # Before any request: the baseline is read after the run has written its files.
         "$PYWRKR_PY" "$ACTION_PATH/action/check_baseline.py"
         CMD=("$PYWRKR_BIN")
-        if [ -n "$PYWRKR_URL" ]; then CMD+=("$PYWRKR_URL"); fi
         # shlex, not the shell: `args` must never be re-parsed as code.
         while IFS= read -r token; do
           if [ -n "$token" ]; then CMD+=("$token"); fi
@@ -189,12 +195,20 @@ runs:
         CMD+=(--json "$RESULTS_FILE")
         if [ -n "$SAVE_BASELINE" ]; then CMD+=(--save-baseline "$SAVE_BASELINE"); fi
         if [ -n "$HTML_REPORT" ]; then CMD+=(--html-report "$HTML_REPORT"); fi
+        # Last, behind `--`: nothing in the url can then be read as an option.
+        if [ -n "$PYWRKR_URL" ]; then CMD+=(-- "$PYWRKR_URL"); fi
 
+        # pywrkr prints text the target controls (Content-Encoding, errors), so
+        # workflow commands are off while it runs. The token is new each run.
+        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::group::pywrkr"
+        echo "::stop-commands::$STOP"
         set +e
-        "${CMD[@]}"
+        "${CMD[@]}" 2>&1
         RC=$?
         set -e
+        echo
+        echo "::$STOP::"
         echo "::endgroup::"
 
         echo "results-file=$RESULTS_FILE" >> "$GITHUB_OUTPUT"
@@ -235,10 +249,15 @@ runs:
         # for pywrkr, and then for the Verdict step, to report.
         mkdir -p -- "$(dirname -- "$SUMMARY_FILE")" || true
 
+        # Same as the benchmark step: pywrkr's output is not ours to trust.
+        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')"
+        echo "::stop-commands::$STOP"
         set +e
-        "${CMD[@]}"
+        "${CMD[@]}" 2>&1
         RC=$?
         set -e
+        echo
+        echo "::$STOP::"
 
         # Outputs and verdict first: nothing after this point may stop them
         # from being written, or the Verdict step has nothing to report.

@@ -227,7 +227,8 @@ def test_content_encoding_line_is_clean() -> None:
         )
         with contextlib.redirect_stdout(io.StringIO()):
             stats, duration = asyncio.run(pywrkr.run_benchmark(config))
-    assert any(not k.isprintable() for k in stats.content_encodings)
+    # The control characters never reach the stats now (#501).
+    assert set(stats.content_encodings) == {"other"}
     assert_clean(_format_content_encodings(stats))
     out = io.StringIO()
     _print_console_results(stats, duration, 1, time.monotonic(), config, file=out)

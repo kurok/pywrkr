@@ -667,6 +667,36 @@ def merge_reservoirs(samplers: list, capacity: int) -> "ReservoirSampler":
 
 _MAX_STEP_NAMES = 500
 
+# A coding is a token; one header may list a few. Anything else is the
+# target's text, not ours to print, so it is counted as "other" (#501).
+_CODING_RE = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]{1,32}")
+_MAX_CODINGS = 4
+_MAX_CONTENT_ENCODINGS = 32
+_OTHER_ENCODING = "other"
+
+
+def normalize_content_encoding(raw: str) -> str | None:
+    """The coding to count for a ``Content-Encoding`` value, or None for none.
+
+    Empty and ``identity`` mean no encoding. One to four comma-separated
+    tokens are kept, lower-cased and joined with ``", "``; any other value is
+    reported as ``"other"`` so a server cannot put its own text in the report.
+    """
+    value = raw.strip().lower()
+    if not value or value == "identity":
+        return None
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) <= _MAX_CODINGS and all(_CODING_RE.fullmatch(part) for part in parts):
+        return ", ".join(parts)
+    return _OTHER_ENCODING
+
+
+def count_content_encoding(counts: "dict[str, int]", encoding: str, n: int = 1) -> None:
+    """Add *n* to *encoding*, counting under "other" once there are 32 keys."""
+    if encoding not in counts and len(counts) >= _MAX_CONTENT_ENCODINGS:
+        encoding = _OTHER_ENCODING
+    counts[encoding] = counts.get(encoding, 0) + n
+
 
 def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     """Merge a list of WorkerStats into one aggregated WorkerStats.
@@ -693,7 +723,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         for k, v in ws.http_versions.items():
             merged.http_versions[k] += v
         for k, v in ws.content_encodings.items():
-            merged.content_encodings[k] += v
+            count_content_encoding(merged.content_encodings, k, v)
         merged.encoding_unknown_responses += ws.encoding_unknown_responses
         merged.total_wire_bytes += ws.total_wire_bytes
         merged.wire_bytes_responses += ws.wire_bytes_responses

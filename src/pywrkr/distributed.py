@@ -40,10 +40,12 @@ from pywrkr.config import (
     check_scenario_steps,
     check_url_scheme,
     check_verbosity,
+    count_content_encoding,
     default_step_name,
     fit_rps_per_second,
     loggable_url,
     merge_stats,
+    normalize_content_encoding,
     parse_extract_spec,
     rps_slot_duration,
     validate_target_url,
@@ -953,7 +955,10 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.http_versions.update(_count_map(data, "http_versions"))
     if "content_encodings" in data:
         for k, v in _field_mapping(data, "content_encodings").items():
-            ws.content_encodings[k] = int(_non_negative(k, v, "content_encodings"))
+            count = int(_non_negative(k, v, "content_encodings"))
+            encoding = normalize_content_encoding(k)
+            if encoding is not None:
+                count_content_encoding(ws.content_encodings, encoding, count)
         ws.total_wire_bytes = int(
             _non_negative("total_wire_bytes", data.get("total_wire_bytes", 0))
         )
