@@ -775,7 +775,7 @@ placeholder. When a `${...}` can change the host or port (`${next}`, `ws://${dat
 host: the host of the URL the run was started with (or `base_url`). Case and a trailing dot are
 ignored, and the port is not checked. Anything else is counted as a `StepPathError` in the same
 way, and no handshake is sent. A run with no target host (possible only by calling
-`pywrkr.workers.run_benchmark` directly) refuses every such URL. There is no per-step opt-out.
+`run_benchmark` directly) refuses every such URL. There is no per-step opt-out.
 
 #### Step assertions
 

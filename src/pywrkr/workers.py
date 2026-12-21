@@ -18,7 +18,7 @@ from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
-import yarl
+import yarl  # installed with aiohttp, which depends on it; the parser ws_connect uses
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend, header_value
