@@ -37,9 +37,9 @@ FROM python:3.13-alpine@sha256:1a63a53928ce53d2b0baf08092a703f4840ac5dfbd61fd488
 # `pip check` fails the build if an installed package's requirements are unmet.
 COPY requirements-image.txt /tmp/
 COPY --from=builder /build/dist/*.whl /tmp/
-RUN pip install --no-cache-dir --require-hashes --only-binary :all: --no-deps \
+RUN pip install --no-cache-dir --root-user-action=ignore --require-hashes --only-binary :all: --no-deps \
         -r /tmp/requirements-image.txt \
-    && pip install --no-cache-dir --no-deps /tmp/*.whl \
+    && pip install --no-cache-dir --root-user-action=ignore --no-deps /tmp/*.whl \
     && pip check \
     && rm /tmp/*.whl /tmp/requirements-image.txt
 

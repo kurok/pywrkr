@@ -10,6 +10,7 @@ and the committed requirements file consistent with ``pyproject.toml``.
 from __future__ import annotations
 
 import re
+import subprocess
 from importlib.metadata import PackageNotFoundError, requires
 from pathlib import Path
 
@@ -27,16 +28,48 @@ BUILD_REQUIREMENTS = "requirements-build.txt"
 SOURCE = ROOT / "requirements-image.in"
 WORKFLOW = ROOT / ".github" / "workflows" / "docker-publish.yml"
 
-_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", ".tox", ".terraform"}
+_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    ".tox",
+    ".terraform",
+    ".claude",
+    "build",
+    "dist",
+}
+
+
+def _is_dockerfile(name: str) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return (base == "Dockerfile" or base.startswith("Dockerfile.")) and not base.endswith(
+        ".dockerignore"
+    )
 
 
 def _find_dockerfiles() -> list[Path]:
-    """Every Dockerfile in the repository, found by glob, outside tool directories."""
-    return sorted(
-        path
-        for path in ROOT.rglob("Dockerfile*")
-        if path.is_file() and not _SKIP_DIRS & set(path.relative_to(ROOT).parts)
-    )
+    """Every tracked Dockerfile (Dockerfile, */Dockerfile, Dockerfile.*), from git.
+
+    Without git (a source archive), a glob of the tree stands in for it.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(
+            path
+            for path in ROOT.rglob("Dockerfile*")
+            if path.is_file()
+            and _is_dockerfile(path.name)
+            and not _SKIP_DIRS & set(path.relative_to(ROOT).parts)
+        )
+    names = [n for n in out.split("\0") if n and _is_dockerfile(n)]
+    return sorted(ROOT / n for n in names if (ROOT / n).is_file())
 
 
 DOCKERFILES = _find_dockerfiles()
@@ -478,8 +511,22 @@ def test_a_pull_request_builds_the_multi_region_image_read_only():
 
 def test_dependabot_watches_every_dockerfile_directory():
     config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
-    watched = {u["directory"] for u in config["updates"] if u["package-ecosystem"] == "docker"}
+    watched: set[str] = set()
+    for update in config["updates"]:
+        if update["package-ecosystem"] == "docker":
+            watched.update(update.get("directories", []))
+            if "directory" in update:
+                watched.add(update["directory"])
     for dockerfile in DOCKERFILES:
         rel = dockerfile.parent.relative_to(ROOT).as_posix()
         directory = "/" if rel == "." else "/" + rel
         assert directory in watched, f"dependabot does not watch {dockerfile.relative_to(ROOT)}"
+
+
+def test_the_jenkins_pipeline_builds_the_multi_region_image_with_buildkit():
+    """RUN --network=none needs BuildKit, which a plain `docker build` may not use."""
+    jenkinsfile = (ROOT / "infra" / "multi-region" / "jenkins" / "Jenkinsfile").read_text()
+    builds = [ln for ln in jenkinsfile.splitlines() if "docker build" in ln]
+    assert builds
+    for line in builds:
+        assert "DOCKER_BUILDKIT=1 docker build" in line, line

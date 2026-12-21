@@ -19,10 +19,17 @@ on:
       - "requirements-image.txt"
       - "src/**"
       - "pyproject.toml"
+      - "README.md"
+      - "LICENSE"
+      - ".dockerignore"
       - ".github/workflows/multi-region-image.yml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-multi-region:
@@ -55,5 +62,11 @@ jobs:
           image=pywrkr-multi-region:check
           docker run --rm "$image" --help > /dev/null
           docker run --rm --entrypoint python "$image" -c \
-            "import opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http, aiohttp"
+            "import httpx, h2, opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http, rich, yaml, aiohttp"
+          # As ECS runs it. The target is a closed port, so pywrkr records
+          # connection errors and exits 1 (as check-image.sh notes); it still
+          # writes its report. The `;` makes the exit status that of `test -s`,
+          # so the step fails only when no report is written.
+          docker run --rm --entrypoint sh "$image" -c \
+            'pywrkr http://127.0.0.1:1/ -n 1 --json /tmp/r.json >/dev/null; test -s /tmp/r.json'
           docker run --rm --entrypoint ls "$image" /scenarios

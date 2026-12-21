@@ -285,7 +285,7 @@ docker build -t pywrkr:v1.0 -f infra/multi-region/Dockerfile .
 # Push to home region ECR — ECR replication handles the rest
 ```
 
-The build needs BuildKit (the default in current Docker) and the repository root as the context. The
+The build needs BuildKit (`RUN --network=none`) and the repository root as the context. BuildKit is the default only where buildx is installed, so run `DOCKER_BUILDKIT=1 docker build ...` otherwise; the Jenkins pipeline sets it, and its agent needs Docker with BuildKit/buildx. The
 image is pinned: the base is `python:3.13-alpine` by digest, and every Python package comes from
 `requirements-build.txt` (builder) or `requirements-image.txt` (runtime) with a version and a hash, so
 the same commit gives the same dependencies. A pull request that changes the Dockerfile, those files,
