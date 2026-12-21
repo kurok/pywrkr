@@ -177,8 +177,9 @@ def test_rps_per_second_count_bounded(tmp_path, caplog):
         dist._deserialize_stats({"rps_per_second": [2**53 + 1]})
 
     # integration: the rogue result is discarded, the honest one is kept
-    result, _ = _run_master(_cfg("n", tmp_path), ("duration", 1.0))
-    assert result[0].total_requests == 10
+    (stats, _code), _ = _run_master(_cfg("n", tmp_path), ("counts", [2**53 + 1]))
+    assert "malformed result discarded" in caplog.text
+    assert stats.total_requests == 5
 
 
 def test_print_rps_timeline_rows_are_bounded():
