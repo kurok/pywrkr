@@ -3,6 +3,9 @@
 # from resolving setuptools and wheel from the index into a throwaway
 # environment, and --network=none makes the build step fail if anything still
 # tries to reach one. The runtime stage has no build tooling in it.
+# requirements-build.txt is compiled for 3.12 and accepted on 3.13 because no
+# pin carries a python_version marker at or above 3.12 (a test checks that).
+# BuildKit is required for RUN --network=none.
 FROM python:3.13-alpine@sha256:1a63a53928ce53d2b0baf08092a703f4840ac5dfbd61fd48802dbf48e08c801e AS builder
 
 WORKDIR /build

@@ -310,6 +310,7 @@ as an OCI referrer next to the image and names every tag of both registries, and
 digest-pinned Python base image. The build backend (`setuptools`, `wheel`, `build`) is not recorded
 in it; it is pinned by version and sha256 in `requirements-build.txt` and installed with
 `pip --require-hashes`, and the wheel is built with `--no-isolation`, so it is not resolved from the index.
+A local `docker build .` needs BuildKit (the builder's `RUN --network=none`).
 
 ## Quick Start
 

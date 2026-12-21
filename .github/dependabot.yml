@@ -32,7 +32,7 @@ updates:
 
   # The Dockerfile pins its base image by digest, which is what makes
   # the build-provenance attestation mean anything -- and what makes it go
-  # stale silently without something watching them.
+  # stale silently without something watching it.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

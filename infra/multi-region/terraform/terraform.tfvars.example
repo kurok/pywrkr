@@ -58,7 +58,7 @@ users         = 10
 connections   = 10
 rate          = 0        # 0 = unlimited
 thresholds    = ["p95 < 500ms", "error_rate < 5%"]
-scenario_file = ""       # e.g., "/scenarios/api-flow.json"
+scenario_file = ""       # e.g., "/scenarios/api-flow.json" (a file you mount; the published image ships none)
 
 # --- Container image ---
 image_tag = "latest"

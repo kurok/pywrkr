@@ -962,10 +962,10 @@ worker_count = 5     # each worker targets ~200 RPS
 
 ### Scenario Mode
 
-Executes a multi-step scenario file instead of a single URL. The scenario file must be available inside the container (baked into the Docker image or mounted).
+Executes a multi-step scenario file instead of a single URL. The scenario file must be available inside the container. The published image ships no scenarios, so mount the file into the task (the files in `infra/scenarios/` are examples).
 
 ```hcl
-scenario_file = "/scenarios/api-test.json"
+scenario_file = "/scenarios/api-test.json"   # a path you mount; the image ships none
 target_url    = "https://your-api.com"   # base URL for ${TARGET_URL} in scenario
 users         = 200
 worker_count  = 4
@@ -975,7 +975,7 @@ worker_count  = 4
 
 ## Scenarios
 
-Scenario files define multi-step HTTP workflows. They are JSON files placed in `infra/scenarios/` and baked into the Docker image at `/scenarios/`.
+Scenario files define multi-step HTTP workflows. The files in `infra/scenarios/` are examples; the published image ships no scenarios, so mount the file into the task, for example at `/scenarios/`.
 
 ### Simple GET (`/scenarios/simple-get.json`)
 
@@ -1043,7 +1043,7 @@ Scenario files define multi-step HTTP workflows. They are JSON files placed in `
 
 ### Writing Custom Scenarios
 
-Create a new JSON file in `infra/scenarios/` and rebuild the Docker image, or mount it as a volume in the task definition.
+Create a new JSON file (for example in `infra/scenarios/`) and mount it as a volume in the task definition; the published image does not contain it.
 
 Environment variables available in scenarios:
 - `${TARGET_URL}` — the base target URL from Terraform configuration
