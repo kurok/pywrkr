@@ -19,7 +19,13 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
 
-from pywrkr.config import _WORD_SHAPE_RE, HTTP_SCHEMES, default_step_name, encode_url_chars
+from pywrkr.config import (
+    _WORD_SHAPE_RE,
+    HTTP_SCHEMES,
+    default_step_name,
+    encode_url_chars,
+    loggable_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,9 +249,9 @@ def parse_har(path: str) -> list[HarEntry]:
                     body = raw.decode("utf-8")
                 except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
                     logger.warning(
-                        "Skipping base64 body for %s %s: %s",
+                        "Skipping base64 body for %r %s: %s",
                         method,
-                        url,
+                        loggable_url(url),
                         exc,
                     )
             else:
@@ -696,7 +702,7 @@ def har_to_url_file(
             logger.warning(
                 "Skipping HAR entry with control characters: method=%r url=%r",
                 entry.method,
-                entry.url,
+                loggable_url(entry.url),
             )
             continue
         key = (entry.method, entry.url)

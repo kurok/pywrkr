@@ -205,7 +205,14 @@ def _parse_document(text: str, origin: str) -> dict:
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as yaml_error:
-            raise SpecError(f"{origin}: not valid JSON or YAML: {yaml_error}") from None
+            # PyYAML's full message quotes lines of the document. `problem` can
+            # still name a tag or alias token (same as _parse_scenario_content).
+            mark = getattr(yaml_error, "problem_mark", None)
+            location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            problem = getattr(yaml_error, "problem", None) or getattr(
+                yaml_error, "reason", "invalid input"
+            )
+            raise SpecError(f"{origin}: not valid JSON or YAML{location}: {problem}") from None
     if not isinstance(data, dict):
         raise SpecError(
             f"{origin}: expected an OpenAPI object at the document root, got {type(data).__name__}"
@@ -264,31 +271,34 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     scheme = urlparse(source).scheme
     if scheme in ("http", "https"):
         text = _fetch_remote(source, ssl_config, timeout)
+        origin = loggable_url(source)
     elif scheme and len(scheme) > 1:
         raise SpecError(f"Unsupported spec location scheme {scheme!r}: use a path, http or https")
     else:
         if not os.path.isfile(source):
-            raise SpecError(f"Spec file not found: {source}")
+            shown = loggable_url(source) if any(c in source for c in "?@#;") else source
+            raise SpecError(f"Spec file not found: {shown}")
         with open(source, "r", encoding="utf-8") as handle:
             text = handle.read()
+        origin = source
 
-    spec = _parse_document(text, source)
+    spec = _parse_document(text, origin)
 
     if "swagger" in spec and "openapi" not in spec:
         raise SpecError(
-            f"{source}: this is Swagger {spec['swagger']}, which pywrkr does not read. "
+            f"{origin}: this is Swagger {spec['swagger']}, which pywrkr does not read. "
             "Convert it to OpenAPI 3 first (e.g. with swagger2openapi or the "
             "editor.swagger.io converter) and import the result."
         )
     version = str(spec.get("openapi", ""))
     if not version:
         raise SpecError(
-            f"{source}: no `openapi` version field. This does not look like an OpenAPI document."
+            f"{origin}: no `openapi` version field. This does not look like an OpenAPI document."
         )
     if not version.startswith("3."):
-        raise SpecError(f"{source}: OpenAPI {version} is not supported; pywrkr reads 3.0 and 3.1")
+        raise SpecError(f"{origin}: OpenAPI {version} is not supported; pywrkr reads 3.0 and 3.1")
     if not isinstance(spec.get("paths"), dict):
-        raise SpecError(f"{source}: no `paths` object, so there is nothing to generate")
+        raise SpecError(f"{origin}: no `paths` object, so there is nothing to generate")
     return spec
 
 
