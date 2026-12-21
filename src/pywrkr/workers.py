@@ -31,10 +31,12 @@ from pywrkr.config import (
     WorkerStats,
     _count_second,
     _relay_interrupt,
+    count_content_encoding,
     default_step_name,
     fit_rps_per_second,
     loggable_url,
     merge_stats,
+    normalize_content_encoding,
     rps_slot_duration,
 )
 from pywrkr.exit_codes import (
@@ -594,10 +596,13 @@ async def _execute_request(
         # (HEAD, 1xx, 204, 304) may still declare the length or encoding a GET
         # would have, and counts for neither.
         if _response_has_body(method, resp.status):
-            encoding = (header_value(resp.headers, "Content-Encoding") or "").strip().lower()
-            # "identity" is the absence of an encoding.
-            if encoding and encoding != "identity":
-                stats.content_encodings[encoding] += 1
+            # "identity" is the absence of an encoding. The value is the
+            # target's text: only a plain coding is kept (#501).
+            encoding = normalize_content_encoding(
+                header_value(resp.headers, "Content-Encoding") or ""
+            )
+            if encoding is not None:
+                count_content_encoding(stats.content_encodings, encoding)
             # The wire length, when the response states it. A chunked response
             # states nothing, and aiohttp counts the decoded bytes we already
             # have, so those are left out of the sum and counted separately.

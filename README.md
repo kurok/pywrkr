@@ -545,6 +545,10 @@ When a response is compressed the report says so, next to the transfer figures:
   Wire Body:         3.91KB (100 responses, headers excluded)
 ```
 
+A `Content-Encoding` value that is not one to four plain coding tokens (such as `gzip` or
+`gzip, br`) is counted as `other`, and at most 32 distinct values are kept; further values
+are also counted as `other`.
+
 - `Wire Body` / `total_wire_bytes` is the sum of the declared `Content-Length` of the responses
   that have a body: the compressed **body** bytes only, without headers, framing or TLS, so it is
   below the network total. A chunked response declares no length, so `wire_bytes_responses` (also
@@ -1165,7 +1169,7 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 
 | Input | Default | Description |
 |-------|---------|-------------|
-| `url` | — | Target URL. Omit only if `args` supplies its own target. |
+| `url` | — | Target URL; must start with `http://`, `https://`, `ws://` or `wss://` (anything else fails the step before pywrkr runs). Omit only if `args` supplies its own target. Pass flags in `args`, never here. |
 | `args` | `""` | Any other pywrkr flags, e.g. `-c 50 -d 30 --rate 200`. |
 | `thresholds` | `""` | Absolute gates, one per line (`p95 < 500ms`). |
 | `baseline` | `""` | Results file or glob to compare against. It must not name or match the `save-baseline` or `results-file` path: the Action reads it after the run, so the run would be compared with itself. The step fails before any request when it does. |
@@ -1212,7 +1216,14 @@ Two behaviours worth knowing about:
 - **The action depends on no other action.** It installs pywrkr into a private venv using the
   runner's own Python; there is no `uses:` inside it, so adopting it does not pull anything else
   into your supply chain. Every input reaches the shell through the environment rather than being
-  interpolated into a script, so an input from an untrusted fork cannot inject commands.
+  interpolated into a script, so an input cannot inject shell commands. The `url` input must be an
+  `http(s)` or `ws(s)` URL and is passed to pywrkr last, behind `--`, so it can never be read as an
+  option (such as `--url-file=PATH`) or a subcommand; pass flags in `args`, which is split with
+  `shlex` and is meant for the workflow author, not for text from outsiders. While pywrkr runs, the
+  action turns off GitHub workflow commands (`::stop-commands::` with a fresh token), so text from
+  the target, such as a `Content-Encoding` header, cannot forge annotations in your log. This
+  protection belongs to the action: pywrkr run directly in a `run:` step does not get it, so keep
+  its output out of the job log of untrusted targets or wrap it in the same stop and resume pair.
 
 If you would rather wire it up by hand, `pywrkr summary` is the same code the action calls:
 
