@@ -25,7 +25,6 @@ from pywrkr.backends import (
     HTTP2_INSTALL_HINT,
     CABundleError,
     InsecureCredentialsError,
-    _is_credential_header,  # noqa: F401  (re-exported; the helper lives in backends)
     check_ca_bundle,
     check_credentials_over_tls,
     credentials_in_use,

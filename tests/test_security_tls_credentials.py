@@ -325,3 +325,73 @@ def test_templated_step_path_counts_as_tls_when_credentials_are_used():
         check_credentials_over_tls(cfg, [cfg.url])
     cfg.basic_auth = None
     check_credentials_over_tls(cfg, [cfg.url])
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("Authorization", True),
+        ("X-Session", True),
+        ("X-Password", True),
+        ("Ocp-Apim-Subscription-Key", True),
+        ("X_Key", True),
+        ("X-CSRF-Token", True),
+        ("X-Signature", True),
+        ("X-Credentials", True),
+        ("X-ApiKey", True),
+        ("Keep-Alive", False),
+        ("Accept", False),
+        ("Monkey", False),
+        ("Content-Type", False),
+    ],
+)
+def test_credential_header_names(name, expected):
+    from pywrkr.backends import _is_credential_header
+
+    assert _is_credential_header(name) is expected
+
+
+def test_cli_refuses_a_session_header_and_a_scenario_step_session_header(server, tmp_path):
+    import json
+
+    code, err = cli([server.url, *BASE, "-H", "X-Session: abc"])
+    assert code == 64, err
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"steps": [{"path": "/", "headers": {"X-Session": "abc"}}]}))
+    code, err = cli([server.url, *BASE, "--scenario", str(path)])
+    assert code == 64, err
+    assert server.seen == []
+
+
+def test_api_ready_made_config_default_ssl_reads_env(server, monkeypatch):
+    config = BenchmarkConfig(
+        url=server.url, num_requests=1, connections=1, timeout_sec=5, basic_auth="u:p"
+    )
+    monkeypatch.setenv("PYWRKR_ALLOW_INSECURE_CREDENTIALS", "1")
+    assert pywrkr.run(config).total_errors == 0
+    monkeypatch.delenv("PYWRKR_ALLOW_INSECURE_CREDENTIALS")
+    monkeypatch.setenv("PYWRKR_SSL_VERIFY", "1")
+    # Env applies: verification is on, so no refusal; the handshake fails instead.
+    assert pywrkr.run(config).total_errors == 1
+
+
+def test_api_ready_made_config_explicit_ssl_is_used_as_given(server, monkeypatch):
+    monkeypatch.setenv("PYWRKR_ALLOW_INSECURE_CREDENTIALS", "1")
+    config = BenchmarkConfig(
+        url=server.url,
+        num_requests=1,
+        connections=1,
+        basic_auth="u:p",
+        ssl_config=SSLConfig(verify=False, allow_insecure_credentials=False, ca_bundle=None),
+    )
+    # Equal to the default, so env still applies (documented rule); a distinct
+    # explicit setting is kept.
+    explicit = BenchmarkConfig(
+        url=server.url,
+        num_requests=1,
+        connections=1,
+        basic_auth="u:p",
+        ssl_config=SSLConfig(verify=True, ca_bundle=str(server.ca)),
+    )
+    assert pywrkr.run(explicit).total_errors == 0
+    assert pywrkr.run(config).total_errors == 0

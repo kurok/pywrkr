@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import ssl
 import time
 from abc import ABC, abstractmethod
@@ -295,13 +296,32 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
     return any(is_tls(u) for u in candidates)
 
 
-_CREDENTIAL_HEADER_WORDS = ("auth", "token", "api-key", "apikey", "api_key", "secret", "cookie")
+_CREDENTIAL_HEADER_WORDS = (
+    "auth",
+    "token",
+    "api-key",
+    "apikey",
+    "api_key",
+    "secret",
+    "cookie",
+    "session",
+    "password",
+    "passwd",
+    "credential",
+    "csrf",
+    "signature",
+)
+# A name ending in "key" after a separator (Ocp-Apim-Subscription-Key, X_Key),
+# but not an unrelated word such as Monkey.
+_KEY_SUFFIX = re.compile(r"[-_]key$")
 
 
 def _is_credential_header(name: str) -> bool:
     """Whether a request header name usually carries a credential."""
     lowered = name.strip().lower()
-    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS)
+    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS) or bool(
+        _KEY_SUFFIX.search(lowered)
+    )
 
 
 def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> bool:

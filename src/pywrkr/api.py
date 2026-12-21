@@ -341,6 +341,10 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 f"Set them on the Config instead."
             )
         config = copy.copy(target)
+        if config.ssl_config == SSLConfig():
+            # Untouched default: the environment applies, as for a bare URL.
+            # An explicitly set ssl_config is used as given.
+            config.ssl_config = SSLConfig.from_env()
         if thresholds:
             config.thresholds = thresholds
     else:
