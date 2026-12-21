@@ -114,6 +114,11 @@ variable "test_duration" {
   description = "Test duration in seconds, passed to pywrkr -d flag as a float"
   type        = number
   default     = 60
+
+  validation {
+    condition     = var.test_duration > 0 && var.test_duration <= var.max_duration_seconds
+    error_message = "test_duration must be greater than 0 and at most max_duration_seconds."
+  }
 }
 
 variable "users" {

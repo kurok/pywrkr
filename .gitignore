@@ -26,6 +26,7 @@ venv/
 *.tfplan
 tfplan
 *.auto.tfvars
+*.auto.tfvars.json
 
 # OS
 .DS_Store

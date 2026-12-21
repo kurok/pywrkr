@@ -345,7 +345,7 @@ Create a Jenkins Pipeline job pointing to `infra/multi-region/jenkins/Jenkinsfil
 | `SCENARIO_FILE` | string | (empty) | Path to scenario JSON inside container |
 | `EGRESS_MODE` | choice | `nat_eip` | `nat_eip` or `public_ip` |
 | `CLEANUP_AFTER_RUN` | boolean | `true` | Destroy infrastructure after test |
-| `CONFIRM_PRODUCTION_TARGET` | string | `no` | Must be `yes` for non-internal URLs |
+| `CONFIRM_PRODUCTION_TARGET` | string | `no` | Must be `yes` for any target other than `example.com` or a host in `INTERNAL_TARGET_HOSTS` |
 | `OTEL_ENDPOINT` | string | (empty) | OTel collector URL |
 | `PROM_REMOTE_WRITE` | string | (empty) | Prometheus pushgateway URL |
 | `MASTER_CPU` | string | `1024` | Master task CPU units |
@@ -369,7 +369,7 @@ The master receives these values as separate arguments, never through a shell, s
 
 ```
 1. Checkout
-2. Validate Parameters — safety checks (confirm_production, max duration, max workers)
+2. Validate Parameters — `jenkins/validate_parameters.py` checks every parameter, then the safety checks (confirm_production, max duration, max workers)
 3. Build Docker Image
 4. Push to ECR (home region)
 5. Wait for ECR Replication — polls aws ecr describe-images in each target region (60s timeout)
@@ -541,9 +541,13 @@ Enable network-level visibility with `enable_flow_logs = true`. Flow logs are se
 
 | Control | How It Works |
 |---------|-------------|
-| Production target confirmation | `confirm_production` must be `"yes"` to target non-RFC1918/localhost URLs. Default: `"no"`. |
-| Duration cap | `max_duration_seconds` (default 300) prevents runaway tests. Validated by both Jenkins and Terraform. |
-| Worker cap | `max_workers_per_region` (default 10) limits blast radius. Terraform validates `worker_count` against this. |
+| Parameter validation | `jenkins/validate_parameters.py` runs first in the Validate Parameters stage, before any AWS call, and stops the build with one `<NAME>: <reason>` line per problem. Numbers must be digits only; `MASTER_CPU` and `WORKER_CPU` one of the Fargate sizes; `SCENARIO_FILE` empty or under `/scenarios/`; a threshold must not start with `-`. |
+| JSON variable file | The pipeline writes `jenkins.auto.tfvars.json` with `JsonOutput`, so no build parameter is ever part of HCL text. A quote or newline in a parameter cannot set another Terraform variable. |
+| Private targets blocked | `TARGET_URL`, `OTEL_ENDPOINT` and `PROM_REMOTE_WRITE` must resolve to public addresses only (`infra/jenkins/validate_target_url.py`, shared with the single-region pipeline). Loopback, RFC 1918, link-local (including the metadata service), carrier-grade NAT and multicast addresses are refused. **Behaviour change:** a target on a private address was accepted before. |
+| `INTERNAL_TARGET_HOSTS` | The only way to target an internal host: a comma-separated list of exact host names (case-insensitive; no wildcards or suffixes) in the `environment` block of `jenkins/Jenkinsfile`, for example `INTERNAL_TARGET_HOSTS = 'svc.internal,collector.internal'`. A listed host skips the address check and the production confirmation. It is not a build parameter, so the build user cannot change it. The address is checked once, when the build starts, not where the tasks connect. |
+| Production target confirmation | `CONFIRM_PRODUCTION_TARGET` must be `yes` for any target whose host (parsed from the URL) is not exactly `example.com` and not in `INTERNAL_TARGET_HOSTS`. Default: `no`. Terraform's `confirm_production` carries the value. |
+| Duration cap | `max_duration_seconds` (default 300) prevents runaway tests. Enforced by Jenkins (`TEST_DURATION` 1 to 300) and by a validation on Terraform's `test_duration`. |
+| Worker cap | `max_workers_per_region` (default 10) limits blast radius. Enforced by Jenkins (`WORKER_COUNT_PER_REGION` 1 to 10) and Terraform validates `worker_count` against this. |
 | Cleanup by default | `CLEANUP_AFTER_RUN=true` in Jenkins — infrastructure is torn down after every test. |
 | EIP release | EIPs have no `lifecycle.prevent_destroy` — `terraform destroy` releases them immediately. |
 | Resource tagging | All resources tagged `project=pywrkr`, `environment=<env>`, `managed-by=terraform` for cost tracking and orphan detection. |
