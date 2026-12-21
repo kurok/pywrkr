@@ -377,3 +377,32 @@ def test_secret_absent_from_outputs(tmp_path, monkeypatch, capsys):
         assert secret not in text
     if out_json.exists():
         json.loads(out_json.read_text())
+
+
+@posix_only
+@pytest.mark.parametrize(("mode", "warns"), [(0o620, False), (0o640, True), (0o604, True)])
+def test_permission_warning_checks_read_bits_only(tmp_path, capsys, mode, warns):
+    path = write(tmp_path, "auth.txt", "svc:FAKEPASS\n", mode=mode)
+    _, _, _, err = run_cli([BASE, "-A", f"@{path}"], capsys)
+    assert ("readable by other users" in err) is warns
+
+
+def test_env_basic_auth_with_cr_is_refused(monkeypatch, capsys):
+    monkeypatch.setenv("PYWRKR_BASIC_AUTH", "svc:FAKE\rPASS")
+    code, _, _, err = run_cli([BASE], capsys)
+    assert code == 64
+    assert "PYWRKR_BASIC_AUTH" in err
+    assert "FAKE" not in err
+
+
+def test_autofind_names_both_header_sources(monkeypatch, capsys):
+    monkeypatch.setenv("PYWRKR_HEADERS", "X: 1")
+    code, _, _, err = run_cli([BASE, "--autofind", "-H", "X: 2"], capsys)
+    assert code == 64
+    assert "-H/--header and PYWRKR_HEADERS" in err
+
+
+def test_ws_error_grammar_for_one_item(monkeypatch, capsys):
+    monkeypatch.setenv("PYWRKR_COOKIE", "sid=FAKECOOKIE")
+    _, _, _, err = run_cli(["ws://127.0.0.1:9/"], capsys)
+    assert "PYWRKR_COOKIE describes an HTTP request and does not apply" in err

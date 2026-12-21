@@ -217,7 +217,7 @@ def _read_credential_lines(path: str, flag: str) -> list[tuple[int, str]]:
     lines = _split_credential_lines(text, f"{flag}: {path}")
     if not lines:
         raise fail("file is empty")
-    if os.name == "posix" and stat.S_ISREG(mode) and mode & 0o077:
+    if os.name == "posix" and stat.S_ISREG(mode) and mode & 0o044:
         print(
             f"WARNING: {flag}: {path} is readable by other users; run chmod 600 on it",
             file=sys.stderr,
@@ -1566,9 +1566,10 @@ def _validate_websocket_mode(
         if getattr(args, dest, default) not in (default, [] if default is None else default)
     ]
     if rejected:
+        many = len(rejected) > 1
         parser.error(
-            f"{', '.join(rejected)} describe an HTTP request and do not apply to a "
-            "ws:// or wss:// target"
+            f"{', '.join(rejected)} {'describe' if many else 'describes'} an HTTP request "
+            f"and {'do' if many else 'does'} not apply to a ws:// or wss:// target"
         )
 
     if args.ws_message_interval < 0:
@@ -1699,6 +1700,8 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
             check_basic_auth(basic)
         except ValueError:
             parser.error("PYWRKR_BASIC_AUTH expects user:pass (no ':' found)")
+        if any(c in basic for c in "\r\n\0"):
+            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
         args.basic_auth = basic
         sources.append("PYWRKR_BASIC_AUTH")
 
@@ -1725,9 +1728,11 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
                 parser.error(f"PYWRKR_HEADERS line {number}: {e}")
         taken = {name.lower() for name, _ in args.headers}
         kept = [(name, value) for name, value in env_headers if name.lower() not in taken]
-        if kept:
-            args.headers = kept + list(args.headers)
+        if env_headers:
+            # Named even when the command line overrides every name, so a later
+            # error lists both sources.
             sources.append("PYWRKR_HEADERS")
+        args.headers = kept + list(args.headers)
     args.credential_env_sources = sources
 
 

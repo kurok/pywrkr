@@ -465,7 +465,7 @@ A value given to `-A`, `-C` or `-H` is visible to other local users in `ps` whil
 | `PYWRKR_COOKIE` | a Cookie header value, `a=1; b=2` | any `-C` replaces it |
 | `PYWRKR_HEADERS` | one `Name: Value` per line | merged; `-H` wins for the same name, ignoring case |
 
-An empty variable counts as unset. The CLI reads these variables; the library API does not. A `@FILE` is read as UTF-8 (at most 64 KiB), blank lines are skipped and a trailing CR is removed. There is no comment syntax, because `#` is valid in a header name. A path that contains `:` (or `=` for `-C`) cannot be used; use the variable. An error never repeats a value from a file or a variable, and pywrkr warns when a credential file is readable by other users.
+An empty variable counts as unset. The CLI reads these variables; the library API does not. A `@FILE` is read as UTF-8 (at most 64 KiB), blank lines are skipped and a trailing CR is removed. There is no comment syntax, because `#` is valid in a header name. A path that contains `:` (or `=` for `-C`) cannot be used; use the variable. An error never repeats a value from a file or a variable, and pywrkr warns when a credential file is readable by other users (group or world read).
 
 ```bash
 umask 077
@@ -475,7 +475,7 @@ pywrkr -A @auth.txt -d 10 -c 10 https://staging.example.com/
 PYWRKR_BASIC_AUTH="svc:$SERVICE_PASSWORD" pywrkr -d 10 -c 10 https://staging.example.com/
 ```
 
-In `--master` mode the credentials are sent to the workers in the run configuration (see [SECURITY.md](SECURITY.md))
+In `--master` mode the credentials are sent to the workers in the run configuration (see [SECURITY.md](SECURITY.md)).
 
 WebSocket options (`--ws-*`) are listed under [WebSocket Benchmarking](#websocket-benchmarking), distributed options (`--master`, `--worker`, `--allow-partial`, ...) under [Distributed Mode](#distributed-mode), and autofind options under [Auto-Ramping / Step Load](#auto-ramping--step-load-autofind).
 
