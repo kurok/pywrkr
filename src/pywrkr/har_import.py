@@ -26,8 +26,12 @@ from pywrkr.config import (
     encode_url_chars,
     loggable_url,
 )
+from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
+
+# RFC 9110 token: the only characters allowed in an HTTP method.
+_HTTP_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 @dataclass
@@ -199,6 +203,12 @@ def parse_har(path: str) -> list[HarEntry]:
             continue
 
         method = request.get("method", "GET").upper()
+        if not _HTTP_TOKEN.fullmatch(method):
+            logger.warning(
+                "Skipping HAR entry with an invalid HTTP method: %s",
+                safe_text(method, max_length=64),
+            )
+            continue
 
         # Extract headers. The HAR spec records headers as a list of
         # {"name", "value"} objects; guard against exporters that emit a dict
@@ -251,7 +261,7 @@ def parse_har(path: str) -> list[HarEntry]:
                     logger.warning(
                         "Skipping base64 body for %r %s: %s",
                         method,
-                        loggable_url(url),
+                        safe_text(loggable_url(url)),
                         exc,
                     )
             else:
@@ -588,7 +598,7 @@ def har_to_scenario(
             # Never print credentials: mask the userinfo, keep it visible as
             # the reason two otherwise equal origins differ.
             userinfo, _, hostport = parsed.netloc.rpartition("@")
-            origins.append(f"{parsed.scheme}://{'***@' if userinfo else ''}{hostport}")
+            origins.append(f"{parsed.scheme}://{'***@' if userinfo else ''}{safe_text(hostport)}")
     if len(origins) > 1:
         raise ValueError(
             "HAR spans multiple hosts "

@@ -100,6 +100,7 @@ from pywrkr.openapi_import import (
 )
 from pywrkr.reporting import OutputWriteError, check_baseline_paths, parse_threshold
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
+from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
 from pywrkr.workers import (
@@ -1279,10 +1280,10 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         )
     except SpecFetchError as e:
         # The spec's host failed to answer: transient, not a malformed command.
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(str(e))}", file=sys.stderr)
         sys.exit(EXIT_FAILED)
     except SpecError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(str(e))}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
     except OSError as e:
         _exit_for_import_oserror(e, args.output)
@@ -2463,7 +2464,7 @@ def _run_har_import(args: argparse.Namespace) -> None:
     # TypeError as well: a HAR whose fields are the wrong type should be
     # reported the same way as one that is malformed, not as a traceback.
     except (FileNotFoundError, TypeError, ValueError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(str(e))}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
     except OSError as e:
         _exit_for_import_oserror(e, args.output)
