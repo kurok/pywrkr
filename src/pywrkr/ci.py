@@ -13,6 +13,7 @@ never disagree about what ``p95`` means.
 from __future__ import annotations
 
 import json
+import urllib.error
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
@@ -32,6 +33,7 @@ from pywrkr.compare import (
 )
 from pywrkr.config import Threshold
 from pywrkr.reporting import compare_threshold
+from pywrkr.terminal import safe_text
 
 __all__ = [
     "COMMENT_MARKER",
@@ -48,6 +50,8 @@ __all__ = [
 #: adding a new one on every push. Comment spam is the usual reason a bot like
 #: this gets uninstalled.
 COMMENT_MARKER = "<!-- pywrkr-performance-report -->"
+# The identity of the workflow's own GITHUB_TOKEN (an installation token).
+ACTIONS_BOT_LOGIN = "github-actions[bot]"
 
 #: Rows shown in the headline table, as (label, metric name).
 _SUMMARY_ROWS = (
@@ -299,14 +303,33 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
     return label, format_value(value, metric_unit(metric))
 
 
+def _inline_code(text: object, limit: int = 300) -> str:
+    """Render *text* as one markdown code span that cannot carry markup.
+
+    Inside a code span GitHub renders no HTML, links or mentions. Control
+    characters (CR, LF) are written out as visible escapes so the text cannot
+    start a new block, a backtick is replaced so it cannot end the span early,
+    and the text is cut to *limit* characters.
+    """
+    value = str(text)
+    if not value:
+        return "`n/a`"
+    value = safe_text(value.replace("`", "'"), max_length=limit)
+    return f"`{value}`"
+
+
 def _export_error_lines(results: dict) -> list[str]:
-    """One warning per failed metrics export."""
+    """One warning per failed metrics export.
+
+    The exporter, endpoint and error text come from the metrics endpoint, so
+    each goes through :func:`_inline_code`.
+    """
     lines: list[str] = []
     for err in results.get("export_errors") or ():
         lines.append("")
         lines.append(
-            f"> :warning: metrics export failed ({err.get('exporter')} "
-            f"{err.get('endpoint')}): {err.get('error')}"
+            f"> :warning: metrics export failed ({_inline_code(err.get('exporter'))} "
+            f"{_inline_code(err.get('endpoint'))}): {_inline_code(err.get('error'))}"
         )
     return lines
 
@@ -575,17 +598,28 @@ def load_results(path: str) -> dict:
 # decision can be tested without a network or a token.
 
 
-def find_marker_comment(comments: "Iterable[dict]", marker: str = COMMENT_MARKER) -> "int | None":
-    """Return the id of the newest comment carrying *marker*, if any.
+def find_marker_comment(
+    comments: "Iterable[dict]", marker: str = COMMENT_MARKER, *, author: str
+) -> "int | None":
+    """Return the id of the newest comment by *author* that starts with *marker*.
+
+    The marker is a public string, so anyone who can comment can copy it. Only
+    a comment written by *author* (compared case-insensitively) counts, and the
+    marker must open the body, as it does in every body this action posts.
 
     Newest rather than first: if an earlier run's comment was manually
     deleted-and-reposted, or two comments somehow both carry the marker, the
     most recent one is the one a reader is looking at.
     """
+    wanted = author.strip().casefold()
     found: "int | None" = None
     for comment in comments:
+        user = comment.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or login.strip().casefold() != wanted:
+            continue
         body = comment.get("body")
-        if isinstance(body, str) and marker in body:
+        if isinstance(body, str) and body.lstrip().startswith(marker):
             comment_id = comment.get("id")
             if isinstance(comment_id, int):
                 found = comment_id
@@ -596,7 +630,6 @@ def _github_request(
     method: str, url: str, token: str, payload: "dict | None" = None
 ) -> "list | dict":
     """Minimal GitHub REST call. No third-party dependency on purpose."""
-    import urllib.error
     import urllib.request
 
     if not url.startswith("https://"):
@@ -615,6 +648,28 @@ def _github_request(
     return json.loads(body) if body else {}
 
 
+def resolve_comment_author(
+    api_url: str, token: str, request: Callable[..., Any] = _github_request
+) -> str:
+    """Return the login whose comments this token writes.
+
+    A personal access token can read ``GET /user``. The workflow's own
+    ``GITHUB_TOKEN`` is an installation token and gets 403, so on any error or
+    unexpected answer this returns ``github-actions[bot]``. A transient error
+    with a personal access token therefore also falls back, which can leave a
+    duplicate comment for that run.
+    """
+    try:
+        answer = request("GET", f"{api_url.rstrip('/')}/user", token, None)
+    except Exception:  # noqa: BLE001 - any failure means "use the Actions bot"
+        return ACTIONS_BOT_LOGIN
+    if isinstance(answer, dict):
+        login = answer.get("login")
+        if isinstance(login, str) and login.strip():
+            return login.strip()
+    return ACTIONS_BOT_LOGIN
+
+
 def upsert_pr_comment(
     repo: str,
     issue_number: int,
@@ -623,9 +678,14 @@ def upsert_pr_comment(
     token: str,
     api_url: str = "https://api.github.com",
     marker: str = COMMENT_MARKER,
+    author: "str | None" = None,
     request: Callable[..., Any] = _github_request,
 ) -> str:
     """Edit this action's previous comment, or post the first one.
+
+    Only a comment written by *author* is edited; when it is empty the login
+    is looked up once with :func:`resolve_comment_author`. If GitHub refuses
+    the edit, a new comment is posted instead.
 
     Returns ``"updated"`` or ``"created"``. Editing in place is not a nicety:
     a bot that appends a fresh comment on every push is the usual reason a
@@ -642,6 +702,8 @@ def upsert_pr_comment(
     base = f"{api_url.rstrip('/')}/repos/{repo}/issues/{issue_number}/comments"
     if marker not in body:
         body = f"{marker}\n{body}"
+    if author is None or not author.strip():
+        author = resolve_comment_author(api_url, token, call)
 
     # Every page, not just the first.
     #
@@ -663,14 +725,18 @@ def upsert_pr_comment(
         if len(batch) < 100:
             break
 
-    comment_id = find_marker_comment(existing, marker)
+    comment_id = find_marker_comment(existing, marker, author=author)
     if comment_id is not None:
-        call(
-            "PATCH",
-            f"{api_url.rstrip('/')}/repos/{repo}/issues/comments/{comment_id}",
-            token,
-            {"body": body},
-        )
-        return "updated"
+        try:
+            call(
+                "PATCH",
+                f"{api_url.rstrip('/')}/repos/{repo}/issues/comments/{comment_id}",
+                token,
+                {"body": body},
+            )
+            return "updated"
+        except urllib.error.HTTPError:
+            # A refused edit (403, 404) must not drop the report: post below.
+            comment_id = None
     call("POST", base, token, {"body": body})
     return "created"
