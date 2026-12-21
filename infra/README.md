@@ -1345,8 +1345,20 @@ expose the Fargate task's IAM role credentials.
 
 - The Jenkinsfile's `Validate Parameters` stage runs `infra/jenkins/validate_target_url.py`, which
   parses the URL, resolves the host and refuses `TARGET_URL` if any address is not public: RFC 1918
-  ranges (10/8, 172.16/12, 192.168/16), loopback (127.0.0.0/8), link-local / IMDS (169.254.0.0/16)
-  and the other special-purpose ranges.
+  ranges (10/8, 172.16/12, 192.168/16), loopback (127.0.0.0/8), link-local / IMDS (169.254.0.0/16),
+  multicast, IPv6 forms that wrap an IPv4 address (NAT64, 6to4, IPv4-compatible and mapped) and the
+  other special-purpose ranges. This is an early, readable failure; it is not enough alone, because
+  it resolves the name once on the Jenkins agent and the Fargate task resolves it again minutes
+  later, so a user who controls the DNS zone can change the answer in between (DNS rebinding).
+- The master and worker tasks therefore also set `PYWRKR_DENY_PRIVATE_TARGETS=1`. With it, pywrkr
+  checks the address of every target connection where the connection is made and refuses a
+  non-public one, whatever DNS answers at run time. The refusal is a connection error, so a run
+  that is blocked entirely exits 1. The Terraform variable `deny_private_targets` (default `true`)
+  switches it; set it to `false` only to test internal hosts on purpose. It is not a Jenkins
+  parameter. The guard does not support `--http2`: with the variable set, such a run is refused.
+  The single-region stack passes no `--http2`.
+- **Image version:** an `IMAGE_TAG` older than the release that added `PYWRKR_DENY_PRIVATE_TARGETS`
+  ignores the variable, and only the Jenkins check applies. Use an image with the guard.
 - The stage passes the URL to the script in an environment variable. Keep it that way: a
   double-quoted Groovy string in an `sh` step lets a build parameter run commands on the agent.
 - If you extend this pipeline, preserve or strengthen these checks rather than removing them.

@@ -91,6 +91,7 @@ from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capac
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
 from pywrkr.multi_url import load_url_file, run_multi_url
+from pywrkr.netguard import deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
@@ -2107,6 +2108,13 @@ def _parse_and_validate_args(
                 "(e.g. pywrkr http://host --scenario file.json) or include "
                 "'base_url' in the scenario file."
             )
+
+    # A typo in the guard's variable must not turn it off silently (#485).
+    try:
+        deny_private_targets()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
 
     # Build SSL config from CLI args + environment
     # The CLI reports a missing bundle itself (below) when the run would use it.

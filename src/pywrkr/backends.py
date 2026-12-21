@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 import aiohttp
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
+from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 
 if TYPE_CHECKING:
     from pywrkr.config import BenchmarkConfig, Scenario, SSLConfig
@@ -697,6 +698,8 @@ class AiohttpBackend(Backend):
             ssl=ssl_ctx if ssl_ctx is not None else True,
             force_close=not config.keepalive,
             enable_cleanup_closed=True,
+            # None unless PYWRKR_DENY_PRIVATE_TARGETS is set (#485).
+            socket_factory=socket_factory_for_env(),
         )
 
     @property
@@ -1174,9 +1177,14 @@ def create_backend(config: "BenchmarkConfig", pool_limit: int) -> Backend:
 
     Raises:
         BackendUnavailableError: ``--http2`` was requested but httpx/h2 are not
-            installed.
+            installed, or PYWRKR_DENY_PRIVATE_TARGETS is set (httpx cannot
+            enforce it).
+        ValueError: PYWRKR_DENY_PRIVATE_TARGETS has an unrecognised value.
     """
     if getattr(config, "http2", False):
+        if deny_private_targets():
+            # httpx has no public hook to check the address of a connection.
+            raise BackendUnavailableError(f"{DENY_PRIVATE_ENV} does not support --http2")
         return HttpxBackend(config, pool_limit)
     return AiohttpBackend(config, pool_limit)
 

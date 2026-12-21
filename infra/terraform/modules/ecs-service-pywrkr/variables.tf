@@ -122,6 +122,17 @@ variable "prom_remote_write" {
   default = ""
 }
 
+variable "deny_private_targets" {
+  description = <<-EOT
+    Set PYWRKR_DENY_PRIVATE_TARGETS on the master and worker tasks, so pywrkr
+    refuses to connect to any address that is not public, whatever DNS answers
+    when the task runs (#485). Set false only to test internal hosts on purpose.
+    Needs an image with that fix; an older IMAGE_TAG ignores the variable.
+  EOT
+  type        = bool
+  default     = true
+}
+
 variable "worker_secret" {
   description = <<-EOT
     Shared HMAC secret for the master/worker control channel, passed to every

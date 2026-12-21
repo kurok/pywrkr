@@ -59,6 +59,7 @@ from pywrkr.feeders import (
     Feeder,
     shard_rows,
 )
+from pywrkr.netguard import deny_private_targets
 from pywrkr.reporting import (
     all_requests_failed,
     evaluate_thresholds,
@@ -2278,6 +2279,13 @@ async def run_worker_node(
     master_host = normalize_host(master_host)
     try:
         await asyncio.to_thread(check_worker_auth, master_host, worker_secret)
+    except ValueError as e:
+        logger.error("Worker: %s", e)
+        return 1
+    # A typo in the guard's variable must not turn it off silently (#485). The
+    # control connection to the master is not a target and is not guarded.
+    try:
+        deny_private_targets()
     except ValueError as e:
         logger.error("Worker: %s", e)
         return 1

@@ -91,6 +91,27 @@ class TestValidateTargetUrl(unittest.TestCase):
                 validate("http://no-such-host.invalid/")
         self.assertIn("does not resolve", str(ctx.exception))
 
+    def test_multicast_is_rejected(self):
+        """ipaddress calls 224.0.0.1 and ff02::1 global; neither is a unicast host."""
+        for address in ("224.0.0.1", "ff02::1"):
+            with self.subTest(address=address):
+                with _resolves_to(address):
+                    with self.assertRaises(Rejected):
+                        validate("http://multicast.example.com/")
+
+    def test_embedded_ipv4_in_ipv6_forms_is_checked(self):
+        """NAT64, 6to4, IPv4-compatible and mapped forms carry an IPv4 address
+        that the IPv6 range tables do not judge."""
+        for address in ("64:ff9b::a00:1", "2002:a00:1::", "::a00:1", "::ffff:10.0.0.1"):
+            with self.subTest(address=address):
+                with _resolves_to(address):
+                    with self.assertRaises(Rejected):
+                        validate("http://nat64.example.com/")
+
+    def test_nat64_around_a_public_address_is_accepted(self):
+        with _resolves_to("64:ff9b::5db8:d822"):
+            validate("http://nat64.example.com/")
+
 
 if __name__ == "__main__":
     unittest.main()
