@@ -95,6 +95,7 @@ def resolve_target(url: str, base_url: "str | None") -> str:
     ``pywrkr_base_url`` supplies the former and the test names the latter.
     An absolute URL always wins, so one test can point somewhere else.
     """
+    __tracebackhide__ = True  # keep the raw target out of pytest tracebacks
     if "://" in url:
         return url
     if not base_url:
