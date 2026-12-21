@@ -40,6 +40,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from pywrkr.backends import create_redirect_refusal_trace
 from pywrkr.config import (
     WS_SCHEMES,
     BenchmarkConfig,
@@ -561,7 +562,11 @@ async def run_websocket_benchmark(
         ssl=ssl_ctx if ssl_ctx is not None else True,
         socket_factory=socket_factory_for_env(),
     )
-    session = aiohttp.ClientSession(connector=connector)
+    # ws_connect() follows redirects on its own; refuse them unless asked.
+    session = aiohttp.ClientSession(
+        connector=connector,
+        trace_configs=None if config.follow_redirects else [create_redirect_refusal_trace()],
+    )
     stop_stamp: list[float] = []
     interrupted = False
     start_time = time.monotonic()

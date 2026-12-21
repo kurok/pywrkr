@@ -57,7 +57,7 @@ def recorder():
 def test_prometheus_error_does_not_leak_the_password(caplog):
     sink: list[str] = []
     with (
-        patch("urllib.request.urlopen", side_effect=PASSWORD_ERROR),
+        patch("pywrkr.reporting._open_push_request", side_effect=PASSWORD_ERROR),
         caplog.at_level(logging.ERROR),
     ):
         ok = export_to_prometheus({}, "http://ci:PASSW0RD@127.0.0.1", {}, sink)
@@ -132,7 +132,7 @@ def test_streaming_failure_log_is_redacted():
 def test_failed_export_is_clean_in_json_and_html():
     config = BenchmarkConfig(url="http://x/", prom_remote_write="http://ci:PASSW0RD@127.0.0.1")
     stats = WorkerStats()
-    with patch("urllib.request.urlopen", side_effect=PASSWORD_ERROR):
+    with patch("pywrkr.reporting._open_push_request", side_effect=PASSWORD_ERROR):
         errors = run_observability_exports(stats, 1.0, 1, config)
     assert len(errors) == 1
     results = reporting.build_results_dict(stats, 1.0, 1, config, export_errors=errors)
@@ -243,7 +243,7 @@ def test_redact_error_scrubs_repr_escaped_values(endpoint, message, secret):
 
 def test_prometheus_bad_percent_escape_fails_without_the_value(caplog):
     sink: list[str] = []
-    with patch("urllib.request.urlopen") as opened:
+    with patch("pywrkr.reporting._open_push_request") as opened:
         assert export_to_prometheus({}, "http://ci:pw%FFx@h:9", {}, sink) is False
     opened.assert_not_called()
     assert sink and "pw" not in " ".join(sink)

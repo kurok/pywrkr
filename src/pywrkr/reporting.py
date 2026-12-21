@@ -12,11 +12,14 @@ import os
 import re
 import statistics
 import sys
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from datetime import datetime
 from string import Template
 from typing import (
     TYPE_CHECKING,
+    Any,
     Callable,
     Collection,
     Iterable,
@@ -2510,6 +2513,33 @@ def _split_endpoint_auth(endpoint: str) -> tuple[str, str | None]:
     return urlunsplit(parts._replace(netloc=host)), f"Basic {token}"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a 3xx as an HTTPError instead of following it."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
+        return None
+
+
+def _open_push_request(req: urllib.request.Request, timeout: float) -> Any:
+    """Open a metrics push without following redirects.
+
+    http and https only (no file or ftp handlers; any other scheme is an error).
+    The environment proxy settings still apply.
+    """
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),
+        _NoRedirect(),
+    ):
+        opener.add_handler(handler)
+    return opener.open(req, timeout=timeout)  # nosec B310
+
+
 def export_to_prometheus(
     results: dict,
     endpoint: str,
@@ -2521,9 +2551,6 @@ def export_to_prometheus(
     Returns True on success, False on any error. When *error_sink* is given, a
     one-line reason is appended to it on failure.
     """
-    import urllib.error
-    import urllib.request
-
     try:
         lines: list[str] = []
         labels_parts = [
@@ -2561,10 +2588,12 @@ def export_to_prometheus(
         # Context-managed: the response was discarded, so the connection was
         # only released whenever the object happened to be collected, and the
         # run emitted a ResourceWarning on the way out.
-        with urllib.request.urlopen(req, timeout=10):  # nosec B310
+        with _open_push_request(req, 10):
             pass
         return True
     except Exception as e:
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()
         reason = _redact_error(str(e), endpoint)
         _logger.error(
             "Prometheus export failed (endpoint=%s): %s",
