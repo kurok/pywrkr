@@ -271,14 +271,20 @@ def _record_extract_failures(
     stats.extract_failures += len(failures)
     if not already_counted:
         stats.errors += 1
+    first = False
     for failure in failures:
-        stats.error_types[f"ExtractFailure: {failure}"] += 1
-    logger.warning(
-        "Scenario user %d step '%s' extraction failed: %s",
-        user_id,
-        safe_text(step_name),
-        safe_text("; ".join(failures)),
-    )
+        key = f"ExtractFailure: {failure}"
+        stats.error_types[key] += 1
+        first = first or stats.error_types[key] == 1
+    if first:
+        # A response that fails every time would log once per iteration; the
+        # first of each key is logged and error_types carries the count.
+        logger.warning(
+            "Scenario user %d step '%s' extraction failed: %s",
+            user_id,
+            safe_text(step_name),
+            safe_text("; ".join(failures)),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -984,6 +990,15 @@ async def user_worker(
         )
 
 
+def _encode_body(text: str) -> bytes:
+    try:
+        return text.encode()
+    except UnicodeEncodeError:
+        raise TemplateError(
+            "the body contains a character that cannot be encoded as UTF-8"
+        ) from None
+
+
 def _prepare_step_body(step_body, headers: dict) -> bytes | None:
     """Serialize a scenario step body and set Content-Type if needed."""
     if step_body is None:
@@ -991,9 +1006,9 @@ def _prepare_step_body(step_body, headers: dict) -> bytes | None:
     if isinstance(step_body, (dict, list)):
         if "Content-Type" not in headers:
             headers["Content-Type"] = "application/json"
-        return json.dumps(step_body).encode()
+        return _encode_body(json.dumps(step_body))
     if isinstance(step_body, str):
-        return step_body.encode()
+        return _encode_body(step_body)
     return step_body
 
 
@@ -1231,15 +1246,17 @@ async def scenario_worker(
                         _record_step_request(stats, step_name)
                         _record_step_error(stats, step_name)
                         stats.template_errors += 1
-                        stats.error_types[f"TemplateError: {exc}"] += 1
+                        template_key = f"TemplateError: {exc}"
+                        stats.error_types[template_key] += 1
                         stats.errors += 1
                         interval_count += 1
-                        logger.warning(
-                            "Scenario user %d step '%s' template error: %s",
-                            user_id,
-                            safe_text(step_name),
-                            safe_text(exc),
-                        )
+                        if stats.error_types[template_key] == 1:
+                            logger.warning(
+                                "Scenario user %d step '%s' template error: %s",
+                                user_id,
+                                safe_text(step_name),
+                                safe_text(exc),
+                            )
                         iteration_aborted = True
                         break
                     except HeaderInjectionError as exc:

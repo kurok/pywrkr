@@ -824,6 +824,16 @@ class H2StreamSlotError(Exception):
     """
 
 
+class UnsendableRequestError(Exception):
+    """httpx refused to build a request from a URL or header it was given.
+
+    A path or header filled from a response can hold a control character, be
+    too long, or not encode. The text names only the exception type, never the
+    value, so the error key stays constant and nothing the server chose is
+    echoed.
+    """
+
+
 class H2ConnectionError(Exception):
     """A raw h2 or anyio error escaped httpcore on an HTTP/2 connection.
 
@@ -926,13 +936,20 @@ class HttpxSession(BackendSession):
         for attempt in (0, 1):
             # Read on every attempt: another request may have evicted since.
             generation = self._backend.generation if self._backend is not None else 0
-            request = self._client.build_request(
-                method,
-                url,
-                headers=headers,
-                content=body,
-                timeout=self._httpx.Timeout(max(deadline - time.monotonic(), _MIN_READ_TIMEOUT)),
-            )
+            try:
+                request = self._client.build_request(
+                    method,
+                    url,
+                    headers=headers,
+                    content=body,
+                    timeout=self._httpx.Timeout(
+                        max(deadline - time.monotonic(), _MIN_READ_TIMEOUT)
+                    ),
+                )
+            except (self._httpx.InvalidURL, ValueError) as exc:
+                raise UnsendableRequestError(
+                    f"request cannot be sent: {type(exc).__name__}"
+                ) from None
             try:
                 async with asyncio.timeout(
                     max(deadline - time.monotonic(), 0) + _TOTAL_TIMEOUT_MARGIN
@@ -1085,6 +1102,7 @@ class HttpxBackend(Backend):
             OSError,
             H2StreamSlotError,
             H2ConnectionError,
+            UnsendableRequestError,
         )
         self._limits = self._httpx.Limits(
             max_connections=max(1, pool_limit),

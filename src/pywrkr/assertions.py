@@ -410,7 +410,7 @@ def evaluate_assertions(
         else:
             try:
                 document = json.loads(text)
-            except ValueError:
+            except (ValueError, RecursionError):
                 parse_error = "response body is not valid JSON"
         for json_rule in rules.json_rules:
             if parse_error is not None:

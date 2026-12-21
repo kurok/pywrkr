@@ -613,13 +613,22 @@ def _response_text(body: bytes | None, cache: dict[str, Any]) -> str:
     return cache[_TEXT_CACHE_KEY]
 
 
+def _has_surrogate(s: str) -> bool:
+    """True when *s* has a character in U+D800-U+DFFF, which UTF-8 cannot encode."""
+    return any("\ud800" <= ch <= "\udfff" for ch in s)
+
+
 def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
     if _JSON_CACHE_KEY not in cache:
         text = _response_text(body, cache)
         try:
             cache[_JSON_CACHE_KEY] = json.loads(text)
-        except ValueError as exc:
-            raise ExtractError(f"response body is not valid JSON: {exc}") from None
+        except (ValueError, RecursionError) as exc:
+            # The parser's text names a position in a body the server chose, so
+            # it is logged and not put in the message, which becomes an error
+            # key: one constant key however the body is malformed.
+            logger.debug("JSON parse failed: %s", type(exc).__name__)
+            raise ExtractError("response body is not valid JSON") from None
     return cache[_JSON_CACHE_KEY]
 
 
@@ -688,7 +697,12 @@ def apply_extractors(
     cache: dict[str, Any] = {}
     for name, rule in extractors.items():
         try:
-            values[name] = _apply_one(rule, body, headers, cache)
+            value = _apply_one(rule, body, headers, cache)
+            if _has_surrogate(value):
+                raise ExtractError(
+                    "extracted value contains an unpaired surrogate and cannot be sent"
+                )
+            values[name] = value
         except ExtractError as exc:
             failures.append(f"{name}: {exc}")
     return values, failures

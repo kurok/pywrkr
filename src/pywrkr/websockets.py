@@ -801,7 +801,7 @@ async def execute_ws_step(
         if hold > 0:
             reader = await _hold_open(ws, hold, stats, ws_stats, stop, shutdown)
         return WsStepOutcome(ok=True, latency=latency, body=body)
-    except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as exc:
+    except (aiohttp.ClientError, ConnectionResetError, RuntimeError, UnicodeEncodeError) as exc:
         ws_stats.connections_dropped += 1
         return WsStepOutcome(ok=False, latency=time.monotonic() - started, error=_error_name(exc))
     finally:
