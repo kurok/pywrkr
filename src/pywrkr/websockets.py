@@ -60,6 +60,7 @@ from pywrkr.exit_codes import (
     EXIT_THRESHOLD,
     combine_exit_codes,
 )
+from pywrkr.netguard import socket_factory_for_env
 from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, see __all__
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -555,7 +556,11 @@ async def run_websocket_benchmark(
     delays = connection_start_times(count, config.ramp_up)
     ssl_ctx = _build_ssl_context(config) if urlparse(config.url).scheme == "wss" else None
 
-    connector = aiohttp.TCPConnector(limit=0, ssl=ssl_ctx if ssl_ctx is not None else True)
+    connector = aiohttp.TCPConnector(
+        limit=0,
+        ssl=ssl_ctx if ssl_ctx is not None else True,
+        socket_factory=socket_factory_for_env(),
+    )
     session = aiohttp.ClientSession(connector=connector)
     stop_stamp: list[float] = []
     interrupted = False

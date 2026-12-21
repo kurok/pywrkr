@@ -41,13 +41,43 @@ def _addresses(host: str) -> list[str]:
     return sorted({info[4][0] for info in infos})
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_ALWAYS_REFUSED = (
+    ipaddress.ip_network("64:ff9b:1::/48"),  # local-use NAT64; global on some Pythons
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # IPv4-translated
+)
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for a globally routable unicast address.
+
+    Duplicated from pywrkr.netguard on purpose: this script runs on the Jenkins
+    agent and must not import pywrkr. Keep the two in step.
+    """
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_public(ip.ipv4_mapped)
+        if ip in _IPV4_COMPATIBLE or any(ip in net for net in _ALWAYS_REFUSED):
+            return False
+        if ip in _NAT64:
+            # The last 32 bits are the IPv4 destination the NAT64 gateway reaches.
+            return _is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        # ipaddress treats all of 2002::/16 as non-global; defence in depth.
+        if ip.sixtofour is not None and not _is_public(ip.sixtofour):
+            return False
+    # is_global is the inverse of the special-purpose registry, so this covers
+    # loopback, link-local (including 169.254.169.254), RFC 1918, carrier-grade
+    # NAT, 0.0.0.0/8 and the IPv6 equivalents -- rather than the handful of
+    # ranges anyone remembers to write out. It does NOT cover multicast:
+    # ipaddress.ip_address("224.0.0.1").is_global is True, so that is excluded
+    # separately.
+    return ip.is_global and not ip.is_multicast
+
+
 def _reject_if_internal(address: str, host: str) -> None:
-    ip = ipaddress.ip_address(address)
-    # is_global is the inverse of the whole special-purpose registry, so this
-    # covers loopback, link-local (including 169.254.169.254), RFC 1918,
-    # carrier-grade NAT, 0.0.0.0/8, multicast and the IPv6 equivalents --
-    # rather than the handful of ranges anyone remembers to write out.
-    if not ip.is_global:
+    if not _is_public(ipaddress.ip_address(address.split("%", 1)[0])):
         raise Rejected(
             f"host {host!r} resolves to {address}, which is not a public address. "
             "This check prevents SSRF via the Fargate task role."

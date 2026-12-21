@@ -299,6 +299,9 @@ resource "aws_ecs_task_definition" "master" {
       # Not the secret: its SSM version, so changing the secret registers a
       # new task-definition revision and rolls running tasks onto it.
       [{ name = "PYWRKR_SECRET_VERSION", value = tostring(aws_ssm_parameter.worker_secret.version) }],
+      # pywrkr refuses to connect to a non-public address, whatever DNS answers
+      # at run time (#485). An IMAGE_TAG older than that fix ignores it.
+      [{ name = "PYWRKR_DENY_PRIVATE_TARGETS", value = var.deny_private_targets ? "1" : "0" }],
       var.otel_endpoint != "" ? [{ name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = var.otel_endpoint }] : [],
       var.prom_remote_write != "" ? [{ name = "PYWRKR_PROM_ENDPOINT", value = var.prom_remote_write }] : [],
     )
@@ -338,6 +341,7 @@ resource "aws_ecs_task_definition" "worker" {
     environment = [
       { name = "PYWRKR_ROLE", value = "worker" },
       { name = "PYWRKR_SECRET_VERSION", value = tostring(aws_ssm_parameter.worker_secret.version) },
+      { name = "PYWRKR_DENY_PRIVATE_TARGETS", value = var.deny_private_targets ? "1" : "0" },
     ]
 
     secrets = [{ name = "PYWRKR_WORKER_SECRET", valueFrom = aws_ssm_parameter.worker_secret.arn }]

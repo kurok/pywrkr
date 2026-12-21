@@ -31,6 +31,10 @@ connections   = 100
 # otel_endpoint     = "https://otel-collector.internal:4318"
 # prom_remote_write = "https://pushgateway.internal:9091"
 
+# Tasks refuse to connect to non-public addresses by default (SSRF guard).
+# Set to false only to load-test an internal host on purpose.
+# deny_private_targets = false
+
 # Cost control: NAT gateway adds ~$32/mo per AZ.
 # Set to true if tasks must run in private subnets.
 enable_nat_gateway = false

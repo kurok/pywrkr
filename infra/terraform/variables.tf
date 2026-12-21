@@ -130,6 +130,12 @@ variable "prom_remote_write" {
   default     = ""
 }
 
+variable "deny_private_targets" {
+  description = "Make the master and worker tasks refuse to connect to non-public addresses (PYWRKR_DENY_PRIVATE_TARGETS). Set false only to test internal hosts on purpose. An IMAGE_TAG older than the release with this setting ignores it."
+  type        = bool
+  default     = true
+}
+
 variable "cloudmap_namespace" {
   description = "Private DNS namespace for Cloud Map service discovery"
   type        = string

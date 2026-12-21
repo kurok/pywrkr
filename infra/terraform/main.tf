@@ -90,4 +90,6 @@ module "ecs_service_pywrkr" {
   otel_endpoint     = var.otel_endpoint
   prom_remote_write = var.prom_remote_write
   worker_secret     = var.worker_secret
+
+  deny_private_targets = var.deny_private_targets
 }
