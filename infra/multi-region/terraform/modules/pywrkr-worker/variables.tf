@@ -93,3 +93,9 @@ variable "worker_secret_version" {
   description = "Version of the worker-secret SSM parameter; set in the environment so a secret change rolls the tasks."
   type        = number
 }
+
+variable "deny_private_targets" {
+  description = "Set PYWRKR_DENY_PRIVATE_TARGETS on the master and worker tasks."
+  type        = bool
+  default     = true
+}

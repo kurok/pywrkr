@@ -76,7 +76,7 @@ The task definitions also set `PYWRKR_ROLE=master|worker`. pywrkr does not read 
 | Requirement | Minimum Version | Notes |
 |-------------|----------------|-------|
 | AWS CLI | v2 | Configured with credentials for all target regions |
-| Terraform | >= 1.7 | `removed` blocks (#315) |
+| Terraform | >= 1.9 | `removed` blocks (#315); validations that refer to other variables (#484) |
 | Docker | Recent stable | For building the pywrkr image |
 | Jenkins | 2.x with Pipeline plugin | For automated orchestration (optional for manual runs) |
 
@@ -369,7 +369,7 @@ The master receives these values as separate arguments, never through a shell, s
 
 ```
 1. Checkout
-2. Validate Parameters — `jenkins/validate_parameters.py` checks every parameter, then the safety checks (confirm_production, max duration, max workers)
+2. Validate Parameters — `jenkins/validate_parameters.py` checks every parameter (target URLs, production confirmation, duration and worker caps) before any AWS call; the Groovy that follows checks only the region list and the worker secret
 3. Build Docker Image
 4. Push to ECR (home region)
 5. Wait for ECR Replication — polls aws ecr describe-images in each target region (60s timeout)
@@ -544,10 +544,12 @@ Enable network-level visibility with `enable_flow_logs = true`. Flow logs are se
 | Parameter validation | `jenkins/validate_parameters.py` runs first in the Validate Parameters stage, before any AWS call, and stops the build with one `<NAME>: <reason>` line per problem. Numbers must be digits only; `MASTER_CPU` and `WORKER_CPU` one of the Fargate sizes; `SCENARIO_FILE` empty or under `/scenarios/`; a threshold must not start with `-`. |
 | JSON variable file | The pipeline writes `jenkins.auto.tfvars.json` with `JsonOutput`, so no build parameter is ever part of HCL text. A quote or newline in a parameter cannot set another Terraform variable. |
 | Private targets blocked | `TARGET_URL`, `OTEL_ENDPOINT` and `PROM_REMOTE_WRITE` must resolve to public addresses only (`infra/jenkins/validate_target_url.py`, shared with the single-region pipeline). Loopback, RFC 1918, link-local (including the metadata service), carrier-grade NAT and multicast addresses are refused. **Behaviour change:** a target on a private address was accepted before. |
-| `INTERNAL_TARGET_HOSTS` | The only way to target an internal host: a comma-separated list of exact host names (case-insensitive; no wildcards or suffixes) in the `environment` block of `jenkins/Jenkinsfile`, for example `INTERNAL_TARGET_HOSTS = 'svc.internal,collector.internal'`. A listed host skips the address check and the production confirmation. It is not a build parameter, so the build user cannot change it. The address is checked once, when the build starts, not where the tasks connect. |
-| Production target confirmation | `CONFIRM_PRODUCTION_TARGET` must be `yes` for any target whose host (parsed from the URL) is not exactly `example.com` and not in `INTERNAL_TARGET_HOSTS`. Default: `no`. Terraform's `confirm_production` carries the value. |
+| `INTERNAL_TARGET_HOSTS` | The only way to target an internal host: a comma-separated list of exact host names (case-insensitive; no wildcards or suffixes) in the `environment` block of `jenkins/Jenkinsfile`, for example `INTERNAL_TARGET_HOSTS = 'svc.internal,collector.internal'`. A listed host skips the address check and the production confirmation. It is not a build parameter, so the build user cannot change it. The address is checked when the build starts; see the next row for the check at connect time. |
+| Runtime guard | The master and worker tasks set `PYWRKR_DENY_PRIVATE_TARGETS`, so pywrkr itself refuses to connect to a non-public address, whatever DNS answers when the task runs (DNS rebinding, redirects). Terraform variable `deny_private_targets` (default `true`); Jenkins sets it to `false` only when the `TARGET_URL` host is in `INTERNAL_TARGET_HOSTS`. **Image version:** an `IMAGE_TAG` older than the pywrkr release that added this variable ignores it, and only the Jenkins check applies. The guard does not support `--http2`. |
+| URL form | `TARGET_URL`, `OTEL_ENDPOINT` and `PROM_REMOTE_WRITE` must be `http://` or `https://` URLs without user info, even when the host is listed in `INTERNAL_TARGET_HOSTS` (which skips only the address check). An endpoint without a scheme, such as `otel:4317`, is refused; an internal collector needs a full URL and an `INTERNAL_TARGET_HOSTS` entry. The refusal line names the parameter and never prints the value. |
+| Production target confirmation | `CONFIRM_PRODUCTION_TARGET` must be `yes` for any target whose host (parsed from the URL) is not exactly `example.com` and not in `INTERNAL_TARGET_HOSTS`. Default: `no`. The pipeline passes the value on as Terraform's `confirm_production`, but nothing in the Terraform code reads that variable today: the gate is the Jenkins script. |
 | Duration cap | `max_duration_seconds` (default 300) prevents runaway tests. Enforced by Jenkins (`TEST_DURATION` 1 to 300) and by a validation on Terraform's `test_duration`. |
-| Worker cap | `max_workers_per_region` (default 10) limits blast radius. Enforced by Jenkins (`WORKER_COUNT_PER_REGION` 1 to 10) and Terraform validates `worker_count` against this. |
+| Worker cap | `max_workers_per_region` (default 10) limits blast radius. Enforced by Jenkins (`WORKER_COUNT_PER_REGION` 1 to 10) and Terraform validates `worker_count` against this. The pipeline sets `az_count = 2` and Terraform also requires `worker_count <= 2 * az_count`, so `terraform plan` still refuses more than 4 workers per region; Jenkins does not check that bound. |
 | Cleanup by default | `CLEANUP_AFTER_RUN=true` in Jenkins — infrastructure is torn down after every test. |
 | EIP release | EIPs have no `lifecycle.prevent_destroy` — `terraform destroy` releases them immediately. |
 | Resource tagging | All resources tagged `project=pywrkr`, `environment=<env>`, `managed-by=terraform` for cost tracking and orphan detection. |

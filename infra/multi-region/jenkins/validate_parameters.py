@@ -27,7 +27,7 @@ import pathlib
 import re
 import sys
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
 _VALIDATOR = pathlib.Path(__file__).resolve().parents[2] / "jenkins" / "validate_target_url.py"
@@ -53,10 +53,10 @@ def _integer(value: str, low: int, high: int) -> str | None:
     """A reason when *value* is not a decimal integer in [low, high]."""
     if not _DIGITS.fullmatch(value):
         return "must be a whole number made of digits only"
-    number = int(value)
-    if number > _INT_MAX:
+    # Length first: int() on thousands of digits raises ValueError.
+    if len(value) > 10 or int(value) > _INT_MAX:
         return f"must be at most {_INT_MAX}"
-    if not low <= number <= high:
+    if not low <= int(value) <= high:
         return f"must be between {low} and {high}"
     return None
 
@@ -70,8 +70,8 @@ def _url_text_problem(value: str) -> str | None:
     for ch in value:
         if ch.isspace() or unicodedata.category(ch) == "Cc":
             return "must not contain whitespace or control characters"
-        if ch in '"<>':
-            return "must not contain '\"', '<' or '>'"
+        if ch in '"<>\\':
+            return "must not contain '\"', '<', '>' or a backslash"
     return None
 
 
@@ -87,27 +87,58 @@ def _allowlist(raw: str) -> frozenset[str]:
     return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
 
 
-def _check_url(
-    name: str, value: str, allowed: frozenset[str], problems: list[str], validator
-) -> bool:
-    """Check one URL parameter. True when it is acceptable and its host is known."""
+def _url_problem(value: str, allowed: frozenset[str], validator) -> str | None:
+    """A fixed reason (never the value, which may carry a credential) or None.
+
+    Scheme, userinfo and host are checked for every URL. The allowlist skips
+    only the address check.
+    """
     reason = _url_text_problem(value)
     if reason:
-        problems.append(f"{name}: {reason}")
-        return False
-    host = _hostname(value)
-    if host is not None and host in allowed:
+        return reason
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme not in ("http", "https"):
+        return "must be an http:// or https:// URL"
+    if "@" in parts.netloc:
+        return "must not carry user info (user:password@) before the host"
+    if not host:
+        return "must name a host"
+    if host.lower() in allowed:
         # Named by the operator in the Jenkinsfile, not by the build user.
-        return True
+        return None
     try:
         validator.validate(value)
     except validator.Rejected as exc:
-        problems.append(f"{name}: {str(exc).replace('TARGET_URL', name)}")
-        return False
-    except ValueError as exc:
-        problems.append(f"{name}: not a valid URL ({type(exc).__name__})")
+        if "does not resolve" in str(exc):
+            return "host does not resolve"
+        return (
+            "host resolves to a non-public address; list the host in "
+            "INTERNAL_TARGET_HOSTS to allow it"
+        )
+    except ValueError:
+        return "is not a valid URL"
+    return None
+
+
+def _check_url(
+    name: str, value: str, allowed: frozenset[str], problems: list[str], validator
+) -> bool:
+    """Check one URL parameter. True when it is acceptable."""
+    reason = _url_problem(value, allowed, validator)
+    if reason:
+        problems.append(f"{name}: {reason}")
         return False
     return True
+
+
+def deny_private_targets(env: Mapping[str, str]) -> bool:
+    """False only when the TARGET_URL host is on the allowlist."""
+    host = _hostname(env.get("TARGET_URL", ""))
+    return host is None or host not in _allowlist(env.get("INTERNAL_TARGET_HOSTS", ""))
 
 
 def check(env: Mapping[str, str]) -> list[str]:
@@ -164,12 +195,17 @@ def check(env: Mapping[str, str]) -> list[str]:
     return problems
 
 
-def main(env: Mapping[str, str] | None = None) -> int:
-    problems = check(os.environ if env is None else env)
+def main(env: Mapping[str, str] | None = None, argv: Sequence[str] = ()) -> int:
+    source = os.environ if env is None else env
+    if "--deny-private-targets" in argv:
+        # For the Jenkinsfile: the value of the pywrkr guard for this build.
+        print("true" if deny_private_targets(source) else "false")
+        return 0
+    problems = check(source)
     for line in problems:
         print(line, file=sys.stderr)
     return 1 if problems else 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(argv=sys.argv[1:]))

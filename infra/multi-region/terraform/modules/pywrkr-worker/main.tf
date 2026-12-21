@@ -34,6 +34,8 @@ resource "aws_ecs_task_definition" "worker" {
       environment = [
         { name = "PYWRKR_ROLE", value = "worker" },
         { name = "PYWRKR_SECRET_VERSION", value = tostring(var.worker_secret_version) },
+        # Refuse non-public target addresses at connect time (#485, #484).
+        { name = "PYWRKR_DENY_PRIVATE_TARGETS", value = var.deny_private_targets ? "1" : "0" },
       ]
 
       secrets = [{ name = "PYWRKR_WORKER_SECRET", valueFrom = var.worker_secret_arn }]

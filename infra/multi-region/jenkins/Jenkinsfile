@@ -210,6 +210,9 @@ pipeline {
                             worker_memory: params.WORKER_MEMORY.toInteger(),
                         ]
                     }
+                    // False only when the TARGET_URL host is in INTERNAL_TARGET_HOSTS.
+                    // Anything but a plain 'false' keeps the guard on.
+                    def denyPrivate = sh(script: 'python3 infra/multi-region/jenkins/validate_parameters.py --deny-private-targets', returnStdout: true).trim() != 'false'
                     def tfvars = [
                         project_name:       PROJECT_NAME.toString(),
                         environment:        params.ENVIRONMENT.toString(),
@@ -226,6 +229,7 @@ pipeline {
                         otel_endpoint:      params.OTEL_ENDPOINT.toString(),
                         prom_remote_write:  params.PROM_REMOTE_WRITE.toString(),
                         confirm_production: params.CONFIRM_PRODUCTION_TARGET.toString(),
+                        deny_private_targets: denyPrivate,
                         regions:            regionMap,
                         tags: [
                             jenkins_build: env.BUILD_NUMBER.toString(),

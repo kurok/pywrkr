@@ -133,3 +133,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "deny_private_targets" {
+  description = "Set PYWRKR_DENY_PRIVATE_TARGETS on the master and worker tasks."
+  type        = bool
+  default     = true
+}

@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.7" # removed blocks (#315)
+  required_version = ">= 1.9" # removed blocks (#315); validation that reads other variables (#484)
 
   required_providers {
     aws = {

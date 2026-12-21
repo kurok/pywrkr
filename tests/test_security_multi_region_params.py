@@ -15,12 +15,13 @@ import pathlib
 import re
 import socket
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _JENKINSFILE = _ROOT / "infra" / "multi-region" / "jenkins" / "Jenkinsfile"
 _VARIABLES = _ROOT / "infra" / "multi-region" / "terraform" / "variables.tf"
+_TF = _ROOT / "infra" / "multi-region" / "terraform"
 _SCRIPT = _ROOT / "infra" / "multi-region" / "jenkins" / "validate_parameters.py"
 
 _PUBLIC = "93.184.216.34"
@@ -217,6 +218,119 @@ class TestValidateParameters(unittest.TestCase):
         status, err = _run(USERS="99999999999")
         self.assertEqual(status, 1)
         self.assertIn("USERS:", err)
+
+
+class TestReviewFixes(unittest.TestCase):
+    def _main(self, env: dict[str, str], argv: tuple[str, ...] = ()) -> tuple[int, str, str]:
+        module = _load_script()
+        assert module is not None
+        out, err = io.StringIO(), io.StringIO()
+        with _resolves_to(_PUBLIC), redirect_stdout(out), redirect_stderr(err):
+            status = module.main(env, argv)
+        return status, out.getvalue(), err.getvalue()
+
+    def test_a_credential_in_a_url_is_never_printed(self):
+        for name in ("TARGET_URL", "OTEL_ENDPOINT", "PROM_REMOTE_WRITE"):
+            for url in (
+                "https://user:tok3n-s3cret@prom.example.org/",
+                "http://tok3n-s3cret@10.0.0.1/",
+                "ftp://prom.example.org/?key=tok3n-s3cret",
+                "https://prom.example.org/?key=tok3n-s3cret\n",
+            ):
+                with self.subTest(name=name, url=url):
+                    env = _defaults()
+                    env[name] = url
+                    status, out, err = self._main(env)
+                    self.assertEqual(status, 1)
+                    self.assertIn(f"{name}:", err)
+                    self.assertNotIn("tok3n-s3cret", out + err)
+                    self.assertNotIn(f"{name}: {name}", err)
+
+    def test_the_allowlist_skips_only_the_address_check(self):
+        for url in (
+            "ftp://internal.svc/",
+            "http://u:p@internal.svc/",
+            "http://169.254.169.254\\@internal.svc/",
+            "http://internal.svc\\x/",
+            "internal.svc:4317",
+            "//internal.svc/",
+        ):
+            with self.subTest(url=url):
+                env = _defaults()
+                env.update(TARGET_URL=url, INTERNAL_TARGET_HOSTS="internal.svc")
+                status, _, err = self._main(env)
+                self.assertEqual(status, 1, err)
+                self.assertIn("TARGET_URL:", err)
+
+    def test_endpoints_without_a_scheme_are_refused(self):
+        for name in ("OTEL_ENDPOINT", "PROM_REMOTE_WRITE"):
+            with self.subTest(name=name):
+                env = _defaults()
+                env.update({name: "otel:4317", "INTERNAL_TARGET_HOSTS": "otel"})
+                status, _, err = self._main(env)
+                self.assertEqual(status, 1)
+                self.assertIn(f"{name}:", err)
+
+    def test_thousands_of_digits_are_a_problem_line_not_a_traceback(self):
+        status, _, err = self._main({**_defaults(), "USERS": "9" * 5000})
+        self.assertEqual(status, 1)
+        self.assertIn("USERS:", err)
+
+    def test_the_pywrkr_guard_is_off_only_for_an_allowlisted_target(self):
+        base = _defaults()
+        cases = (
+            ({}, "true"),
+            ({"TARGET_URL": "http://svc.internal/"}, "true"),
+            (
+                {"TARGET_URL": "http://svc.internal/", "INTERNAL_TARGET_HOSTS": "svc.internal"},
+                "false",
+            ),
+            ({"TARGET_URL": "http://svc.internal/", "INTERNAL_TARGET_HOSTS": "other"}, "true"),
+            ({"TARGET_URL": "not a url", "INTERNAL_TARGET_HOSTS": "not a url"}, "true"),
+        )
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                status, out, _ = self._main({**base, **overrides}, ("--deny-private-targets",))
+                self.assertEqual((status, out.strip()), (0, expected))
+
+    def test_the_jenkinsfile_passes_the_guard_to_terraform(self):
+        pipeline = _JENKINSFILE.read_text()
+        self.assertIn("--deny-private-targets", pipeline)
+        self.assertRegex(pipeline, r"deny_private_targets:\s+denyPrivate")
+        self.assertRegex(pipeline, r"\.trim\(\) != 'false'", "the guard must fail closed")
+
+    def test_both_task_definitions_set_the_guard(self):
+        for module in ("pywrkr-master", "pywrkr-worker"):
+            with self.subTest(module=module):
+                main_tf = (_TF / "modules" / module / "main.tf").read_text()
+                self.assertIn(
+                    'name = "PYWRKR_DENY_PRIVATE_TARGETS", '
+                    'value = var.deny_private_targets ? "1" : "0"',
+                    main_tf,
+                )
+                variables = (_TF / "modules" / module / "variables.tf").read_text()
+                self.assertRegex(
+                    variables,
+                    r'variable "deny_private_targets" \{[^}]*type\s+= bool\s+default\s+= true',
+                )
+
+    def test_the_guard_is_wired_from_the_root_variable_to_every_region(self):
+        root = (_TF / "variables.tf").read_text()
+        self.assertRegex(
+            root, r'variable "deny_private_targets" \{[^}]*type\s+= bool\s+default\s+= true'
+        )
+        main_tf = (_TF / "main.tf").read_text()
+        self.assertEqual(
+            len(re.findall(r"deny_private_targets\s+= var\.deny_private_targets", main_tf)), 3
+        )
+        regional = (_TF / "modules" / "regional" / "main.tf").read_text()
+        self.assertEqual(
+            len(re.findall(r"deny_private_targets\s+= var\.deny_private_targets", regional)), 2
+        )
+
+    def test_terraform_is_new_enough_for_cross_variable_validation(self):
+        versions = (_TF / "versions.tf").read_text()
+        self.assertRegex(versions, r'required_version\s+= ">= 1\.9"')
 
 
 if __name__ == "__main__":

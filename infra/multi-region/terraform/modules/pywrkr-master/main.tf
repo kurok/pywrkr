@@ -97,6 +97,8 @@ resource "aws_ecs_task_definition" "master" {
         [{ name = "PYWRKR_ROLE", value = "master" }],
         # Not the secret: its SSM version, so a secret change rolls the tasks.
         [{ name = "PYWRKR_SECRET_VERSION", value = tostring(var.worker_secret_version) }],
+        # Refuse non-public target addresses at connect time (#485, #484).
+        [{ name = "PYWRKR_DENY_PRIVATE_TARGETS", value = var.deny_private_targets ? "1" : "0" }],
         var.otel_endpoint != "" ? [{ name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = var.otel_endpoint }] : [],
         var.prom_remote_write != "" ? [{ name = "PYWRKR_PROM_ENDPOINT", value = var.prom_remote_write }] : [],
       )
