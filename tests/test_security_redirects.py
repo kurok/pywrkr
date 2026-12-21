@@ -43,7 +43,7 @@ class _Pair:
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         self._runners.append(runner)
-        return site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        return runner.addresses[0][1]
 
     async def start(self) -> "_Pair":
         async def internal(request: web.Request) -> web.WebSocketResponse:
@@ -238,6 +238,14 @@ async def test_ws_step_refuses_a_redirect_with_latency_breakdown(pair):
     assert pair.hits == []
 
 
+@_with_pair
+async def test_ws_step_with_latency_breakdown_succeeds(pair):
+    url = f"ws://127.0.0.1:{pair.target_port}/internal"
+    config = BenchmarkConfig(url=url, latency_breakdown=True, scenario=_scenario(_ws_step(url)))
+    outcome, _ = await _run_step(config, url)
+    assert outcome.ok is True
+
+
 @_async_test
 async def test_create_session_adds_no_trace_without_ws_step():
     http_only = BenchmarkConfig(
@@ -383,6 +391,5 @@ def test_push_refuses_file_scheme(tmp_path):
     target = tmp_path / "x"
     target.write_text("data")
     req = urllib.request.Request(target.as_uri(), data=b"x", method="POST")
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(urllib.request.URLError, match="unknown url type"):
         _open_push_request(req, 2)
-    assert "unknown url type" in str(exc.value).lower()
