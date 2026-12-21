@@ -51,6 +51,13 @@ inputs:
     description: Post the report as a PR comment, editing the previous one in place.
     required: false
     default: "false"
+  comment-author:
+    description: >-
+      Login whose comment is updated in place. Needed with a GitHub App token,
+      where the value is `<app-slug>[bot]`. Empty means the token owner, or
+      github-actions[bot] for the workflow's own token.
+    required: false
+    default: ""
   github-token:
     description: "Token used for the PR comment. Needs `pull-requests: write` permission."
     required: false
@@ -291,6 +298,7 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        COMMENT_AUTHOR: ${{ inputs.comment-author }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         SUMMARY_FILE: ${{ steps.summary.outputs.summary-file }}
         ACTION_PATH: ${{ github.action_path }}

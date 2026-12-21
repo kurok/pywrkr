@@ -287,24 +287,38 @@ class TestRenderMarkdown(unittest.TestCase):
 
 
 class TestFindMarkerComment(unittest.TestCase):
+    BOT = "github-actions[bot]"
+
+    def _find(self, comments, **kwargs):
+        return ci.find_marker_comment(comments, author=self.BOT, **kwargs)
+
     def test_no_marker_means_no_match(self):
-        comments = [{"id": 1, "body": "looks good"}, {"id": 2, "body": "ship it"}]
-        self.assertIsNone(ci.find_marker_comment(comments))
+        comments = [
+            {"id": 1, "user": {"login": self.BOT}, "body": "looks good"},
+            {"id": 2, "user": {"login": self.BOT}, "body": "ship it"},
+        ]
+        self.assertIsNone(self._find(comments))
 
     def test_the_marker_is_found(self):
-        comments = [{"id": 1, "body": "hi"}, {"id": 7, "body": ci.COMMENT_MARKER + "\n## report"}]
-        self.assertEqual(ci.find_marker_comment(comments), 7)
+        comments = [
+            {"id": 1, "user": {"login": self.BOT}, "body": "hi"},
+            {"id": 7, "user": {"login": self.BOT}, "body": ci.COMMENT_MARKER + "\n## report"},
+        ]
+        self.assertEqual(self._find(comments), 7)
 
     def test_the_newest_marked_comment_wins(self):
         comments = [
-            {"id": 3, "body": ci.COMMENT_MARKER + " old"},
-            {"id": 9, "body": ci.COMMENT_MARKER + " new"},
+            {"id": 3, "user": {"login": self.BOT}, "body": ci.COMMENT_MARKER + " old"},
+            {"id": 9, "user": {"login": self.BOT}, "body": ci.COMMENT_MARKER + " new"},
         ]
-        self.assertEqual(ci.find_marker_comment(comments), 9)
+        self.assertEqual(self._find(comments), 9)
 
     def test_malformed_comments_are_ignored_rather_than_raising(self):
         comments = [{"body": None}, {"id": "not-an-int", "body": ci.COMMENT_MARKER}, {}]
-        self.assertIsNone(ci.find_marker_comment(comments))
+        self.assertIsNone(self._find(comments))
+
+
+BOT = "github-actions[bot]"
 
 
 class FakeGitHub:
@@ -371,10 +385,12 @@ class TestUpsertPrComment(unittest.TestCase):
         enough for anyone to mind.
         """
         page1 = [{"id": i, "body": f"review note {i}"} for i in range(100)]
-        page2 = [{"id": 555, "body": ci.COMMENT_MARKER + "\nold numbers"}]
+        page2 = [{"id": 555, "user": {"login": BOT}, "body": ci.COMMENT_MARKER + "\nold numbers"}]
         api = PaginatedGitHub([page1, page2])
 
-        action = ci.upsert_pr_comment("o/r", 5, "## new numbers", token="t", request=api)
+        action = ci.upsert_pr_comment(
+            "o/r", 5, "## new numbers", token="t", author=BOT, request=api
+        )
 
         self.assertEqual(action, "updated")
         self.assertEqual([c[0] for c in api.calls], ["GET", "GET", "PATCH"])
@@ -383,26 +399,34 @@ class TestUpsertPrComment(unittest.TestCase):
     def test_pagination_stops_on_a_short_page(self):
         """A short page means the end; asking for another is a wasted call."""
         api = PaginatedGitHub([[{"id": 1, "body": "unrelated"}]])
-        self.assertEqual(ci.upsert_pr_comment("o/r", 5, "x", token="t", request=api), "created")
+        self.assertEqual(
+            ci.upsert_pr_comment("o/r", 5, "x", token="t", author=BOT, request=api), "created"
+        )
         self.assertEqual([c[0] for c in api.calls], ["GET", "POST"])
 
     def test_pagination_is_bounded(self):
         """An API that always returns a full page must not hang the job."""
         api = NeverEndingGitHub()
-        self.assertEqual(ci.upsert_pr_comment("o/r", 5, "x", token="t", request=api), "created")
+        self.assertEqual(
+            ci.upsert_pr_comment("o/r", 5, "x", token="t", author=BOT, request=api), "created"
+        )
         self.assertLessEqual(api.gets, 100)
 
     def test_the_first_run_creates_a_comment(self):
         api = FakeGitHub()
-        action = ci.upsert_pr_comment("o/r", 5, "## report", token="t", request=api)
+        action = ci.upsert_pr_comment("o/r", 5, "## report", token="t", author=BOT, request=api)
         self.assertEqual(action, "created")
         methods = [c[0] for c in api.calls]
         self.assertEqual(methods, ["GET", "POST"])
 
     def test_a_second_run_edits_instead_of_posting_again(self):
         """Comment spam is the failure mode this whole marker exists to avoid."""
-        api = FakeGitHub([{"id": 88, "body": ci.COMMENT_MARKER + "\nold numbers"}])
-        action = ci.upsert_pr_comment("o/r", 5, "## new numbers", token="t", request=api)
+        api = FakeGitHub(
+            [{"id": 88, "user": {"login": BOT}, "body": ci.COMMENT_MARKER + "\nold numbers"}]
+        )
+        action = ci.upsert_pr_comment(
+            "o/r", 5, "## new numbers", token="t", author=BOT, request=api
+        )
         self.assertEqual(action, "updated")
         methods = [c[0] for c in api.calls]
         self.assertEqual(methods, ["GET", "PATCH"])
@@ -411,22 +435,26 @@ class TestUpsertPrComment(unittest.TestCase):
 
     def test_someone_elses_comments_are_left_alone(self):
         api = FakeGitHub([{"id": 1, "body": "unrelated review comment"}])
-        self.assertEqual(ci.upsert_pr_comment("o/r", 5, "x", token="t", request=api), "created")
+        self.assertEqual(
+            ci.upsert_pr_comment("o/r", 5, "x", token="t", author=BOT, request=api), "created"
+        )
 
     def test_the_marker_is_added_when_the_body_lacks_it(self):
         api = FakeGitHub()
-        ci.upsert_pr_comment("o/r", 5, "## report", token="t", request=api)
+        ci.upsert_pr_comment("o/r", 5, "## report", token="t", author=BOT, request=api)
         self.assertTrue(api.calls[1][2]["body"].startswith(ci.COMMENT_MARKER))
 
     def test_an_existing_marker_is_not_duplicated(self):
         api = FakeGitHub()
-        ci.upsert_pr_comment("o/r", 5, ci.COMMENT_MARKER + "\n## r", token="t", request=api)
+        ci.upsert_pr_comment(
+            "o/r", 5, ci.COMMENT_MARKER + "\n## r", token="t", author=BOT, request=api
+        )
         self.assertEqual(api.calls[1][2]["body"].count(ci.COMMENT_MARKER), 1)
 
     def test_a_custom_api_url_is_honoured_for_github_enterprise(self):
         api = FakeGitHub()
         ci.upsert_pr_comment(
-            "o/r", 5, "x", token="t", api_url="https://ghe.corp/api/v3", request=api
+            "o/r", 5, "x", token="t", author=BOT, api_url="https://ghe.corp/api/v3", request=api
         )
         self.assertTrue(api.calls[0][1].startswith("https://ghe.corp/api/v3/repos/o/r/"))
 

@@ -24,7 +24,7 @@ def main() -> int:
         return 0
 
     try:
-        with open(body_file, "r", encoding="utf-8") as handle:
+        with open(body_file, "r", encoding="utf-8", newline="") as handle:
             body = handle.read()
         action = upsert_pr_comment(
             repo,
@@ -32,6 +32,7 @@ def main() -> int:
             body,
             token=token,
             api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+            author=os.environ.get("COMMENT_AUTHOR", "").strip() or None,
         )
     except Exception as exc:  # noqa: BLE001 - a failed comment must not fail the run
         print(f"pr_comment: could not post the report: {exc}", file=sys.stderr)

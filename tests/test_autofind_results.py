@@ -167,7 +167,9 @@ def test_a_step_interrupted_before_any_sample_says_interrupted():
 def test_failed_metrics_export_is_reported():
     errors = [{"exporter": "otlp", "endpoint": "http://c:4318", "error": "refused"}]
     text = render_markdown(_doc(REFINED, 6, export_errors=errors))
-    assert "> :warning: metrics export failed (otlp http://c:4318): refused" in text.splitlines()
+    assert (
+        "> :warning: metrics export failed (`otlp` `http://c:4318`): `refused`" in text.splitlines()
+    )
     assert text.splitlines()[-1].startswith("> :warning:")
 
 
