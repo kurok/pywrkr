@@ -120,15 +120,33 @@ def test_timeline_span_is_bounded(tmp_path, caplog):
     (stats, _code), out = _run_master(_cfg("d", tmp_path), ("timeline", [[0, 1], [1e5, 1]]))
     assert "malformed result discarded" in caplog.text
     assert len(out.splitlines()) < 200
-    assert stats.total_requests >= 5
+    assert stats.total_requests == 5
 
 
 @pytest.mark.parametrize(
-    "entry", [[1], [1, 2, 3], ["a", 1], [math.inf, 1], [0, -1], [True, 1], [0, 2**53 + 1]]
+    "entry",
+    [
+        [1],
+        [1, 2, 3],
+        ["a", 1],
+        [math.inf, 1],
+        [10**400, 1],
+        [0, 10**400],
+        [0, -1],
+        [True, 1],
+        [0, 2**53 + 1],
+    ],
 )
 def test_timeline_entries_are_validated(entry):
     with pytest.raises(ValueError):
         dist._deserialize_stats({"rps_timeline": [entry]})
+
+
+def test_huge_int_timeline_time_keeps_the_run(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    (stats, _code), _ = _run_master(_cfg("d", tmp_path), ("timeline", [[0, 1], [10**400, 1]]))
+    assert "malformed result discarded" in caplog.text
+    assert stats.total_requests == 5
 
 
 def test_timeline_accepts_large_monotonic_origin():
@@ -171,11 +189,12 @@ def test_print_rps_timeline_rows_are_bounded():
     assert lines[-1].endswith("7.0 req/s")
 
 
-@pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan])
+@pytest.mark.parametrize("bad", [math.inf, -math.inf, math.nan, 0.0, -3.0])
 def test_print_rps_timeline_nonfinite_duration(bad):
     buf = io.StringIO()
-    reporting.print_rps_timeline([(0, 1), (3, 7)], 0.0, bad, file=buf)
-    assert len(buf.getvalue().splitlines()) < 50
+    reporting.print_rps_timeline([(0, 1), (5000, 7)], 0.0, bad, file=buf)
+    lines = buf.getvalue().splitlines()
+    assert len(lines) <= 42
 
 
 @pytest.mark.parametrize("bad", [math.inf, math.nan])

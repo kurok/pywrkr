@@ -911,15 +911,13 @@ def print_rps_timeline(
     bucket_size = max(1, int(duration / 20)) if math.isfinite(duration) else 1
     # A non-empty series always yields at least one bucket.
     buckets = _timeline_buckets(rps_per_second, timeline, bucket_size)
-    if usable:
-        # The row count must not depend on the data alone: fold everything past
-        # the run's end (plus the one bucket a worker flushes just after the
-        # stop signal) into the last row.
-        last = min(max(buckets), max(1, math.ceil(duration / bucket_size)))
-        for i in [i for i in buckets if i > last]:
-            buckets[last] = buckets.get(last, 0) + buckets.pop(i)
-    else:
-        last = max(buckets)
+    # The row count must not depend on the data alone: fold everything past the
+    # run's end (plus the one bucket a worker flushes just after the stop
+    # signal) into the last row. Without a usable duration, cap at 40 rows.
+    limit = max(1, math.ceil(duration / bucket_size)) if usable else 40
+    last = min(max(buckets), limit)
+    for i in [i for i in buckets if i > last]:
+        buckets[last] = buckets.get(last, 0) + buckets.pop(i)
 
     def _span(i: int) -> float:
         return _bucket_span(i, bucket_size, duration)

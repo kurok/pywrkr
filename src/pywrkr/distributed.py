@@ -915,8 +915,9 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         if (
             isinstance(stamp, bool)
             or not isinstance(stamp, (int, float))
-            or not math.isfinite(stamp)
+            # Size first: isfinite() raises OverflowError on a huge int.
             or abs(stamp) > _MAX_WIRE_NUMBER
+            or not math.isfinite(stamp)
         ):
             raise ValueError(f"rps_timeline time must be a finite number, got {stamp!r:.100}")
         if _non_negative("count", count, "rps_timeline") > _MAX_WIRE_NUMBER:
@@ -931,17 +932,17 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.rps_timeline = timeline
     if "rps_per_second" in data:
         per_second = _field_sequence(data, "rps_per_second")
-        for c in per_second:
-            if isinstance(c, bool) or not isinstance(c, int) or c < 0:
-                raise ValueError(f"rps_per_second entry must be a non-negative integer, got {c!r}")
-            if c > _MAX_WIRE_NUMBER:
-                raise ValueError("rps_per_second entry is too large")
         if max_span is not None and len(per_second) > math.ceil(max_span) + 1:
             raise ValueError(
                 f"rps_per_second has {len(per_second)} entries, "
                 f"more than the {max_span:.0f}s this run can last"
             )
-        ws.rps_per_second = list(per_second)
+        for c in per_second:
+            if isinstance(c, bool) or not isinstance(c, int) or c < 0:
+                raise ValueError(f"rps_per_second entry must be a non-negative integer, got {c!r}")
+            if c > _MAX_WIRE_NUMBER:
+                raise ValueError("rps_per_second entry is too large")
+        ws.rps_per_second = per_second
     # Previously missing:
     for k, v in _field_mapping(data, "step_latencies").items():
         ws.step_latencies[k] = v
