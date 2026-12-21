@@ -907,9 +907,19 @@ def print_rps_timeline(
     """
     if not timeline and not rps_per_second:
         return
-    bucket_size = max(1, int(duration / 20))
+    usable = math.isfinite(duration) and duration > 0
+    bucket_size = max(1, int(duration / 20)) if math.isfinite(duration) else 1
     # A non-empty series always yields at least one bucket.
     buckets = _timeline_buckets(rps_per_second, timeline, bucket_size)
+    if usable:
+        # The row count must not depend on the data alone: fold everything past
+        # the run's end (plus the one bucket a worker flushes just after the
+        # stop signal) into the last row.
+        last = min(max(buckets), max(1, math.ceil(duration / bucket_size)))
+        for i in [i for i in buckets if i > last]:
+            buckets[last] = buckets.get(last, 0) + buckets.pop(i)
+    else:
+        last = max(buckets)
 
     def _span(i: int) -> float:
         return _bucket_span(i, bucket_size, duration)
@@ -917,7 +927,7 @@ def print_rps_timeline(
     max_rps = max(count / _span(i) for i, count in buckets.items())
     bar_max = 40
     print(f"  Requests/sec Timeline ({bucket_size}s buckets):", file=file)
-    for i in range(max(buckets.keys()) + 1):
+    for i in range(last + 1):
         rps = buckets.get(i, 0) / _span(i)
         bar_len = int(rps / max_rps * bar_max) if max_rps else 0
         bar = "#" * bar_len

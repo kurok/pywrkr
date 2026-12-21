@@ -823,8 +823,31 @@ def _field_number(data: dict, key: str, default: float = 0) -> float:
     return value
 
 
-def _deserialize_stats(data: dict) -> WorkerStats:
+# Above this a float stops counting by ones, so sums and differences of wire
+# numbers stay exact and cannot overflow below it.
+_MAX_WIRE_NUMBER = 2**53
+
+
+def _reported_duration(value: object, limit: float) -> float | None:
+    """A worker's measured duration, or None when it is absent or unusable.
+
+    Usable means a number (not a bool) with ``0 < value <= limit``. The
+    comparison runs before the conversion, because ``float()`` raises
+    ``OverflowError`` on a huge int; it also rejects nan and infinity.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 < value <= limit:
+        return None
+    return float(value)
+
+
+def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats:
     """Deserialize a dict back into WorkerStats.
+
+    *max_span* is the longest time, in seconds, that a run can last. With it,
+    a timeline that spans more, or a per-second series longer than it, is
+    rejected, so a peer cannot size the master's lists and loops.
 
     Raises:
         ValueError: The payload does not conform. Every check names the field
@@ -886,13 +909,38 @@ def _deserialize_stats(data: dict) -> WorkerStats:
     for entry in _field_sequence(data, "rps_timeline"):
         if not isinstance(entry, (list, tuple)):
             raise ValueError(f"rps_timeline entry must be an array, got {type(entry).__name__}")
-        timeline.append(tuple(entry))
+        if len(entry) != 2:
+            raise ValueError("rps_timeline entry must be [time, count]")
+        stamp, count = entry
+        if (
+            isinstance(stamp, bool)
+            or not isinstance(stamp, (int, float))
+            or not math.isfinite(stamp)
+            or abs(stamp) > _MAX_WIRE_NUMBER
+        ):
+            raise ValueError(f"rps_timeline time must be a finite number, got {stamp!r:.100}")
+        if _non_negative("count", count, "rps_timeline") > _MAX_WIRE_NUMBER:
+            raise ValueError(f"rps_timeline count is too large, got {count!r:.100}")
+        timeline.append((stamp, count))
+    if max_span is not None and timeline:
+        span = max(t for t, _ in timeline) - min(t for t, _ in timeline)
+        if span > max_span:
+            raise ValueError(
+                f"rps_timeline spans {span:.0f}s, more than the {max_span:.0f}s this run can last"
+            )
     ws.rps_timeline = timeline
     if "rps_per_second" in data:
         per_second = _field_sequence(data, "rps_per_second")
         for c in per_second:
             if isinstance(c, bool) or not isinstance(c, int) or c < 0:
                 raise ValueError(f"rps_per_second entry must be a non-negative integer, got {c!r}")
+            if c > _MAX_WIRE_NUMBER:
+                raise ValueError("rps_per_second entry is too large")
+        if max_span is not None and len(per_second) > math.ceil(max_span) + 1:
+            raise ValueError(
+                f"rps_per_second has {len(per_second)} entries, "
+                f"more than the {max_span:.0f}s this run can last"
+            )
         ws.rps_per_second = list(per_second)
     # Previously missing:
     for k, v in _field_mapping(data, "step_latencies").items():
@@ -1753,7 +1801,8 @@ async def run_master(
         # worker cannot block reads from already-finished workers and the
         # timeout is an overall budget rather than per-worker (N * timeout).
         loop = asyncio.get_event_loop()
-        deadline = loop.time() + (config.duration * 3 + 120 if config.duration else 600)
+        collect_budget = float(config.duration * 3 + 120 if config.duration else 600)
+        deadline = loop.time() + collect_budget
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
         worker_durations: list[float] = []
@@ -1788,7 +1837,7 @@ async def run_master(
                     )
                 elif msg.get("type") == "result":
                     try:
-                        ws = _deserialize_stats(msg["stats"])
+                        ws = _deserialize_stats(msg["stats"], max_span=collect_budget)
                     except (KeyError, ValueError, TypeError, AttributeError) as exc:
                         # One node's bad payload must not take the cluster's
                         # results with it. Charge it to that worker and keep
@@ -1799,9 +1848,17 @@ async def run_master(
                         if "rps_per_second" not in msg["stats"]:
                             # An older node: its seconds cannot be summed in.
                             all_have_per_second = False
-                        reported = msg.get("duration")
-                        if isinstance(reported, (int, float)) and reported > 0:
-                            worker_durations.append(float(reported))
+                        reported = _reported_duration(msg.get("duration"), collect_budget)
+                        if reported is not None:
+                            worker_durations.append(reported)
+                        elif msg.get("duration") is not None:
+                            logger.warning(
+                                "  Worker %s: ignoring an invalid duration (%.100r); "
+                                "it must be a number from 0 to %ss",
+                                idx,
+                                msg.get("duration"),
+                                f"{collect_budget:g}",
+                            )
                         # Only a real true counts: a result from before the
                         # field existed has none, and anything else is noise.
                         if msg.get("interrupted") is True:
