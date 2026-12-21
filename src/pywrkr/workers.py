@@ -50,6 +50,7 @@ from pywrkr.reporting import (
     OutputWriteError,
     _format_latency_short,
     _pywrkr_version,
+    _redact_urls,
     _url_host,
     aggregate_breakdowns,
     all_requests_failed,
@@ -697,7 +698,7 @@ async def _execute_request(
             # let a long-running benchmark with many distinct error step
             # names grow `step_latencies` without bound.
             _record_step_latency(stats, step_name, latency)
-        logger.warning("%sRequest error: %s: %s", log_prefix, error_name, e)
+        logger.warning("%sRequest error: %s: %s", log_prefix, error_name, _redact_urls(str(e)))
 
     return result
 
@@ -1693,7 +1694,7 @@ async def _finalize_run(
         for i, r in enumerate(results):
             if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
                 crashed_workers += 1
-                logger.error("Worker %d crashed: %s: %s", i, type(r).__name__, r)
+                logger.error("Worker %d crashed: %s: %s", i, type(r).__name__, _redact_urls(str(r)))
 
         # Signal all workers to stop before accessing shared stats to avoid
         # race conditions where a still-running worker mutates stats during merge.

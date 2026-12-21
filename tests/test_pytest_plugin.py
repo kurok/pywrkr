@@ -408,6 +408,18 @@ def _point_ini_at_server(base_url, pytestconfig):
         assert "SECRET" not in out
         assert "pass@" not in out
 
+    def test_the_missing_base_url_error_redacts_the_url(self, perf_project):
+        perf_project.makepyfile(
+            """
+            def test_rel(pywrkr_bench):
+                pywrkr_bench("/x?token=" + "SEC" + "RET", duration=1)
+            """
+        )
+        result = perf_project.runpytest("--pywrkr-run", "--tb=short")
+        out = result.stdout.str() + result.stderr.str()
+        assert "no base URL is configured" in out
+        assert "SECRET" not in out
+
     def test_a_breached_threshold_fails_the_test_naming_metric_and_bound(self, perf_project):
         """A declarative SLO should need no assert, and read as a perf failure."""
         perf_project.makepyfile(
