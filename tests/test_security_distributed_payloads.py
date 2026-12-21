@@ -12,8 +12,7 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
-import pywrkr
-from pywrkr import streaming
+from pywrkr import BenchmarkConfig, streaming
 from pywrkr.config import DEFAULT_RESERVOIR_SIZE, LatencyBreakdown, WorkerStats, merge_stats
 from pywrkr.distributed import (
     ProgressAggregator,
@@ -88,6 +87,27 @@ class TestDeserializeStatsTypes(unittest.TestCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(ValueError):
                     _deserialize_stats(payload)
+
+    def test_seen_must_agree_with_the_samples_sent(self):
+        cases = {
+            "lat_seen_huge_empty": {"latencies": [], "latencies_total_seen": 2**53},
+            "lat_seen_below_len": {"latencies": [0.1, 0.2], "latencies_total_seen": 1},
+            "bd_seen_huge_empty": {"breakdowns": [], "breakdowns_total_seen": 2**53},
+            "bd_seen_below_len": {"breakdowns": [{}, {}], "breakdowns_total_seen": 1},
+        }
+        for name, payload in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as cm:
+                    _deserialize_stats(payload)
+                self.assertIn("total_seen", str(cm.exception))
+
+    def test_status_code_keys_must_be_codes(self):
+        for key in ("9" * 4000, "99", "1000", "abc", "-200", "２００"):
+            with self.subTest(key=key[:10]):
+                with self.assertRaises(ValueError) as cm:
+                    _deserialize_stats({"status_codes": {key: 1}})
+                self.assertIn("status_codes", str(cm.exception))
+        self.assertEqual(_deserialize_stats({"status_codes": {"404": 2}}).status_codes, {404: 2})
 
     def test_counters_must_not_be_negative(self):
         for payload in (
@@ -176,7 +196,7 @@ class TestWindowLatency(unittest.TestCase):
 
 class TestMasterExporterIsolation(unittest.IsolatedAsyncioTestCase):
     def make(self):
-        config = pywrkr.BenchmarkConfig(url="http://x/", otel_endpoint="http://c/")
+        config = BenchmarkConfig(url="http://x/", otel_endpoint="http://c/")
         agg = ProgressAggregator(1, 0.05)
         return _MasterExporter(config, agg, 0.05, start=0.0)
 
@@ -214,7 +234,7 @@ def _good_stats() -> WorkerStats:
 
 class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
     async def _run(self, frames: list[bytes], progress: bool = False, bad_stats=None):
-        config = pywrkr.BenchmarkConfig(url="http://example.com", duration=1, _quiet=True)
+        config = BenchmarkConfig(url="http://example.com", duration=1, _quiet=True)
         if progress:
             config.otel_endpoint = "http://127.0.0.1:9/"
             config.export_interval = 0.5
@@ -282,7 +302,21 @@ class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
                 merged, _ = result
                 self.assertEqual(merged.total_requests, 250)
                 if name != "duration":
-                    self.assertTrue(any("Worker" in line for line in logs.output), logs.output)
+                    self.assertTrue(
+                        any(
+                            r.levelno == logging.ERROR and "malformed" in r.getMessage().lower()
+                            for r in logs.records
+                        ),
+                        logs.output,
+                    )
+
+    async def test_huge_seen_with_no_samples_does_not_erase_good_latencies(self):
+        for key in ("latencies_total_seen", "breakdowns_total_seen"):
+            with self.subTest(key):
+                result, _ = await self._run([self._result({key: 2**53})])
+                merged, _ = result
+                self.assertEqual(len(merged.latencies), 250)
+                self.assertEqual(merged.total_requests, 250)
 
     async def test_negative_seen_does_not_erase_good_latencies(self):
         result, _ = await self._run([self._result({"latencies_total_seen": -(2**40)})])

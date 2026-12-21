@@ -849,9 +849,24 @@ def _sample_list(
         raise ValueError(f"{name} must be an array, got {type(value).__name__}")
     items = value[:limit] if limit is not None else value
     return [
-        x if allow_inf and x == math.inf else _non_negative(str(i), x, name)
+        x if allow_inf and x == math.inf else _non_negative(f"{i}", x, name)
         for i, x in enumerate(items)
     ]
+
+
+def _checked_seen(name: str, seen: int, kept: int) -> int:
+    """A reservoir's ``total_seen``, which must agree with the samples sent.
+
+    It weights the worker's samples in the merge, so a value below the number
+    of samples, or above zero with none, would let one worker outweigh or erase
+    the others. (It is not compared with ``total_requests``: WebSocket
+    messages add samples without adding requests.)
+    """
+    if seen < kept:
+        raise ValueError(f"{name} is {seen}, less than the {kept} samples sent")
+    if kept == 0 and seen > 0:
+        raise ValueError(f"{name} is {seen} but no samples were sent")
+    return seen
 
 
 def _count_map(data: dict, key: str) -> dict:
@@ -909,18 +924,25 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
             raise ValueError(f"rate_span must be greater than 0, got {span}")
         ws.rate_span = float(span)
     lat_items = _sample_list("latencies", data.get("latencies", []), DEFAULT_RESERVOIR_SIZE)
-    lat_seen = int(
-        _non_negative("latencies_total_seen", data.get("latencies_total_seen", len(lat_items)))
+    lat_seen = _checked_seen(
+        "latencies_total_seen",
+        int(
+            _non_negative("latencies_total_seen", data.get("latencies_total_seen", len(lat_items)))
+        ),
+        len(lat_items),
     )
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
     ws.error_types.update(_count_map(data, "error_types"))
     for k, n in _count_map(data, "status_codes").items():
-        try:
-            ws.status_codes[int(k)] = n
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"status_codes key {_peer_repr(k)} is not a status code: {exc}"
-            ) from exc
+        # Length first: int() of a very long digit string raises ValueError.
+        if (
+            not isinstance(k, str)
+            or not 1 <= len(k) <= 3
+            or not (k.isascii() and k.isdigit())
+            or not 100 <= int(k) <= 999
+        ):
+            raise ValueError(f"status_codes key {_peer_repr(k)} is not a status code")
+        ws.status_codes[int(k)] = n
     ws.http_versions.update(_count_map(data, "http_versions"))
     if "content_encodings" in data:
         for k, v in _field_mapping(data, "content_encodings").items():
@@ -1021,8 +1043,12 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
                 available=tuple(available) if available is not None else LATENCY_PHASES,
             )
         )
-    bd_seen = int(
-        _non_negative("breakdowns_total_seen", data.get("breakdowns_total_seen", len(bd_items)))
+    bd_seen = _checked_seen(
+        "breakdowns_total_seen",
+        int(
+            _non_negative("breakdowns_total_seen", data.get("breakdowns_total_seen", len(bd_items)))
+        ),
+        len(bd_items),
     )
     ws.breakdowns = ReservoirSampler.from_list(bd_items, total_seen=bd_seen)
     return ws
