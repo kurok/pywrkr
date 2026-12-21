@@ -9,7 +9,7 @@ branding:
 
 inputs:
   url:
-    description: Target URL to benchmark. Omit only when `args` supplies its own target.
+    description: Target URL to benchmark; must start with http://, https://, ws:// or wss:// (pass pywrkr flags in `args`). Omit only when `args` supplies its own target.
     required: false
     default: ""
   args:
@@ -200,7 +200,7 @@ runs:
 
         # pywrkr prints text the target controls (Content-Encoding, errors), so
         # workflow commands are off while it runs. The token is new each run.
-        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')"
+        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')" || STOP="pywrkr-$RANDOM$RANDOM$RANDOM$$"
         echo "::group::pywrkr"
         echo "::stop-commands::$STOP"
         set +e
@@ -250,7 +250,7 @@ runs:
         mkdir -p -- "$(dirname -- "$SUMMARY_FILE")" || true
 
         # Same as the benchmark step: pywrkr's output is not ours to trust.
-        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')"
+        STOP="pywrkr-$("$PYWRKR_PY" -c 'import secrets; print(secrets.token_hex(16))')" || STOP="pywrkr-$RANDOM$RANDOM$RANDOM$$"
         echo "::stop-commands::$STOP"
         set +e
         "${CMD[@]}" 2>&1

@@ -545,6 +545,10 @@ When a response is compressed the report says so, next to the transfer figures:
   Wire Body:         3.91KB (100 responses, headers excluded)
 ```
 
+A `Content-Encoding` value that is not one to four plain coding tokens (such as `gzip` or
+`gzip, br`) is counted as `other`, and at most 32 distinct values are kept; further values
+are also counted as `other`.
+
 - `Wire Body` / `total_wire_bytes` is the sum of the declared `Content-Length` of the responses
   that have a body: the compressed **body** bytes only, without headers, framing or TLS, so it is
   below the network total. A chunked response declares no length, so `wire_bytes_responses` (also

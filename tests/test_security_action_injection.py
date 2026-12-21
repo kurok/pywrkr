@@ -25,6 +25,7 @@ from pywrkr.config import (
     BenchmarkConfig,
     WorkerStats,
     merge_stats,
+    normalize_content_encoding,
 )
 from pywrkr.distributed import _deserialize_stats, _serialize_stats
 from pywrkr.reporting import build_results_dict, print_results
@@ -266,8 +267,6 @@ class TestWorkerSupplied(unittest.TestCase):
 
 class TestNormalizeContentEncoding(unittest.TestCase):
     def test_normalize_content_encoding(self):
-        from pywrkr.config import normalize_content_encoding
-
         cases = [
             ("GZIP", "gzip"),
             ("  br ", "br"),
