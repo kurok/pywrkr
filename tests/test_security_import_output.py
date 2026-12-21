@@ -167,8 +167,24 @@ def test_clean_har_and_spec_output_is_unchanged(tmp_path, capsys, caplog):
     ):
         main_mod.main()
     err = capsys.readouterr().err
-    assert "caf\u00e9/{id}" in err or "id" in err
+    assert "GET /caf\u00e9/{id}: path `id`" in err
     har = _har(_entry("http://127.0.0.1/caf\u00e9", method="get"))
     assert [(e.method, e.url) for e in parse_har(_write_har(tmp_path, har))] == [
         ("GET", "http://127.0.0.1/caf\u00e9")
     ]
+
+
+@pytest.mark.parametrize("key", ["openapi", "swagger"])
+def test_openapi_version_error_is_neutralized(tmp_path, key):
+    from pywrkr.openapi_import import SpecError, load_spec
+
+    spec = _spec()
+    del spec["openapi"]
+    spec[key] = "3\x1b[2K\nFORGED"
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(spec))
+    with pytest.raises(SpecError) as info:
+        load_spec(str(spec_path))
+    message = str(info.value)
+    assert "\x1b" not in message
+    assert "\n" not in message

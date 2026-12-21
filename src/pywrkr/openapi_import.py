@@ -422,7 +422,8 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
 
     if "swagger" in spec and "openapi" not in spec:
         raise SpecError(
-            f"{origin}: this is Swagger {spec['swagger']}, which pywrkr does not read. "
+            f"{origin}: this is Swagger {safe_text(spec['swagger'], max_length=40)}, "
+            "which pywrkr does not read. "
             "Convert it to OpenAPI 3 first (e.g. with swagger2openapi or the "
             "editor.swagger.io converter) and import the result."
         )
@@ -432,7 +433,10 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
             f"{origin}: no `openapi` version field. This does not look like an OpenAPI document."
         )
     if not version.startswith("3."):
-        raise SpecError(f"{origin}: OpenAPI {version} is not supported; pywrkr reads 3.0 and 3.1")
+        raise SpecError(
+            f"{origin}: OpenAPI {safe_text(version, max_length=40)} is not supported; "
+            "pywrkr reads 3.0 and 3.1"
+        )
     if not isinstance(spec.get("paths"), dict):
         raise SpecError(f"{origin}: no `paths` object, so there is nothing to generate")
     return spec
