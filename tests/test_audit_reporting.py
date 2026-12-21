@@ -43,7 +43,7 @@ class TestRep1PrometheusLabelEscaping(unittest.TestCase):
             return MagicMock()
 
         results = build_results_dict(_make_stats([0.01, 0.02, 0.03]), 10.0, 4)
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("pywrkr.reporting._open_push_request", side_effect=fake_urlopen):
             export_to_prometheus(results, "http://gw:9091", tags)
         return captured["body"]
 
@@ -125,7 +125,7 @@ class TestPrometheusExportResource(unittest.TestCase):
     def test_response_is_closed(self):
         results = build_results_dict(WorkerStats(), 10.0, 4)
         response = MagicMock()
-        with patch("urllib.request.urlopen", return_value=response):
+        with patch("pywrkr.reporting._open_push_request", return_value=response):
             export_to_prometheus(results, "http://gw:9091", {})
         # Discarding it left the connection open until the object happened to
         # be collected, and the run emitted a ResourceWarning on the way out.
@@ -143,7 +143,7 @@ class TestRep6LatencyAbsentWhenNoRequests(unittest.TestCase):
             captured["body"] = req.data.decode("utf-8")
             return MagicMock()
 
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("pywrkr.reporting._open_push_request", side_effect=fake_urlopen):
             export_to_prometheus(results, "http://gw:9091", {})
         body = captured["body"]
         for suffix in ("latency_p50_ms", "latency_p95_ms", "latency_mean_ms", "latency_max_ms"):

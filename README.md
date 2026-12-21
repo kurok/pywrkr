@@ -1850,9 +1850,14 @@ reports no transfer phase at all rather than `0.00ms`, so the aggregate is not d
 that never ran.
 
 **Redirects are measured, not followed.** A `301` or `302` is reported as the status it is, the
-latency covers that one hop, and the bytes come from the host you named. `--follow-redirects` opts
-in to following them on either backend — at which point the 3xx disappears from the status
-distribution, the latency spans the whole chain, and the server decides which host is under test.
+latency covers that one hop, and the bytes come from the host you named. The same rule covers
+WebSocket handshakes, in `ws://` runs and in scenario `ws:` steps: a redirected handshake fails and
+is counted under its status (`ws_handshake_302`, or `WSHandshake 302` for a step). `--follow-redirects`
+opts in to following them on either backend and for WebSocket -- at which point the 3xx disappears
+from the status distribution, the latency spans the whole chain, the server decides which host is
+under test, and any custom headers (`X-Api-Key` and the like) are sent to the new host as well.
+The Prometheus push (`--prom-remote-write`) never follows redirects, whatever
+the flag says: a Pushgateway behind a redirect makes the export fail (exit code 4), so give the final URL.
 
 **Connection reuse:** When keep-alive is enabled (the default), most requests reuse existing connections. A reused connection records 0 for DNS/Connect/TLS, so those figures are averages over all sampled requests, and a phase no request measured shows `n/a`. The breakdown reports how many connections were new vs. reused.
 

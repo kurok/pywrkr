@@ -448,6 +448,35 @@ def normalize_http_version(raw: object) -> str:
 # ---------------------------------------------------------------------------
 
 
+def create_redirect_refusal_trace() -> aiohttp.TraceConfig:
+    """Make a session refuse redirects, for ``ws_connect()``, which has no switch for it.
+
+    aiohttp calls the hook only when it is about to follow a redirect, so an
+    ordinary request made with ``allow_redirects=False`` is not affected. The
+    error is the one a refused upgrade raises, so the 3xx is recorded as a
+    handshake failure with its status.
+    """
+
+    async def refuse(
+        session: aiohttp.ClientSession,
+        trace_config_ctx: object,
+        params: aiohttp.TraceRequestRedirectParams,
+    ) -> None:
+        resp = params.response
+        resp.release()
+        raise aiohttp.WSServerHandshakeError(
+            resp.request_info,
+            resp.history,
+            message="redirect refused (use --follow-redirects)",
+            status=resp.status,
+            headers=resp.headers,
+        )
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_redirect.append(refuse)
+    return trace
+
+
 def create_trace_config(stats: WorkerStats) -> aiohttp.TraceConfig:
     """Create an aiohttp TraceConfig that captures per-request latency breakdown.
 
@@ -458,6 +487,8 @@ def create_trace_config(stats: WorkerStats) -> aiohttp.TraceConfig:
 
     async def on_request_start(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["request_start"] = time.monotonic()
         ctx["dns_start"] = None
         ctx["dns_end"] = None
@@ -469,24 +500,34 @@ def create_trace_config(stats: WorkerStats) -> aiohttp.TraceConfig:
 
     async def on_dns_resolvehost_start(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["dns_start"] = time.monotonic()
         ctx["is_reused"] = False
 
     async def on_dns_resolvehost_end(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["dns_end"] = time.monotonic()
 
     async def on_connection_create_start(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["conn_start"] = time.monotonic()
         ctx["is_reused"] = False
 
     async def on_connection_create_end(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["conn_end"] = time.monotonic()
 
     async def on_request_headers_sent(session, trace_ctx, params):
         ctx = trace_ctx.trace_request_ctx
+        if ctx is None:  # a request that asked for no breakdown, such as ws_connect()
+            return
         ctx["headers_sent"] = time.monotonic()
 
     async def on_request_end(session, trace_ctx, params):
@@ -495,7 +536,9 @@ def create_trace_config(stats: WorkerStats) -> aiohttp.TraceConfig:
         # it marks the end of TTFB -- not the end of the request. The breakdown
         # is finalized in AiohttpSession.send once the body has actually been
         # read; see finalize_breakdown.
-        trace_ctx.trace_request_ctx["headers_end"] = time.monotonic()
+        ctx = trace_ctx.trace_request_ctx
+        if ctx is not None:
+            ctx["headers_end"] = time.monotonic()
 
     trace_config.on_request_start.append(on_request_start)
     trace_config.on_dns_resolvehost_start.append(on_dns_resolvehost_start)
@@ -710,8 +753,19 @@ class AiohttpBackend(Backend):
     def create_session(self, stats: WorkerStats, isolate_cookies: bool = True) -> BackendSession:
         jar = create_cookie_jar(self._config, isolate_cookies)
         kwargs: dict = {"connector": self._connector, "connector_owner": False}
+        traces: list[aiohttp.TraceConfig] = []
         if self._config.latency_breakdown:
-            kwargs["trace_configs"] = [create_trace_config(stats)]
+            traces.append(create_trace_config(stats))
+        scenario = self._config.scenario
+        if (
+            not self._config.follow_redirects
+            and scenario is not None
+            and any(step.is_websocket for step in scenario.steps)
+        ):
+            # ws_connect() follows redirects whatever allow_redirects says.
+            traces.append(create_redirect_refusal_trace())
+        if traces:
+            kwargs["trace_configs"] = traces
         if jar is not None:
             kwargs["cookie_jar"] = jar
         return AiohttpSession(

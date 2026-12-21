@@ -3823,7 +3823,7 @@ class TestPrometheusExport(unittest.TestCase):
         results = self._make_results()
         tags = {"env": "prod"}
 
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(results, "http://pushgateway:9091", tags)
 
             mock_urlopen.assert_called_once()
@@ -3853,7 +3853,7 @@ class TestPrometheusExport(unittest.TestCase):
 
     def test_post_to_correct_url(self):
         """Should POST to {endpoint}/metrics/job/pywrkr."""
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(
                 self._make_results(),
                 "http://pushgateway:9091",
@@ -3866,7 +3866,7 @@ class TestPrometheusExport(unittest.TestCase):
 
     def test_trailing_slash_in_endpoint(self):
         """Should handle trailing slash in endpoint URL."""
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(
                 self._make_results(),
                 "http://pushgateway:9091/",
@@ -3879,7 +3879,7 @@ class TestPrometheusExport(unittest.TestCase):
         """Tags should appear as Prometheus labels."""
         tags = {"environment": "staging", "build": "42"}
 
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(self._make_results(), "http://gw:9091", tags)
 
             req = mock_urlopen.call_args[0][0]
@@ -3891,7 +3891,7 @@ class TestPrometheusExport(unittest.TestCase):
 
     def test_empty_tags_no_labels(self):
         """With no tags, metrics should have no label braces."""
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(self._make_results(), "http://gw:9091", {})
 
             req = mock_urlopen.call_args[0][0]
@@ -3907,7 +3907,8 @@ class TestPrometheusExport(unittest.TestCase):
         import urllib.error
 
         with patch(
-            "urllib.request.urlopen", side_effect=urllib.error.URLError("connection refused")
+            "pywrkr.reporting._open_push_request",
+            side_effect=urllib.error.URLError("connection refused"),
         ):
             with self.assertLogs("pywrkr.reporting", level="ERROR") as cm:
                 result = pywrkr.export_to_prometheus(
@@ -3921,7 +3922,7 @@ class TestPrometheusExport(unittest.TestCase):
     def test_latency_values_in_milliseconds(self):
         """Latency values should be exported in milliseconds."""
         results = self._make_results()
-        with patch("urllib.request.urlopen") as mock_urlopen:
+        with patch("pywrkr.reporting._open_push_request") as mock_urlopen:
             pywrkr.export_to_prometheus(results, "http://gw:9091", {})
             req = mock_urlopen.call_args[0][0]
             body = req.data.decode("utf-8")
