@@ -13,6 +13,7 @@ never disagree about what ``p95`` means.
 from __future__ import annotations
 
 import json
+import sys
 import urllib.error
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
@@ -42,6 +43,7 @@ __all__ = [
     "find_marker_comment",
     "load_results",
     "render_markdown",
+    "resolve_comment_author",
     "summary_outputs",
     "upsert_pr_comment",
 ]
@@ -50,6 +52,8 @@ __all__ = [
 #: adding a new one on every push. Comment spam is the usual reason a bot like
 #: this gets uninstalled.
 COMMENT_MARKER = "<!-- pywrkr-performance-report -->"
+# HTTP statuses that mean "this comment cannot be edited by this token".
+_EDIT_REFUSED = (403, 404, 410)
 # The identity of the workflow's own GITHUB_TOKEN (an installation token).
 ACTIONS_BOT_LOGIN = "github-actions[bot]"
 
@@ -311,7 +315,7 @@ def _inline_code(text: object, limit: int = 300) -> str:
     start a new block, a backtick is replaced so it cannot end the span early,
     and the text is cut to *limit* characters.
     """
-    value = str(text)
+    value = "" if text is None else str(text)
     if not value:
         return "`n/a`"
     value = safe_text(value.replace("`", "'"), max_length=limit)
@@ -700,7 +704,7 @@ def upsert_pr_comment(
     # instead of explaining it away, and no caller ever passed one.
     call = request
     base = f"{api_url.rstrip('/')}/repos/{repo}/issues/{issue_number}/comments"
-    if marker not in body:
+    if not body.lstrip().startswith(marker):
         body = f"{marker}\n{body}"
     if author is None or not author.strip():
         author = resolve_comment_author(api_url, token, call)
@@ -735,8 +739,13 @@ def upsert_pr_comment(
                 {"body": body},
             )
             return "updated"
-        except urllib.error.HTTPError:
-            # A refused edit (403, 404) must not drop the report: post below.
-            comment_id = None
+        except urllib.error.HTTPError as exc:
+            # A refused edit must not drop the report: post a new comment.
+            if exc.code not in _EDIT_REFUSED:
+                raise
+            print(
+                f"pr_comment: edit refused ({exc.code}), posting a new comment",
+                file=sys.stderr,
+            )
     call("POST", base, token, {"body": body})
     return "created"

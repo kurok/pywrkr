@@ -21,10 +21,11 @@ MARKER = ci.COMMENT_MARKER
 class Api:
     """Records calls; answers GETs from a list and ``/user`` from *user*."""
 
-    def __init__(self, comments=None, user=None, refuse_patch=False):
+    def __init__(self, comments=None, user=None, refuse_patch=False, patch_status=403):
         self.comments = comments if comments is not None else []
         self.user = user
         self.refuse_patch = refuse_patch
+        self.patch_status = patch_status
         self.calls: list[tuple[str, str, object]] = []
 
     def __call__(self, method, url, token, payload=None):
@@ -36,7 +37,7 @@ class Api:
         if method == "GET":
             return self.comments if "page=1" in url else []
         if method == "PATCH" and self.refuse_patch:
-            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, io.BytesIO(b""))
+            raise urllib.error.HTTPError(url, self.patch_status, "refused", {}, io.BytesIO(b""))
         return {"id": 42}
 
     def methods(self):
@@ -100,10 +101,10 @@ def test_only_foreign_marker_creates_a_comment():
 
 
 def test_author_comes_from_the_token_owner():
-    api = Api([_comment(1, BOT), _comment(2, "perf-bot")], user={"login": "perf-bot"})
+    api = Api([_comment(1, "perf-bot"), _comment(2, BOT)], user={"login": "perf-bot"})
     assert ci.upsert_pr_comment("o/r", 5, "## r", token="t", request=api) == "updated"
     patch = [c for c in api.calls if c[0] == "PATCH"][0]
-    assert patch[1].endswith("/issues/comments/2")
+    assert patch[1].endswith("/issues/comments/1")
 
 
 def test_author_falls_back_to_the_actions_bot():
@@ -134,11 +135,32 @@ def test_resolve_author_returns_the_login():
     assert api.calls[0][1] == "https://api.github.com/user"
 
 
-def test_refused_patch_falls_back_to_post():
-    api = Api([_comment(1, BOT)], refuse_patch=True)
+@pytest.mark.parametrize("status", [403, 404, 410])
+def test_refused_patch_falls_back_to_post(status, capsys):
+    api = Api([_comment(1, BOT)], refuse_patch=True, patch_status=status)
     result = ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
     assert result == "created"
     assert api.methods()[-2:] == ["PATCH", "POST"]
+    assert f"edit refused ({status})" in capsys.readouterr().err
+
+
+def test_server_error_on_patch_is_not_swallowed():
+    api = Api([_comment(1, BOT)], refuse_patch=True, patch_status=500)
+    with pytest.raises(urllib.error.HTTPError):
+        ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
+    assert "POST" not in api.methods()
+
+
+def test_marker_is_moved_to_the_start():
+    api = Api()
+    ci.upsert_pr_comment("o/r", 5, "x\n" + MARKER, token="t", author=BOT, request=api)
+    posted = [c for c in api.calls if c[0] == "POST"][0][2]["body"]
+    assert posted.startswith(MARKER)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_inline_code_of_nothing_is_n_a(value):
+    assert ci._inline_code(value) == "`n/a`"
 
 
 # -- the action shim --------------------------------------------------------
