@@ -74,8 +74,7 @@ def load_url_file(path: str) -> list[UrlEntry]:
                 # treating it as the URL would silently drop the real URL in
                 # parts[1]. Reject it so the typo is surfaced.
                 raise ValueError(
-                    f"Invalid line {line_num} in URL file "
-                    f"(unknown HTTP method {parts[0]!r}): {raw_line!r}"
+                    f"Invalid line {line_num} in URL file (unknown HTTP method {parts[0]!r})"
                 )
             else:
                 if len(parts) == 2:

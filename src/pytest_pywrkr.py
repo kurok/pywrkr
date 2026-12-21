@@ -95,11 +95,16 @@ def resolve_target(url: str, base_url: "str | None") -> str:
     ``pywrkr_base_url`` supplies the former and the test names the latter.
     An absolute URL always wins, so one test can point somewhere else.
     """
+    __tracebackhide__ = True  # keep the raw target out of pytest tracebacks
     if "://" in url:
         return url
     if not base_url:
+        # Imported here: this module must not import pywrkr at the top level.
+        from pywrkr.config import loggable_url
+
         raise pytest.UsageError(
-            f"pywrkr: {url!r} is relative and no base URL is configured. "
+            f"pywrkr: {loggable_url(url, keep_query_names=True)!r} is relative "
+            "and no base URL is configured. "
             "Set `pywrkr_base_url` in your pytest ini file or use an absolute URL."
         )
     return f"{base_url.rstrip('/')}/{url.lstrip('/')}"
