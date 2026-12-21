@@ -43,6 +43,11 @@ def _addresses(host: str) -> list[str]:
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_ALWAYS_REFUSED = (
+    ipaddress.ip_network("64:ff9b:1::/48"),  # local-use NAT64; global on some Pythons
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # IPv4-translated
+)
 
 
 def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -54,11 +59,12 @@ def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return _is_public(ip.ipv4_mapped)
-        if ip in _IPV4_COMPATIBLE:
+        if ip in _IPV4_COMPATIBLE or any(ip in net for net in _ALWAYS_REFUSED):
             return False
         if ip in _NAT64:
             # The last 32 bits are the IPv4 destination the NAT64 gateway reaches.
             return _is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        # ipaddress treats all of 2002::/16 as non-global; defence in depth.
         if ip.sixtofour is not None and not _is_public(ip.sixtofour):
             return False
     # is_global is the inverse of the special-purpose registry, so this covers

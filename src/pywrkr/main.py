@@ -91,7 +91,7 @@ from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capac
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
 from pywrkr.multi_url import load_url_file, run_multi_url
-from pywrkr.netguard import deny_private_targets
+from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
@@ -1683,6 +1683,15 @@ def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     """
     if not getattr(args, "http2", False):
         return
+    try:
+        guarded = deny_private_targets()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    if guarded:
+        # httpx has no hook to check the address of a connection (#485).
+        print(f"Error: {DENY_PRIVATE_ENV} does not support --http2", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
     if not http2_available():
         parser.error(
             f"--http2 requires the HTTP/2 backend, which is not installed. "

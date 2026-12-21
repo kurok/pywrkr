@@ -102,7 +102,15 @@ class TestValidateTargetUrl(unittest.TestCase):
     def test_embedded_ipv4_in_ipv6_forms_is_checked(self):
         """NAT64, 6to4, IPv4-compatible and mapped forms carry an IPv4 address
         that the IPv6 range tables do not judge."""
-        for address in ("64:ff9b::a00:1", "2002:a00:1::", "::a00:1", "::ffff:10.0.0.1"):
+        for address in (
+            "64:ff9b::a00:1",
+            "2002:a00:1::",
+            "::a00:1",
+            "::ffff:10.0.0.1",
+            "64:ff9b:1::a00:1",
+            "fec0::1",
+            "::ffff:0:a00:1",
+        ):
             with self.subTest(address=address):
                 with _resolves_to(address):
                     with self.assertRaises(Rejected):

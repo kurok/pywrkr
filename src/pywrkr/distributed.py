@@ -59,7 +59,7 @@ from pywrkr.feeders import (
     Feeder,
     shard_rows,
 )
-from pywrkr.netguard import deny_private_targets
+from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.reporting import (
     all_requests_failed,
     evaluate_thresholds,
@@ -2426,6 +2426,12 @@ async def run_worker_node(
         # The master decides the protocol, but each worker needs the backend
         # installed locally. Fail here with the fix, rather than silently
         # contributing HTTP/1.1 load to what is reported as an HTTP/2 run.
+        if config.http2 and deny_private_targets():
+            message = f"{DENY_PRIVATE_ENV} does not support --http2"
+            logger.error("Worker: the master requested --http2, but %s", message)
+            with contextlib.suppress(OSError, ConnectionError):
+                await _send_msg(writer, {"type": "error", "error": f"worker: {message}"})
+            return 1
         if config.http2 and not http2_available():
             logger.error(
                 "Worker: the master requested --http2, but the HTTP/2 backend is not "

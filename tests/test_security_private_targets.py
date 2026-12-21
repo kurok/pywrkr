@@ -119,6 +119,9 @@ def test_is_public_address_embedded_ipv4_and_special_forms():
         "ff02::1",
         "::",
         "::ffff:0.0.0.0",
+        "64:ff9b:1::a00:1",  # local-use NAT64
+        "fec0::1",  # site-local
+        "::ffff:0:a00:1",  # IPv4-translated
         "169.254.170.2",
     ):
         assert not is_public_address(bad), bad
@@ -196,7 +199,7 @@ def test_guard_blocks_an_ip_literal(monkeypatch):
     assert errors == 3
 
 
-def test_guard_blocks_a_redirect_to_loopback(monkeypatch):
+def test_guard_blocks_a_redirect_to_loopback(monkeypatch, caplog):
     monkeypatch.setenv(DENY_PRIVATE_ENV, "1")
     seen: list[str] = []
 
@@ -215,10 +218,13 @@ def test_guard_blocks_a_redirect_to_loopback(monkeypatch):
             )
             with patch.object(netguard, "is_public_address", refuse_only_127_0_0_2):
                 stats, _ = await _run(config)
-            return stats.errors
+            return srv.hits, stats.errors, dict(stats.error_types)
 
-    errors = asyncio.run(go())
+    hits, errors, error_types = asyncio.run(go())
     assert errors == 3
+    assert hits == 3  # the first hop is allowed, the redirect target is not
+    assert error_types == {"ClientConnectorError": 3}
+    assert "refused non-public address 127.0.0.2" in caplog.text
     assert "127.0.0.2" in seen
 
 
@@ -259,6 +265,51 @@ def test_guard_refuses_http2(monkeypatch):
     config = BenchmarkConfig(url="http://example.com/", http2=True)
     with pytest.raises(BackendUnavailableError, match=DENY_PRIVATE_ENV):
         create_backend(config, 10)
+
+
+def test_cli_refuses_http2_with_the_guard(monkeypatch, capsys):
+    monkeypatch.setenv(DENY_PRIVATE_ENV, "1")
+    argv = ["pywrkr", "--http2", "-n", "1", "http://127.0.0.1:9/"]
+    with patch.object(sys, "argv", argv):
+        with pytest.raises(SystemExit) as exc:
+            main()
+    assert exc.value.code == 64
+    assert f"{DENY_PRIVATE_ENV} does not support --http2" in capsys.readouterr().err
+
+
+def test_worker_reports_http2_with_the_guard(monkeypatch):
+    """A master's http2 config must not crash a guarded worker."""
+    monkeypatch.setenv(DENY_PRIVATE_ENV, "1")
+    cfg = _serialize_config(BenchmarkConfig(url="http://127.0.0.1:9/", http2=True))
+
+    async def go():
+        got: list[dict] = []
+        done = asyncio.Event()
+
+        async def master(reader, writer):
+            from pywrkr import distributed as d
+
+            try:
+                await d._send_msg(writer, {"type": "config", "config": cfg})
+                got.append(await d._recv_msg(reader))
+            finally:
+                writer.close()
+                done.set()
+
+        server = await asyncio.start_server(master, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            code = await asyncio.wait_for(run_worker_node("127.0.0.1", port), 15)
+            await asyncio.wait_for(done.wait(), 5)
+        finally:
+            server.close()
+            await server.wait_closed()
+        return code, got
+
+    code, got = asyncio.run(go())
+    assert code == 1
+    assert got and got[0]["type"] == "error"
+    assert DENY_PRIVATE_ENV in got[0]["error"]
 
 
 def test_unknown_guard_value_is_an_error(monkeypatch, capsys):
