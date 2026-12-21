@@ -242,9 +242,13 @@ def _make_redirect_handler():
             old = urlparse(req.full_url).scheme
             new = urlparse(newurl).scheme.lower()
             if new not in ("http", "https"):
-                raise SpecError(f"redirect to an unsupported scheme {new!r}")
+                raise SpecError(
+                    f"{loggable_url(req.full_url)}: redirect to an unsupported scheme {new!r}"
+                )
             if old == "https" and new == "http":
-                raise SpecError("redirect from https to http refused")
+                raise SpecError(
+                    f"{loggable_url(req.full_url)}: redirect from https to http refused"
+                )
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     return _SpecRedirectHandler
@@ -286,6 +290,9 @@ def _split_userinfo(url: str) -> tuple[str, str | None]:
         raise SpecError(
             f"{loggable_url(url)}: the user name or password in the URL is not valid UTF-8"
         ) from None
+    if not user and not password:
+        # `http://@host/` and `http://:@host/` carry no credential.
+        return urlunsplit(parts._replace(netloc=hostport)), None
     token = b64encode(f"{user}:{password}".encode()).decode("ascii")
     return urlunsplit(parts._replace(netloc=hostport)), f"Basic {token}"
 
@@ -306,7 +313,10 @@ def _fetch_remote(
     import urllib.request
 
     shown = loggable_url(url)
-    is_https = urlparse(url).scheme == "https"
+    try:
+        is_https = urlparse(url).scheme == "https"
+    except ValueError:
+        raise SpecError(f"{shown}: not a valid URL") from None
     context: "ssl_module.SSLContext | None" = None
     verified = True
     if is_https:
@@ -340,12 +350,24 @@ def _fetch_remote(
     try:
         with _open_spec(request, timeout, context) as response:
             data = response.read(_MAX_SPEC_BYTES + 1)
+            # With a Content-Length, `length` is what is still owed: a server
+            # that closed early must not pass for a complete spec.
+            short = bool(getattr(response, "length", None)) and len(data) <= _MAX_SPEC_BYTES
         if len(data) > _MAX_SPEC_BYTES:
             raise SpecError(f"{shown}: spec is larger than {_MAX_SPEC_BYTES // (1024 * 1024)} MiB")
+        if short:
+            raise SpecFetchError(f"{shown}: the spec download was cut short")
         return data.decode("utf-8")
     except SpecError:
         raise
     except urllib.error.HTTPError as e:
+        e.close()
+        if 300 <= e.code < 400:
+            # urllib's own text here spans several lines.
+            raise SpecError(
+                f"{shown}: too many redirects (more than {_MAX_SPEC_REDIRECTS}) "
+                f"or a redirect that cannot be followed (HTTP {e.code})"
+            ) from None
         message = f"{shown}: server returned {e.code} {e.reason}"
         if e.code >= 500:
             raise SpecFetchError(message) from None
@@ -377,7 +399,11 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     bodies. Converting properly is a separate job, and public converters
     already do it well.
     """
-    scheme = urlparse(source).scheme
+    try:
+        scheme = urlparse(source).scheme
+    except ValueError:
+        # e.g. an unclosed `[` in the host: the message would not hide userinfo.
+        raise SpecError(f"{loggable_url(source)}: not a valid URL") from None
     if scheme in ("http", "https"):
         text = _fetch_remote(source, ssl_config, timeout)
         origin = loggable_url(source)

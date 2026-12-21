@@ -375,3 +375,84 @@ def test_the_opener_has_no_ftp_file_or_data_handler():
         oi._open_spec(request, 2.0, None)
     assert not isinstance(exc.value, FileNotFoundError)
     assert "unknown url type" in str(exc.value).lower()
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_truncated_body_is_refused():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def serve():
+        conn, _ = listener.accept()
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+        conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        with pytest.raises(oi.SpecFetchError) as exc:
+            load_spec(f"http://127.0.0.1:{port}/s.json")
+        assert "cut short" in str(exc.value)
+    finally:
+        listener.close()
+
+
+def test_too_many_redirects_gives_a_one_line_error(servers):
+    srv = servers({})
+    srv.routes = {f"/h{i}": (302, {"Location": f"{srv.base}/h{i + 1}"}, b"") for i in range(30)}
+    with pytest.raises(SpecError) as exc:
+        load_spec(f"http://alice:{PASSWORD}@{srv.base[len('http://') :]}/h0")
+    message = str(exc.value)
+    assert "\n" not in message
+    assert "too many redirects" in message
+    assert PASSWORD not in message
+
+
+def test_redirect_refusals_name_the_url(servers):
+    srv = servers({"/r": (302, {"Location": "ftp://127.0.0.1:1/x"}, b"")})
+    with pytest.raises(SpecError) as exc:
+        load_spec(f"{srv.base}/r")
+    assert str(exc.value).startswith(f"{srv.base}/r: ")
+
+
+@pytest.mark.parametrize("prefix", ["@", ":@"])
+def test_empty_userinfo_sends_no_authorization(servers, prefix):
+    srv = servers({"/s.json": _ok()})
+    url = srv.base.replace("http://", f"http://{prefix}") + "/s.json"
+    assert load_spec(url)["info"]["title"] == "t"
+    assert srv.seen[0]["authorization"] is None
+
+
+@needs_openssl
+def test_empty_userinfo_over_unverified_https_is_not_a_credential(servers, pki, tmp_path):
+    srv = servers({"/s.json": _ok()}, pki[0])
+    url = srv.base.replace("https://", "https://@") + "/s.json"
+    code, _, err = cli([url, "-o", str(tmp_path / "o.json")])
+    assert code == 0, err
+    assert "WARNING" not in err
+
+
+@needs_openssl
+def test_opt_out_with_userinfo_prints_a_warning(servers, pki, tmp_path):
+    srv = servers({"/s.json": _ok()}, pki[0])
+    url = srv.base.replace("https://", "https://alice:pw@") + "/s.json"
+    code, _, err = cli([url, "-o", str(tmp_path / "o.json"), "--allow-insecure-credentials"])
+    assert code == 0, err
+    assert "NOTE: the spec host's TLS certificate is not verified" in err
+    assert "WARNING" in err and "alice" not in err and "pw@" not in err
+
+
+def test_invalid_ipv6_url_is_a_clean_spec_error():
+    url = f"http://alice:{PASSWORD}@[::1/x"
+    with pytest.raises(SpecError) as exc:
+        load_spec(url)
+    assert PASSWORD not in str(exc.value)
+    code, _, err = cli([url])
+    assert code == 64
+    assert PASSWORD not in err and "Traceback" not in err

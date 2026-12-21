@@ -1247,13 +1247,26 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         think_time=args.think_time,
     )
     ssl_config, _ = _resolve_ssl_config(args)
-    if urlparse(args.spec).scheme == "https" and not ssl_config.verify:
+    try:
+        spec_url = urlparse(args.spec)
+    except ValueError:
+        spec_url = None  # load_spec reports it
+    if spec_url is not None and spec_url.scheme == "https" and not ssl_config.verify:
         # Off by default for consistency with the benchmark (#491); say so once.
         print(
             "NOTE: the spec host's TLS certificate is not verified (the default). "
             "Use --ssl-verify, PYWRKR_SSL_VERIFY=1 or --ca-bundle FILE.",
             file=sys.stderr,
         )
+        if ssl_config.allow_insecure_credentials and "@" in spec_url.netloc:
+            userinfo = spec_url.netloc.rpartition("@")[0]
+            if userinfo.strip(":"):
+                print(
+                    "WARNING: the spec URL's user name and password are sent without "
+                    "certificate verification (--allow-insecure-credentials). They may be "
+                    "exposed to a man-in-the-middle attack.",
+                    file=sys.stderr,
+                )
     try:
         content, report = convert_openapi(
             spec_source=args.spec,
