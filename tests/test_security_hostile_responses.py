@@ -121,7 +121,10 @@ class TestSurrogates(_HostileServerMixin, AioHTTPTestCase):
         self.assertEqual(failures, ["token: response body is not valid JSON"])
 
     async def test_deep_json_scenario_user_survives(self):
-        self.login_body = "[" * 100_000 + "]" * 100_000
+        # Unclosed, so parsing fails on every interpreter: by RecursionError
+        # where the stack is small, by a decode error where it is not. Both
+        # must give the same constant key and keep the user alive.
+        self.login_body = "[" * 100_000
         stats = await self._run([_login_step()])
         self.assertEqual(stats.crashed_workers, 0)
         self.assertGreater(self.login_calls, 1)
