@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import ipaddress
 import json
 import logging
 import random
+import re
 import sys
 import time
 import uuid
@@ -16,6 +18,7 @@ from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
+import yarl  # installed with aiohttp, which depends on it; the parser ws_connect uses
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend, header_value
@@ -1038,6 +1041,59 @@ def _record_unsendable_step(
         )
 
 
+# A scheme and authority that are complete before the first placeholder: a "/",
+# "?" or "#" ends the authority, so no substituted value can change the host.
+_FIXED_AUTHORITY_RE = re.compile(r"(?:wss?|https?)://[^/?#]+[/?#]", re.IGNORECASE)
+
+
+def _canonical_host(url: str) -> str | None:
+    """The host aiohttp would connect to for *url*, in a form that compares.
+
+    Parsed by yarl, which is what ``ws_connect`` uses, so the host checked is the
+    host dialled. Returns None when there is no usable host.
+    """
+    try:
+        host = yarl.URL(url).raw_host
+    except ValueError:
+        return None
+    if not host:
+        return None
+    host = host.lower().removesuffix(".")
+    try:
+        return ipaddress.ip_address(host).compressed
+    except ValueError:
+        return host
+
+
+def _check_ws_url(template: str, url: str, target_url: str | None) -> None:
+    """Refuse a rendered ``ws:`` step URL that leaves the run's target host.
+
+    A URL whose scheme and host are literal in the scenario file is the author's
+    choice and is not restricted. Otherwise a substituted value can choose where
+    the handshake, and the run's credentials, go: it must be ``ws``/``wss`` on
+    the host of *target_url*. The port is not checked.
+
+    Raises:
+        StepPathError: The URL is not acceptable. The value is not in the message.
+    """
+    start = template.find("${")
+    if start < 0 or _FIXED_AUTHORITY_RE.match(template[:start]):
+        return
+    # Parsers differ on these, or drop them silently.
+    clean = not any(c == "\\" or c.isspace() or not c.isprintable() for c in url)
+    try:
+        parts = urlsplit(url) if clean else None
+    except ValueError:
+        parts = None
+    if parts is not None and parts.scheme in ("ws", "wss") and "@" not in parts.netloc:
+        target = _canonical_host(target_url or "")
+        if target is not None and _canonical_host(url) == target:
+            return
+    raise StepPathError(
+        "rendered ws URL must be ws:// or wss:// on the run's target host, without user info"
+    )
+
+
 def _render_step(
     step,
     base_headers: dict[str, str],
@@ -1045,6 +1101,7 @@ def _render_step(
     keep_literal: bool,
     rows: "dict[str, dict[str, str]] | None" = None,
     functions: "TemplateFunctions | None" = None,
+    target_url: str | None = None,
 ) -> tuple[str, dict[str, str], bytes | None]:
     """Expand placeholders in one step against the user's current bindings.
 
@@ -1061,11 +1118,14 @@ def _render_step(
         HeaderInjectionError: A rendered header name or value carries a control
             character.
         StepPathError: An HTTP step's rendered path would change the target
-            host (it does not start with ``/``, ``?`` or ``#``). The value is
-            not in the message.
+            host (it does not start with ``/``, ``?`` or ``#``), or a ``ws``
+            step's templated host is not that of *target_url* (see
+            ``_check_ws_url``). The value is not in the message.
     """
     path = substitute(step.path, variables, keep_literal, rows, functions)
-    if not step.is_websocket and not is_same_origin_path(path):
+    if step.is_websocket:
+        _check_ws_url(step.path, path, target_url)
+    elif not is_same_origin_path(path):
         raise StepPathError()
 
     headers = dict(base_headers)
@@ -1269,6 +1329,7 @@ async def scenario_worker(
                             keep_literal,
                             rows,
                             runtime.functions,
+                            target_url=config.url,
                         )
                     except TemplateError as exc:
                         # An attempted step that never reached the wire still
@@ -1314,8 +1375,8 @@ async def scenario_worker(
                         iteration_aborted = True
                         break
                     except StepPathError as exc:
-                        # The rendered path would move the request to another
-                        # host. Same handling as a header injection: one
+                        # The rendered path or ws URL would move the request
+                        # to another host. Same handling as a header injection: one
                         # counted error, the iteration ends, the user lives on.
                         # The key is fixed: the value may hold a token.
                         _record_unsendable_step(stats, step_name, "StepPathError", exc, user_id)

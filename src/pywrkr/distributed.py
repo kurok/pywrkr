@@ -307,7 +307,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     * A ``ws:`` scenario step must be ws(s) or http(s), and its ``path`` -- the URL the
       worker actually connects to -- must equal ``ws``, as the scenario
       loader requires. A value that starts with ``${`` is only known once
-      rendered, so its scheme is left to the WebSocket client.
+      rendered, so its scheme and host are checked when the step runs (#533).
     * ``otel_endpoint`` and ``prom_remote_write``, when set, must be http(s).
 
     * An HTTP step path must start with ``/``, ``?`` or ``#`` when it is

@@ -764,7 +764,18 @@ is checked after substitution: a value that would change the host, such as one a
 extracted from a response or one read from a data file, is counted as a `StepPathError` for that
 step, the iteration ends, and the virtual user carries on with its next iteration. The value is
 not written to the log or the report. A full URL in a path never worked and is refused too. `ws:`
-steps carry an absolute URL by design and are not affected.
+steps carry an absolute URL and have their own rule, below.
+
+**Templated `ws:` URLs stay on the target host.** When the scheme and host of a `ws:` URL are
+written out and end with `/`, `?` or `#` before the first `${...}`, as in
+`wss://ws.example.com/feed?auth=${token}`, the URL may name any host, as may a URL with no
+placeholder. When a `${...}` can change the host or port (`${next}`, `ws://${data.host}/feed`,
+`ws://api.example.com:${port}/`, `ws://api.example.com${path}`), the rendered URL must use `ws` or
+`wss`, carry no user info, backslash, whitespace or control character, and name the run's target
+host: the host of the URL the run was started with (or `base_url`). Case and a trailing dot are
+ignored, and the port is not checked. Anything else is counted as a `StepPathError` in the same
+way, and no handshake is sent. A run with no target host (possible only by calling
+`run_benchmark` directly) refuses every such URL. There is no per-step opt-out.
 
 #### Step assertions
 
@@ -1376,7 +1387,7 @@ inherits their cookies, and `${var}` correlation works across the protocol bound
 
 | Key | Description |
 |-----|-------------|
-| `ws` | The `ws://`/`wss://` URL. Absolute — `base_url` is not prepended. Templated. |
+| `ws` | The `ws://`/`wss://` URL. Absolute — `base_url` is not prepended. Templated; a placeholder that can change the host [keeps the URL on the target host](#scripted-scenarios). |
 | `send` | Payload to send once the socket is open. Templated. |
 | `expect_message_contains` | Wait for a message containing this substring. Scans every arriving message, not just the first, so a confirmation behind a welcome frame or a heartbeat still matches. Its text is what the step's `extract` rules run against. |
 | `hold` | Keep the socket open afterwards (`"30s"`, `"250ms"`, or a bare number of seconds), counting what the server pushes. |
