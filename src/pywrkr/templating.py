@@ -109,12 +109,14 @@ class HeaderInjectionError(Exception):
     injection attempt.
     """
 
-    def __init__(self, header: str) -> None:
+    def __init__(self, header: str, template: str | None = None) -> None:
         super().__init__(
             f"header {header!r} contains a control character (CR, LF or NUL) after substitution"
         )
-        #: The offending header name, for error_types bookkeeping.
+        #: The rendered header name (may hold response text; do not use as a key).
         self.header = header
+        #: The header name as written in the scenario, for error_types bookkeeping.
+        self.template = header if template is None else template
 
 
 def is_valid_var_name(name: object) -> bool:

@@ -57,6 +57,7 @@ from pywrkr.config import (
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
+from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import RateLimiter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -296,7 +297,7 @@ def describe_run_mode(config: BenchmarkConfig) -> str:
     if config.websocket is not None:
         return f"websocket, {config.duration}s duration"
     if config.scenario:
-        mode = f"scenario '{config.scenario.name}'"
+        mode = f"scenario '{safe_text(config.scenario.name)}'"
         if config.users:
             mode += f", {config.users} virtual users, {config.duration}s"
         elif config.duration:
@@ -342,7 +343,7 @@ def _format_content_encodings(stats: WorkerStats) -> str:
     Responses from a worker that does not report the encoding are listed as
     unknown: they are not known to be uncompressed.
     """
-    parts = [f"{enc}: {n:,}" for enc, n in sorted(stats.content_encodings.items())]
+    parts = [f"{safe_text(enc)}: {n:,}" for enc, n in sorted(stats.content_encodings.items())]
     if stats.encoding_unknown_responses:
         parts.append(f"unknown: {stats.encoding_unknown_responses:,}")
     # Nothing was counted when the bodies were not read (--no-read-body).
@@ -991,7 +992,9 @@ def print_step_table(step_stats: dict, file: TextIO = sys.stdout) -> None:
     """Print the per-step table used by scenario runs."""
     if not step_stats:
         return
-    name_width = max(len("Step"), max(len(name) for name in step_stats))
+    # Names come from scenario files and workers: escape them before measuring.
+    rows = [(safe_text(name), block) for name, block in step_stats.items()]
+    name_width = max(len("Step"), max(len(name) for name, _ in rows))
     header = (
         f"    {'Step'.ljust(name_width)}  {'Count':>8}  {'Errors':>7}  "
         f"{'Req/s':>9}  {'p50':>10}  {'p95':>10}  {'p99':>10}  {'Max':>10}"
@@ -1001,7 +1004,7 @@ def print_step_table(step_stats: dict, file: TextIO = sys.stdout) -> None:
         f"    {'-' * name_width}  {'-' * 8}  {'-' * 7}  {'-' * 9}  " + "  ".join(["-" * 10] * 4),
         file=file,
     )
-    for name, block in step_stats.items():
+    for name, block in rows:
         print(
             f"    {name.ljust(name_width)}  {block['count']:>8,}  {block['errors']:>7,}  "
             f"{block['requests_per_sec']:>9,.1f}  "
@@ -2438,13 +2441,14 @@ def export_to_otel(
         provider.force_flush()
         provider.shutdown()
     except Exception as e:
+        reason = _redact_error(str(e), endpoint)
         _logger.error(
             "OTel export failed (endpoint=%s): %s",
-            loggable_url(signal_endpoint),
-            _redact_error(str(e), endpoint),
+            safe_text(loggable_url(signal_endpoint)),
+            reason,
         )
         if error_sink is not None:
-            error_sink.append(_redact_error(str(e), endpoint) or type(e).__name__)
+            error_sink.append(reason or type(e).__name__)
         return False
 
     if not outcomes:
@@ -2553,13 +2557,14 @@ def export_to_prometheus(
             pass
         return True
     except Exception as e:
+        reason = _redact_error(str(e), endpoint)
         _logger.error(
             "Prometheus export failed (endpoint=%s): %s",
-            loggable_url(endpoint),
-            _redact_error(str(e), endpoint),
+            safe_text(loggable_url(endpoint)),
+            reason,
         )
         if error_sink is not None:
-            error_sink.append(_redact_error(str(e), endpoint) or type(e).__name__)
+            error_sink.append(reason or type(e).__name__)
         return False
 
 
@@ -2848,7 +2853,7 @@ def _redact_error(message: str, endpoint: str) -> str:
         for secret in sorted({*secrets, *values}, key=len, reverse=True):
             if secret:
                 message = message.replace(secret, "<redacted>")
-    return _redact_urls(message)
+    return safe_text(_redact_urls(message), max_length=500)
 
 
 def run_observability_exports(
@@ -3241,7 +3246,7 @@ def _print_console_results(
         print("  ERROR DISTRIBUTION", file=out)
         print(f"{'=' * 70}", file=out)
         for err, count in sorted(stats.error_types.items(), key=lambda x: -x[1]):
-            print(f"    {err}: {count:>10,}", file=out)
+            print(f"    {safe_text(err)}: {count:>10,}", file=out)
 
     # Per-step stats (scenario mode)
     step_stats = build_step_stats(stats, duration)
@@ -3271,7 +3276,7 @@ def _print_console_results(
     for err in export_errors or ():
         print(
             f"  WARNING: metrics export failed ({err['exporter']} {err['endpoint']}): "
-            f"{err['error']}",
+            f"{safe_text(err['error'], max_length=500)}",
             file=out,
         )
 
@@ -3606,7 +3611,7 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
             seen.add(key)
             print(
                 f"  WARNING: metrics export failed ({err['exporter']} {err['endpoint']}): "
-                f"{err['error']}"
+                f"{safe_text(err['error'], max_length=500)}"
             )
 
 

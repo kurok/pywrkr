@@ -78,6 +78,7 @@ from pywrkr.templating import (
     substitute,
     substitute_structure,
 )
+from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import RateLimiter
 
 # Re-export aggregate_breakdowns for backward compatibility
@@ -275,8 +276,8 @@ def _record_extract_failures(
     logger.warning(
         "Scenario user %d step '%s' extraction failed: %s",
         user_id,
-        step_name,
-        "; ".join(failures),
+        safe_text(step_name),
+        safe_text("; ".join(failures)),
     )
 
 
@@ -653,7 +654,7 @@ async def _execute_request(
                     logger.warning(
                         "%sassertion failed: %s",
                         log_prefix,
-                        "; ".join(f.message for f in failures),
+                        safe_text("; ".join(f.message for f in failures)),
                     )
 
         if not assertion_failed and resp.status >= 400:
@@ -669,8 +670,8 @@ async def _execute_request(
             request_logger.debug(
                 "%s %s %s -> %s (%dB, %s)",
                 _V4_TAG,
-                method,
-                loggable_url(url),
+                safe_text(method),
+                safe_text(loggable_url(url)),
                 resp.status,
                 len(data),
                 format_duration(latency),
@@ -698,7 +699,9 @@ async def _execute_request(
             # let a long-running benchmark with many distinct error step
             # names grow `step_latencies` without bound.
             _record_step_latency(stats, step_name, latency)
-        logger.warning("%sRequest error: %s: %s", log_prefix, error_name, _redact_urls(str(e)))
+        logger.warning(
+            "%sRequest error: %s: %s", log_prefix, error_name, safe_text(_redact_urls(str(e)))
+        )
 
     return result
 
@@ -1028,7 +1031,7 @@ def _render_step(
         # far as the HTTP client is concerned, and it says so by raising --
         # which used to kill the whole virtual user.
         if _HEADER_CONTROL_CHARS.intersection(name) or _HEADER_CONTROL_CHARS.intersection(rendered):
-            raise HeaderInjectionError(name)
+            raise HeaderInjectionError(name, key)
         headers[name] = rendered
 
     # substitute() short-circuits on strings without "${", so this stays cheap
@@ -1088,7 +1091,12 @@ async def _run_ws_step(
         ssl_context=(_build_ssl_context(config) if urlsplit(ws_url).scheme == "wss" else None),
     )
     if not outcome.ok:
-        logger.warning("Scenario user %d step '%s' failed: %s", user_id, step_name, outcome.error)
+        logger.warning(
+            "Scenario user %d step '%s' failed: %s",
+            user_id,
+            safe_text(step_name),
+            safe_text(outcome.error),
+        )
     return outcome
 
 
@@ -1227,7 +1235,10 @@ async def scenario_worker(
                         stats.errors += 1
                         interval_count += 1
                         logger.warning(
-                            "Scenario user %d step '%s' template error: %s", user_id, step_name, exc
+                            "Scenario user %d step '%s' template error: %s",
+                            user_id,
+                            safe_text(step_name),
+                            safe_text(exc),
                         )
                         iteration_aborted = True
                         break
@@ -1238,7 +1249,7 @@ async def scenario_worker(
                         stats.total_requests += 1
                         _record_step_request(stats, step_name)
                         _record_step_error(stats, step_name)
-                        key = f"HeaderInjection: {exc.header}"
+                        key = f"HeaderInjection: {exc.template}"
                         stats.error_types[key] += 1
                         stats.errors += 1
                         interval_count += 1
@@ -1247,7 +1258,10 @@ async def scenario_worker(
                             # the first and let error_types carry the count --
                             # a soak would otherwise emit thousands of copies.
                             logger.warning(
-                                "Scenario user %d step '%s': %s", user_id, step_name, exc
+                                "Scenario user %d step '%s': %s",
+                                user_id,
+                                safe_text(step_name),
+                                safe_text(exc),
                             )
                         iteration_aborted = True
                         break
@@ -1331,7 +1345,7 @@ async def scenario_worker(
                         expected_length_ref,
                         step_name=step_name,
                         assertions=step.assertions,
-                        log_prefix=f"Scenario user {user_id} step '{step_name}' ",
+                        log_prefix=f"Scenario user {user_id} step '{safe_text(step_name)}' ",
                         capture_response=bool(step.extract),
                         read_body=needs_body(config, step),
                         transport_errors=backend.transport_errors,
