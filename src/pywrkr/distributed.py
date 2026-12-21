@@ -16,13 +16,14 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from pywrkr.backends import HTTP2_INSTALL_HINT, check_ca_bundle, http2_available
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
     DEFAULT_CONNECTIONS,
+    DEFAULT_RESERVOIR_SIZE,
     DEFAULT_THINK_TIME_JITTER,
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
@@ -800,13 +801,21 @@ def _field_sequence(data: dict, key: str) -> list:
     return list(value)
 
 
+# Above this a float stops counting by ones, so sums and differences of wire
+# numbers stay exact and cannot overflow below it.
+_MAX_WIRE_NUMBER = 2**53
+
+
 def _non_negative(key: str, value: object, field: str = "") -> float:
     """*value* as a finite, non-negative number, or a ValueError naming the field."""
     name = f"{field}[{key!r}]" if field else key
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a number, got {type(value).__name__}")
+    # isfinite() raises OverflowError on a huge int, so only a float goes to it.
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number, got {value}")
+    if abs(value) > _MAX_WIRE_NUMBER:
+        raise ValueError(f"{name} is out of range")
     if value < 0:
         raise ValueError(f"{name} must not be negative, got {value}")
     return value
@@ -817,15 +826,37 @@ def _field_number(data: dict, key: str, default: float = 0) -> float:
     value = data.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number, got {type(value).__name__}")
+    # isfinite() raises OverflowError on a huge int, so only a float goes to it.
     if isinstance(value, float) and not math.isfinite(value):
         # int(inf) is an OverflowError, which the caller does not expect.
         raise ValueError(f"{key} must be a finite number, got {value}")
+    if abs(value) > _MAX_WIRE_NUMBER:
+        raise ValueError(f"{key} is out of range")
     return value
 
 
-# Above this a float stops counting by ones, so sums and differences of wire
-# numbers stay exact and cannot overflow below it.
-_MAX_WIRE_NUMBER = 2**53
+def _sample_list(
+    name: str, value: object, limit: int | None = None, allow_inf: bool = False
+) -> list[float]:
+    """A list of finite, non-negative samples, or a ValueError naming the field.
+
+    With *limit*, only the first *limit* items are looked at (and returned),
+    which is all a reservoir of that size keeps. With *allow_inf*, positive
+    infinity is also kept: a step's samples may hold one, and the report
+    filters non-finite samples out.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} must be an array, got {type(value).__name__}")
+    items = value[:limit] if limit is not None else value
+    return [
+        x if allow_inf and x == math.inf else _non_negative(str(i), x, name)
+        for i, x in enumerate(items)
+    ]
+
+
+def _count_map(data: dict, key: str) -> dict:
+    """The mapping at *key* with every value a non-negative integer."""
+    return {k: int(_non_negative(k, v, key)) for k, v in _field_mapping(data, key).items()}
 
 
 def _reported_duration(value: object, limit: float) -> float | None:
@@ -862,33 +893,35 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         raise ValueError(f"expected an object, got {type(data).__name__}")
 
     ws = WorkerStats()
-    ws.total_requests = int(_field_number(data, "total_requests"))
-    ws.total_bytes = int(_field_number(data, "total_bytes"))
-    ws.errors = int(_field_number(data, "errors"))
-    ws.content_length_errors = int(_field_number(data, "content_length_errors"))
-    ws.extract_failures = int(_field_number(data, "extract_failures"))
-    ws.template_errors = int(_field_number(data, "template_errors"))
-    ws.crashed_workers = int(_field_number(data, "crashed_workers"))
-    if ws.crashed_workers < 0:
-        # It would cancel out another worker's crash in the merged total.
-        raise ValueError(f"crashed_workers must not be negative, got {ws.crashed_workers}")
+    # A negative counter would cancel out another worker's count in the merge.
+    ws.total_requests = int(_non_negative("total_requests", data.get("total_requests", 0)))
+    ws.total_bytes = int(_non_negative("total_bytes", data.get("total_bytes", 0)))
+    ws.errors = int(_non_negative("errors", data.get("errors", 0)))
+    ws.content_length_errors = int(
+        _non_negative("content_length_errors", data.get("content_length_errors", 0))
+    )
+    ws.extract_failures = int(_non_negative("extract_failures", data.get("extract_failures", 0)))
+    ws.template_errors = int(_non_negative("template_errors", data.get("template_errors", 0)))
+    ws.crashed_workers = int(_non_negative("crashed_workers", data.get("crashed_workers", 0)))
     if data.get("rate_span") is not None:
         span = _field_number(data, "rate_span")
         if span <= 0:
             raise ValueError(f"rate_span must be greater than 0, got {span}")
         ws.rate_span = float(span)
-    lat_items = _field_sequence(data, "latencies")
-    lat_seen = int(_field_number(data, "latencies_total_seen", len(lat_items)))
+    lat_items = _sample_list("latencies", data.get("latencies", []), DEFAULT_RESERVOIR_SIZE)
+    lat_seen = int(
+        _non_negative("latencies_total_seen", data.get("latencies_total_seen", len(lat_items)))
+    )
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
-    for k, v in _field_mapping(data, "error_types").items():
-        ws.error_types[k] = v
-    for k, v in _field_mapping(data, "status_codes").items():
+    ws.error_types.update(_count_map(data, "error_types"))
+    for k, n in _count_map(data, "status_codes").items():
         try:
-            ws.status_codes[int(k)] = v
+            ws.status_codes[int(k)] = n
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"status_codes key {k!r} is not a status code: {exc}") from exc
-    for k, v in _field_mapping(data, "http_versions").items():
-        ws.http_versions[k] = v
+            raise ValueError(
+                f"status_codes key {_peer_repr(k)} is not a status code: {exc}"
+            ) from exc
+    ws.http_versions.update(_count_map(data, "http_versions"))
     if "content_encodings" in data:
         for k, v in _field_mapping(data, "content_encodings").items():
             ws.content_encodings[k] = int(_non_negative(k, v, "content_encodings"))
@@ -945,12 +978,12 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         ws.rps_per_second = per_second
     # Previously missing:
     for k, v in _field_mapping(data, "step_latencies").items():
-        ws.step_latencies[k] = v
-    for k, v in _field_mapping(data, "step_errors").items():
-        ws.step_errors[k] = v
+        ws.step_latencies[k] = _sample_list(
+            f"step_latencies[{_peer_repr(k, 40)}]", v, allow_inf=True
+        )
+    ws.step_errors.update(_count_map(data, "step_errors"))
     if "step_requests" in data:
-        for k, v in _field_mapping(data, "step_requests").items():
-            ws.step_requests[k] = v
+        ws.step_requests.update(_count_map(data, "step_requests"))
     else:
         # A worker that predates step_requests: take its attempts per step as the
         # larger of its samples and errors, here, so the merge sums real
@@ -963,24 +996,34 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         if not isinstance(b, dict):
             raise ValueError(f"breakdowns entry must be an object, got {type(b).__name__}")
         available = b.get("available")
-        if available is not None and not isinstance(available, (list, tuple)):
+        if available is not None:
+            if not isinstance(available, (list, tuple)):
+                raise ValueError(
+                    f"breakdowns.available must be an array, got {type(available).__name__}"
+                )
+            if any(not isinstance(p, str) or p not in LATENCY_PHASES for p in available):
+                raise ValueError("breakdowns.available has an unknown phase")
+        is_reused = b.get("is_reused", False)
+        if not isinstance(is_reused, bool):
             raise ValueError(
-                f"breakdowns.available must be an array, got {type(available).__name__}"
+                f"breakdowns.is_reused must be a boolean, got {type(is_reused).__name__}"
             )
         bd_items.append(
             LatencyBreakdown(
-                dns=b.get("dns", 0.0),
-                connect=b.get("connect", 0.0),
-                tls=b.get("tls", 0.0),
-                ttfb=b.get("ttfb", 0.0),
-                transfer=b.get("transfer", 0.0),
-                is_reused=b.get("is_reused", False),
+                dns=_non_negative("dns", b.get("dns", 0.0), "breakdowns"),
+                connect=_non_negative("connect", b.get("connect", 0.0), "breakdowns"),
+                tls=_non_negative("tls", b.get("tls", 0.0), "breakdowns"),
+                ttfb=_non_negative("ttfb", b.get("ttfb", 0.0), "breakdowns"),
+                transfer=_non_negative("transfer", b.get("transfer", 0.0), "breakdowns"),
+                is_reused=is_reused,
                 # An older worker does not send it; the full set is what it
                 # would have meant.
                 available=tuple(available) if available is not None else LATENCY_PHASES,
             )
         )
-    bd_seen = int(_field_number(data, "breakdowns_total_seen", len(bd_items)))
+    bd_seen = int(
+        _non_negative("breakdowns_total_seen", data.get("breakdowns_total_seen", len(bd_items)))
+    )
     ws.breakdowns = ReservoirSampler.from_list(bd_items, total_seen=bd_seen)
     return ws
 
@@ -1091,12 +1134,39 @@ class WorkerProgress:
     received_at: float = 0.0
 
 
+#: Most window samples read from one progress frame.
+_MAX_PROGRESS_SAMPLES = 100_000
+
+
 def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
+    """Progress from a worker frame; never raises for any JSON object."""
+
     def _num(key: str, default=0):
         value = data.get(key, default)
-        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+        # Size first: isfinite() raises OverflowError on a huge int.
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or abs(value) > _MAX_WIRE_NUMBER
+            or not math.isfinite(value)
+        ):
+            return default
+        return value
 
-    samples = data.get("window_samples")
+    raw_samples = data.get("window_samples")
+    samples: list[float] = []
+    if isinstance(raw_samples, list):
+        for x in raw_samples[:_MAX_PROGRESS_SAMPLES]:
+            if (
+                not isinstance(x, bool)
+                and isinstance(x, (int, float))
+                and 0 <= x <= _MAX_WIRE_NUMBER
+                and math.isfinite(x)
+            ):
+                samples.append(float(x))
+    users = data.get("active_users")
+    if not isinstance(users, int) or isinstance(users, bool) or not 0 <= users <= _MAX_WIRE_NUMBER:
+        users = None
     return WorkerProgress(
         seq=int(_num("seq")),
         elapsed=float(_num("elapsed")),
@@ -1106,12 +1176,8 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
         window_seconds=float(_num("window_seconds")),
         window_requests=int(_num("window_requests")),
         window_errors=int(_num("window_errors")),
-        window_samples=[float(x) for x in samples if isinstance(x, (int, float))]
-        if isinstance(samples, list)
-        else [],
-        active_users=data.get("active_users")
-        if isinstance(data.get("active_users"), int)
-        else None,
+        window_samples=samples,
+        active_users=users,
         received_at=received_at,
     )
 
@@ -1258,7 +1324,15 @@ class _MasterExporter:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), timeout=self._interval)
                 return
-            await self._export(asyncio.get_running_loop().time(), final=False)
+            await self._export_safely(asyncio.get_running_loop().time(), final=False)
+
+    async def _export_safely(self, now: float, final: bool) -> None:
+        """One export; a failure is logged and counted, never raised."""
+        try:
+            await self._export(now, final=final)
+        except Exception as exc:
+            logger.warning("Master: streaming export interval failed: %s", _peer_repr(exc, 200))
+            self.failed += 1
 
     async def aclose(self, now: float) -> None:
         """Emit a final cluster snapshot and stop.
@@ -1279,7 +1353,7 @@ class _MasterExporter:
             task.cancel()
             raise
         finally:
-            await self._export(now, final=True)
+            await self._export_safely(now, final=True)
 
     async def _export(self, now: float, final: bool) -> None:
         snapshot = self._aggregator.build(now, elapsed=now - self._start, final=final)
@@ -1334,15 +1408,13 @@ async def _send_flushed(writer: asyncio.StreamWriter, obj: dict) -> None:
     await _send_msg(writer, obj)
 
 
-async def _recv_msg(reader: asyncio.StreamReader, max_bytes: int = _MAX_MESSAGE_BYTES) -> dict:
-    """Receive a length-prefixed JSON message.
+async def _recv_json(reader: asyncio.StreamReader, max_bytes: int = _MAX_MESSAGE_BYTES) -> Any:
+    """Receive a length-prefixed JSON value of any type.
 
     Raises:
         ConnectionError: If the remote end closes before the full message
-            is received (wraps asyncio.IncompleteReadError), if the peer
-            announces a payload larger than the protocol limit, or if the
-            message body is not valid UTF-8 JSON (wraps UnicodeDecodeError /
-            json.JSONDecodeError).
+            is received, if the peer announces a payload larger than the
+            protocol limit, or if the body is not valid UTF-8 JSON.
     """
     try:
         length_bytes = await reader.readexactly(4)
@@ -1358,12 +1430,47 @@ async def _recv_msg(reader: asyncio.StreamReader, max_bytes: int = _MAX_MESSAGE_
             f"(got {len(e.partial)} of {e.expected or '?'} bytes)"
         ) from e
     try:
-        return json.loads(payload.decode())
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise ConnectionError(f"Malformed message body: {e}") from e
+        msg = json.loads(payload.decode())
+    except (UnicodeDecodeError, ValueError) as e:
+        # ValueError covers JSONDecodeError and the integer digit limit.
+        raise ConnectionError(f"Malformed message body: {_peer_repr(str(e), 200)}") from e
     except RecursionError as e:
         # Deeply nested JSON from a peer; do not echo the content.
         raise ConnectionError("Malformed message body: nesting too deep") from e
+    return msg
+
+
+async def _recv_msg(reader: asyncio.StreamReader, max_bytes: int = _MAX_MESSAGE_BYTES) -> dict:
+    """Receive a length-prefixed JSON message that is an object.
+
+    The protocol only uses objects, so a body of any other type is refused.
+    ``_recv_json`` returns any JSON value, for the worker's listener, which
+    ignores messages it does not know.
+
+    Raises:
+        ConnectionError: If the remote end closes before the full message
+            is received (wraps asyncio.IncompleteReadError), if the peer
+            announces a payload larger than the protocol limit, or if the
+            message body is not valid UTF-8 JSON (wraps UnicodeDecodeError /
+            json.JSONDecodeError).
+    """
+    msg = await _recv_json(reader, max_bytes)
+    if not isinstance(msg, dict):
+        raise ConnectionError(
+            f"Malformed message body: expected a JSON object, got {type(msg).__name__}"
+        )
+    return msg
+
+
+#: What a malformed worker payload can raise while it is read or merged.
+_PAYLOAD_ERRORS = (
+    KeyError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    ArithmeticError,
+    RecursionError,
+)
 
 
 def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
@@ -1828,7 +1935,14 @@ async def run_master(
                     if msg.get("type") != MSG_PROGRESS:
                         break
                     if aggregator is not None:
-                        aggregator.record(idx, _deserialize_progress(msg, loop.time()))
+                        try:
+                            aggregator.record(idx, _deserialize_progress(msg, loop.time()))
+                        except _PAYLOAD_ERRORS as exc:
+                            logger.warning(
+                                "  Worker %s: malformed progress discarded: %s",
+                                idx,
+                                _peer_repr(exc, 200),
+                            )
                 if msg.get("type") == "error":
                     # A worker refused the run outright (e.g. it lacks the
                     # HTTP/2 backend). Say why instead of reporting a run that
@@ -1839,11 +1953,16 @@ async def run_master(
                 elif msg.get("type") == "result":
                     try:
                         ws = _deserialize_stats(msg["stats"], max_span=collect_budget)
-                    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+                        # A value that slipped past validation fails here and
+                        # is charged to this worker, not to the whole merge.
+                        merge_worker_stats([ws])
+                    except _PAYLOAD_ERRORS as exc:
                         # One node's bad payload must not take the cluster's
                         # results with it. Charge it to that worker and keep
                         # the others.
-                        logger.error("  Worker %s: malformed result discarded: %s", idx, exc)
+                        logger.error(
+                            "  Worker %s: malformed result discarded: %s", idx, _peer_repr(exc, 200)
+                        )
                     else:
                         all_stats.append(ws)
                         if "rps_per_second" not in msg["stats"]:
@@ -2278,7 +2397,7 @@ async def _watch_master(
     """
     while True:
         try:
-            msg = await _recv_msg(reader)
+            msg = await _recv_json(reader)
         except (ConnectionError, OSError) as e:
             if not interrupt.interrupted.is_set():
                 lost.set()

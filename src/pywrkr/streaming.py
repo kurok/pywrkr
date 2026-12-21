@@ -497,12 +497,17 @@ def _window_latency(samples: Sequence[float]) -> dict[str, float]:
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:
         return {}
+    try:
+        stdev = statistics.stdev(finite) if len(finite) > 1 else 0.0
+    except (ArithmeticError, ValueError):
+        # Samples near the float limit overflow the variance.
+        stdev = 0.0
     return {
         "min": min(finite),
         "max": max(finite),
         "mean": statistics.mean(finite),
         "median": statistics.median(finite),
-        "stdev": statistics.stdev(finite) if len(finite) > 1 else 0.0,
+        "stdev": stdev,
     }
 
 
