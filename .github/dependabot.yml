@@ -30,8 +30,8 @@ updates:
       - "dependencies"
     open-pull-requests-limit: 5
 
-  # The Dockerfile pins its base and tool images by digest, which is what makes
-  # the build-provenance attestation mean anything -- and what makes them go
+  # The Dockerfile pins its base image by digest, which is what makes
+  # the build-provenance attestation mean anything -- and what makes it go
   # stale silently without something watching them.
   - package-ecosystem: "docker"
     directory: "/"

@@ -500,8 +500,6 @@ These roles are created and managed by the `iam` Terraform module. No manual act
 ```
 infra/
 ├── README.md                          ← This file
-├── docker/
-│   └── Dockerfile                     ← Production image with baked-in scenarios
 ├── jenkins/
 │   ├── Jenkinsfile                    ← Declarative pipeline (10 stages)
 │   └── generate_report.py            ← JSON → HTML report generator

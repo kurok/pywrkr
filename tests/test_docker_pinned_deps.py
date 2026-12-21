@@ -18,9 +18,12 @@ import yaml
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from tests.test_release_pipeline import BUILD_COMMAND
+
 ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "Dockerfile"
 REQUIREMENTS = ROOT / "requirements-image.txt"
+BUILD_REQUIREMENTS = "requirements-build.txt"
 SOURCE = ROOT / "requirements-image.in"
 WORKFLOW = ROOT / ".github" / "workflows" / "docker-publish.yml"
 
@@ -44,17 +47,38 @@ def _requirements() -> dict[str, str]:
     return entries
 
 
+def _stage_run_lines() -> list[list[str]]:
+    """The RUN lines of each stage, in order; the last stage is the runtime."""
+    stages: list[list[str]] = []
+    for line in _logical_lines(DOCKERFILE.read_text()):
+        if line.startswith("FROM "):
+            stages.append([])
+        elif line.startswith("RUN ") and stages:
+            stages[-1].append(line)
+    return stages
+
+
 def _runtime_run_lines() -> list[str]:
-    lines = _logical_lines(DOCKERFILE.read_text())
-    last_from = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
-    return [line for line in lines[last_from:] if line.startswith("RUN ")]
+    return _stage_run_lines()[-1]
+
+
+def _commands(run_lines: list[str]) -> list[str]:
+    """Each `&&`-separated command of the RUN lines, RUN flags (--network=...) dropped."""
+    commands: list[str] = []
+    for run in run_lines:
+        body = re.sub(r"^RUN\s+(--\S+\s+)*", "", run)
+        commands += [part.strip() for part in body.split("&&")]
+    return commands
 
 
 def _pip_installs() -> list[str]:
-    installs: list[str] = []
-    for run in _runtime_run_lines():
-        installs += [part.strip() for part in run[4:].split("&&") if "pip install" in part]
-    return installs
+    return [c for c in _commands(_runtime_run_lines()) if "pip install" in c]
+
+
+def _builder_commands() -> list[str]:
+    stages = _stage_run_lines()
+    assert len(stages) >= 2, "the Dockerfile has no builder stage"
+    return _commands([run for stage in stages[:-1] for run in stage])
 
 
 def test_the_requirements_file_is_committed():
@@ -82,6 +106,52 @@ def test_nothing_is_resolved_from_the_index_outside_the_pinned_file():
         # The locally built pywrkr wheel: installed without resolving anything.
         assert "/tmp/*.whl" in install and "--no-deps" in install, install
     assert any("pip check" in run for run in _runtime_run_lines())
+
+
+def test_every_pip_install_in_every_stage_is_hashed():
+    """The builder's installs are hashed too, not only the runtime stage's (#503)."""
+    stages = _stage_run_lines()
+    hashed_in_builder = 0
+    for index, stage in enumerate(stages):
+        for command in _commands(stage):
+            if "pip install" not in command:
+                continue
+            if index == len(stages) - 1 and "/tmp/*.whl" in command:
+                # The locally built pywrkr wheel: no index, so no hash.
+                assert "--no-deps" in command, command
+                continue
+            assert "--require-hashes" in command, command
+            assert "--no-deps" in command, command
+            if index < len(stages) - 1:
+                hashed_in_builder += 1
+    assert hashed_in_builder, "the builder stage has no hashed install"
+
+
+def _build_index(commands: list[str]) -> list[int]:
+    return [i for i, c in enumerate(commands) if BUILD_COMMAND.search(c)]
+
+
+def test_the_builder_does_not_use_an_isolated_build():
+    """An isolated build resolves its backend from the index (#503)."""
+    commands = _builder_commands()
+    builds = _build_index(commands)
+    assert builds, "no build command found in the builder stage"
+    for i in builds:
+        assert "--no-isolation" in commands[i] or "--no-build-isolation" in commands[i], commands[i]
+
+
+def test_the_pinned_build_inputs_are_installed_before_the_build():
+    commands = _builder_commands()
+    installs = [
+        i
+        for i, c in enumerate(commands)
+        if "pip install" in c and f"-r {BUILD_REQUIREMENTS}" in c and "--require-hashes" in c
+    ]
+    builds = _build_index(commands)
+    assert installs, f"the builder does not install {BUILD_REQUIREMENTS} with --require-hashes"
+    assert builds, "no build command found in the builder stage"
+    assert min(installs) < min(builds)
+    assert re.search(rf"^COPY {re.escape(BUILD_REQUIREMENTS)} ", DOCKERFILE.read_text(), re.M)
 
 
 def test_the_requirements_file_is_copied_into_the_image():
@@ -193,6 +263,12 @@ def test_a_change_to_the_file_rebuilds_the_image(workflow):
     on = workflow.get("on", workflow.get(True))
     for event in ("push", "pull_request"):
         assert "requirements-image.txt" in on[event]["paths"], event
+
+
+def test_a_change_to_the_build_inputs_rebuilds_the_image(workflow):
+    on = workflow.get("on", workflow.get(True))
+    for event in ("push", "pull_request"):
+        assert BUILD_REQUIREMENTS in on[event]["paths"], event
 
 
 def test_the_published_image_carries_an_sbom(workflow):
