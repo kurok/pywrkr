@@ -6,6 +6,7 @@ import os
 import socket
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from subcommands import check_subcommands
@@ -26,6 +27,9 @@ PARSERS = {
     "har-import": _build_har_import_parser,
     "openapi-import": _build_openapi_import_parser,
 }
+REPORT_OPTIONS = {"--json", "-e", "--csv", "--html-report"}
+COMMAND_TIMEOUT = 30
+DRAIN_TIMEOUT = 5
 
 
 class CLI:
@@ -35,30 +39,50 @@ class CLI:
         self.seen = {key: set() for key in PARSERS}
 
     async def __call__(self, *args: str, code: int = 0) -> tuple[str, str]:
+        command = args[0] if args[0] in PARSERS else ""
+        if not command:
+            for option, path in zip(args, args[1:]):
+                if option in REPORT_OPTIONS:
+                    Path(path).unlink(missing_ok=True)
+
         proc = await asyncio.create_subprocess_exec(
             "pywrkr", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
+        communication = asyncio.create_task(proc.communicate())
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), 30)
+            out, err = await asyncio.wait_for(asyncio.shield(communication), COMMAND_TIMEOUT)
+        except TimeoutError as exc:
+            raise TimeoutError(f"pywrkr {args!r} timed out after {COMMAND_TIMEOUT}s") from exc
         finally:
             if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+                with suppress(ProcessLookupError):
+                    proc.kill()
+            if not communication.done():
+                # Keep reading buffered output so the killed child can be reaped.
+                try:
+                    await asyncio.wait_for(communication, DRAIN_TIMEOUT)
+                except TimeoutError as exc:
+                    raise TimeoutError(
+                        f"pywrkr {args!r} pipes did not drain within {DRAIN_TIMEOUT}s"
+                    ) from exc
         stdout, stderr = out.decode(), err.decode()
         assert proc.returncode == code and "Traceback" not in stderr, (
             f"{args!r} expected {code}, got {proc.returncode}\n{stdout}\n{stderr}"
         )
         if code != 64:
-            command = args[0] if args[0] in PARSERS else ""
             self.seen[command].update(arg for arg in args if arg.startswith("-"))
         return stdout, stderr
 
     def check_coverage(self) -> None:
         for command, build in PARSERS.items():
             expected = {opt for action in build()._actions for opt in action.option_strings}
-            missing = expected - self.seen[command]
-            assert not missing, f"pywrkr {command} missing Docker cases for {sorted(missing)}"
-            print(f"pywrkr {command or '(main)'}: {len(expected)} option spellings exercised")
+            seen = self.seen[command]
+            label = command or "(main)"
+            assert seen == expected, (
+                f"pywrkr {label} option coverage differs: "
+                f"missing {sorted(expected - seen)}, unexpected {sorted(seen - expected)}"
+            )
+            print(f"pywrkr {label}: {len(expected)} option spellings exercised")
 
 
 def result(path: str = "result.json") -> dict:
