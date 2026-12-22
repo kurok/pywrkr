@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Jenkins pipelines could report the results and exit code of an earlier build's master that finished in the same time window. Each build now sets a Terraform `run_id`, the master prints it after the results, and the pipelines wait for and read only the log stream that has it. `extract_results.py` has a new `--run-id` option. (#662)
 - `pywrkr.run()` and `arun()` accepted `rate_ramp`, `fail_on_rate` or a `traffic_profile` without a `rate` and ignored them. They now raise `ValueError` before the run for these, for a ramp or profile without a duration, for a profile together with `rate_ramp`, and for a `fail_on_rate` outside (0, 100], as the command line does. (#654)
 - `pywrkr.run()` and `arun()` refuse a `unique` data set with too few rows for the run, as the command line does. They stopped when the rows were used up, sent a part of the requested load and returned exit code 0. (#653)
+- In a run with a duration, a `--timeout` below 0.1 seconds was raised to 0.1 seconds, so a slow response counted as a success there and as a timeout with `-n`. The configured timeout is now the upper limit in every mode. (#648)
 
 ## [6.0.0] - 2026-12-22
 
