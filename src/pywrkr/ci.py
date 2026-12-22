@@ -23,14 +23,17 @@ from pywrkr.compare import (
     _PERCENT,
     _RATE,
     _SECONDS,
+    RESULT_COUNTERS,
     ComparisonReport,
     config_value,
     format_value,
     is_autofind_result,
+    malformed_counter,
     malformed_result_field,
     metric_unit,
     metric_value,
     percentile_sample_note,
+    schema_version_error,
     step_metric_value,
 )
 from pywrkr.config import Threshold
@@ -128,6 +131,27 @@ def _endpoint_label(index: int, endpoint: dict) -> str:
     return " ".join(str(part) for part in parts if part)
 
 
+def _check_run(result: dict, label: str) -> None:
+    """Refuse a single-run document whose fields could give a wrong verdict.
+
+    Both a single-run file and each endpoint of a ``--url-file`` file go through
+    here. Older reports may omit every counter but the request count, and the
+    latency blocks.
+
+    Raises:
+        ValueError: The document is malformed. The message starts with *label*.
+    """
+    malformed = malformed_result_field(result)
+    if malformed is not None:
+        raise ValueError(f"{label}: has a malformed {malformed!r}")
+    counter = malformed_counter(result)
+    if counter is not None:
+        raise ValueError(f"{label}: expected a non-negative integer for {counter}")
+    for name in ("latency", "percentiles"):
+        if name in result and not isinstance(result[name], dict):
+            raise ValueError(f"{label}: expected a JSON object for {name}")
+
+
 def endpoint_outcomes(
     results: dict, thresholds: "Iterable[Threshold] | None"
 ) -> "list[tuple[str, list[ThresholdOutcome]]]":
@@ -149,20 +173,10 @@ def endpoint_outcomes(
     for index, endpoint in enumerate(endpoints, 1):
         if not isinstance(endpoint, dict):
             raise ValueError(f"endpoint #{index}: expected a JSON object")
-        malformed = malformed_result_field(endpoint)
-        if malformed is not None:
-            raise ValueError(f"endpoint #{index}: has a malformed {malformed!r}")
-        # Like a single-run result, each endpoint needs a request count.
-        # Older reports may omit the other counters and latency blocks.
-        for name in _SUMMED_METRICS:
-            if name != "total_requests" and name not in endpoint:
-                continue
-            count = metric_value(endpoint, name)
-            if count is None or count < 0 or not count.is_integer():
-                raise ValueError(f"endpoint #{index}: expected a non-negative integer for {name}")
-        for name in ("latency", "percentiles"):
-            if name in endpoint and not isinstance(endpoint[name], dict):
-                raise ValueError(f"endpoint #{index}: expected a JSON object for {name}")
+        unsupported = schema_version_error(endpoint)
+        if unsupported is not None:
+            raise ValueError(f"endpoint #{index}: {unsupported}")
+        _check_run(endpoint, f"endpoint #{index}")
         rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 
@@ -267,7 +281,7 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
 
 
 #: Counters that add up across the endpoints of a --url-file run.
-_SUMMED_METRICS = frozenset({"total_requests", "total_errors", "total_bytes"})
+_SUMMED_METRICS = frozenset(RESULT_COUNTERS)
 
 #: Rates of a --url-file run, as the counter they divide by the summed duration.
 _RATE_NUMERATORS = {"rps": "total_requests", "transfer_rate": "total_bytes"}
@@ -605,11 +619,24 @@ def _verdict_line(
 
 
 def load_results(path: str) -> dict:
-    """Read a results file written by ``--json``."""
+    """Read a results file written by ``--json``.
+
+    Raises:
+        OSError: The file cannot be read.
+        ValueError: It is not JSON, has an unsupported ``schema_version`` or a
+            malformed field. The endpoints of a ``--url-file`` file are checked
+            by :func:`endpoint_outcomes`.
+    """
     with open(path, "r", encoding="utf-8") as handle:
         data: Any = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
+    unsupported = schema_version_error(data)
+    if unsupported is not None:
+        raise ValueError(f"{path}: {unsupported}")
+    if data.get("mode") != "multi_url" and not is_autofind_result(data):
+        _check_run(data, path)
+        return data
     malformed = malformed_result_field(data)
     if malformed is not None:
         raise ValueError(f"{path}: has a malformed {malformed!r}")

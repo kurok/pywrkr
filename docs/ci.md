@@ -321,7 +321,11 @@ Trimmed output:
 
 Exit codes: `0` passed, `2` a threshold failed, `3` a rule fired or could not be evaluated, `4` the
 results file records a failed metrics export and nothing else failed, `64` a bad command line or
-input. `summary` does not fail a file only because every request in it failed; check the exit code
+input. A results file that pywrkr did not write in this form is bad input: a newer
+`schema_version`, no `total_requests`, or a request, error or byte count that is negative or not a
+whole number. `summary` writes no report and no outputs for it.
+
+`summary` does not fail a file only because every request in it failed; check the exit code
 of the benchmark run as well. It has no `--strict-config`; config differences appear as warnings.
 
 `--github-output` writes `p50`, `p95`, `p99`, `rps`, `error_rate`, `total_requests` and `passed`.

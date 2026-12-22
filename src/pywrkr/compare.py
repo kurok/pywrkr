@@ -452,6 +452,62 @@ def malformed_result_field(result: dict) -> "str | None":
     return None
 
 
+#: Counters that every single-run result holds at the top level.
+RESULT_COUNTERS = ("total_requests", "total_errors", "total_bytes")
+
+
+def malformed_counter(result: dict, *, comparison: bool = False) -> "str | None":
+    """The name of a counter that is not a whole number of at least 0, or ``None``.
+
+    A negative count passes every ``error_rate < X`` gate, so such a file must not
+    reach one. ``total_requests`` is required. Older files can lack the others and
+    the ``count`` and ``errors`` of a step, which may also be ``null``.
+
+    Args:
+        result: A single-run result, or one endpoint of a ``--url-file`` result.
+        comparison: Check for ``compare`` and ``--baseline``, which already report
+            a number such as NaN as unknown and fail its rules. Only a negative or
+            fractional counter of the run is malformed there, not one of a step.
+    """
+
+    def bad(value: Any) -> bool:
+        number = _num(value)
+        if number is None:
+            is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            return not (comparison and is_number)
+        return number < 0 or not number.is_integer()
+
+    for name in RESULT_COUNTERS:
+        if (name in result or name == "total_requests") and bad(result.get(name)):
+            return name
+    steps = None if comparison else result.get("step_stats")
+    for block in steps.values() if isinstance(steps, dict) else ():
+        for name in ("count", "errors") if isinstance(block, dict) else ():
+            if block.get(name) is not None and bad(block[name]):
+                # Without the step's name: a hand-edited file must not print any text.
+                return f"step_stats {name}"
+    return None
+
+
+def schema_version_error(data: dict) -> "str | None":
+    """Why this pywrkr cannot read *data*'s ``schema_version``, or ``None`` when it can.
+
+    Files written before ``schema_version`` existed have today's shape.
+    """
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if type(version) is int and 1 <= version <= SCHEMA_VERSION:
+        return None
+    if type(version) is int and version > SCHEMA_VERSION:
+        return (
+            f"schema_version {version} is newer than this pywrkr understands "
+            f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
+        )
+    return (
+        f"schema_version {version!r} is not a version of the results format "
+        f"(supported: {SCHEMA_VERSION}). Regenerate the file."
+    )
+
+
 def _read_document(path: str) -> dict:
     """Read one results file: it exists, is a JSON object, and has a known schema."""
     if not os.path.isfile(path):
@@ -466,13 +522,9 @@ def _read_document(path: str) -> dict:
     if not isinstance(data, dict):
         raise ResultsError(f"{path}: expected a JSON object, got {type(data).__name__}")
 
-    # Files written before schema_version existed have today's shape.
-    version = data.get("schema_version", SCHEMA_VERSION)
-    if not isinstance(version, int) or version > SCHEMA_VERSION:
-        raise ResultsError(
-            f"{path}: schema_version {version!r} is newer than this pywrkr understands "
-            f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
-        )
+    unsupported = schema_version_error(data)
+    if unsupported is not None:
+        raise ResultsError(f"{path}: {unsupported}")
     return data
 
 
@@ -506,7 +558,7 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
         raise ResultsError(
             f"{path}: does not look like pywrkr --json output (no 'total_requests' key)"
         )
-    malformed = malformed_result_field(data)
+    malformed = malformed_result_field(data) or malformed_counter(data, comparison=True)
     if malformed is not None:
         raise ResultsError(f"{path}: has a malformed {malformed!r}")
     return data
