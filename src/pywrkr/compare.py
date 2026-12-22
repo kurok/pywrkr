@@ -22,6 +22,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
@@ -72,6 +73,28 @@ _COUNT = "count"
 _BYTES = "bytes"
 
 
+class _Mean(float):
+    """The mean of several runs, with its exact value.
+
+    A mean of three runs often has no float, and rounding it moves a rule's exact
+    limit (#671). It is an ordinary float everywhere else, JSON output included.
+    """
+
+    exact: Fraction
+
+    @classmethod
+    def of(cls, numbers: Sequence[float]) -> "_Mean":
+        exact = sum(map(_exact, numbers), Fraction(0)) / len(numbers)
+        mean = cls(exact)
+        mean.exact = exact
+        return mean
+
+
+def _exact(number: float) -> Fraction:
+    """*number* as a results file spells it: 0.1 is one tenth, not the nearest binary value."""
+    return number.exact if isinstance(number, _Mean) else Fraction(Decimal(str(number)))
+
+
 def _num(value: Any) -> "float | None":
     """*value* as a float when it is a finite number, else None.
 
@@ -81,6 +104,8 @@ def _num(value: Any) -> "float | None":
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if isinstance(value, _Mean):
+        return value
     try:
         number = float(value)
     except OverflowError:  # an integer too large for a float
@@ -710,7 +735,7 @@ def _average_node(nodes: Sequence[Any]) -> Any:
         if any(_non_finite(n) for n in nodes):
             return None  # the mean of a run that was not measured is not measured
         numbers = [n for n in map(_num, nodes) if n is not None]
-        return sum(numbers) / len(numbers)
+        return _Mean.of(numbers)
     if isinstance(first, dict):
         dicts = [n for n in nodes if isinstance(n, dict)]
         keys = list(dict.fromkeys(key for node in dicts for key in node))
@@ -1016,20 +1041,22 @@ def _evaluate(
     # Compare the decimal values from the reports. Subtracting binary floats
     # first can turn an exact +50ms into a breach. A tolerance would also
     # swallow real changes just beyond the limit.
-    baseline = Decimal(str(before))
-    absolute = Decimal(str(after)) - baseline
+    baseline = _exact(before)
+    absolute = _exact(after) - baseline
+    observed: "Fraction | float" = absolute
     if rule.relative:
-        if before == 0:
-            # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
-            observed = Decimal(0) if not absolute else Decimal("Infinity").copy_sign(absolute)
-        else:
+        if baseline:
             observed = absolute * 100 / abs(baseline)
-        rendered = f"{float(observed):+.2f}%"
-    else:
-        observed = absolute
-        rendered = format_value(float(observed), delta.unit, signed=True)
+        elif absolute:
+            # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
+            observed = math.inf if absolute > 0 else -math.inf
+    try:
+        shown = float(observed)
+    except OverflowError:  # a change too large for a float
+        shown = math.inf if observed > 0 else -math.inf
+    rendered = f"{shown:+.2f}%" if rule.relative else format_value(shown, delta.unit, signed=True)
 
-    amount = Decimal(str(rule.amount))
+    amount = _exact(rule.amount)
     regressed = observed > amount if rule.operator == ">" else observed < amount
     verb = "exceeded" if regressed else "within"
     return Verdict(rule, delta, regressed, f"{rendered} {verb} {rule.describe()}")

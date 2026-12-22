@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--export-interval`: a request that timed out or lost its connection counted as a request and an error of the interval, but its latency was missing there. Interval latency looked better during failures. It now includes those requests, as the end-of-run numbers do. (#664)
 - `--http2`: with `-C`, the cookies that the server set were never sent, and the `-C` cookies were lost at a redirect. With `--no-session-cookies`, a redirect still sent the cookie that the response before it had set. All three now work as with HTTP/1.1. (#666)
 - WebSocket runs: a handshake without an answer when the run ended kept the run waiting for up to `--timeout`, and a socket that opened after the end was counted. Such a handshake is now abandoned and reported as `unfinished`. A run in which no socket opened for that reason exits 1. A second Ctrl-C also stops waiting for close frames. (#667)
+- Averaging a baseline glob rounded the mean, so a change exactly at a `--fail-on` limit could count as a regression although the same single baseline passed. Rules now use the exact mean. (#671)
 
 ## [6.0.0] - 2026-12-22
 
