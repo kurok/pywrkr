@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from pywrkr.ci import load_results
 from tests.test_usage_exit_code import cli
 
 
@@ -42,3 +43,45 @@ def test_ramp_without_result_is_still_reported(tmp_path, interrupted, expected):
     proc = cli("summary", str(ramp))
     assert proc.returncode == expected, proc
     assert "Max sustainable users" in proc.stdout
+
+
+STEP = {"users": 2, "total_requests": 3, "passed": True}
+
+
+def write_ramp(tmp_path, **fields):
+    path = tmp_path / "ramp.json"
+    path.write_text(json.dumps({"steps": [STEP], "max_sustainable_users": 2, **fields}))
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "fields,message",
+    [
+        ({"steps": 1}, "steps must be an array"),
+        ({"steps": [None]}, r"steps\[0\] must be an object"),
+        ({"max_sustainable_users": 0}, "must be a positive integer or null"),
+        ({"max_sustainable_users": True}, "must be a positive integer or null"),
+        ({"max_sustainable_users": 5}, "must identify a passing step"),
+        ({"interrupted": True}, "must identify a passing step"),
+        ({"interrupted": "no"}, "interrupted must be a boolean"),
+        ({"config": []}, "config must be an object"),
+        ({"steps": [{**STEP, "users": 0}]}, r"steps\[0\]: invalid users count"),
+        ({"steps": [STEP, {**STEP, "total_errors": -1}]}, r"steps\[1\]: invalid total_errors"),
+        ({"steps": [{**STEP, "measured": 1}]}, "measured must be a boolean"),
+        ({"steps": [{**STEP, "measured": False}]}, "must identify a passing step"),
+        ({"steps": [{**STEP, "p95": 10**400}]}, "invalid p95 measurement"),
+        ({"steps": [{**STEP, "rps": -1}]}, "invalid rps measurement"),
+        ({"steps": [{**STEP, "error_rate": float("nan")}]}, "invalid error_rate measurement"),
+        ({"schema_version": 999}, "unsupported schema_version 999"),
+    ],
+)
+def test_load_results_names_the_bad_field(tmp_path, fields, message):
+    with pytest.raises(ValueError, match=message):
+        load_results(write_ramp(tmp_path, **fields))
+
+
+def test_load_results_accepts_a_valid_ramp(tmp_path):
+    step = {**STEP, "total_errors": 0, "p95": None, "rps": 1.5, "measured": True}
+    failed = {"users": 4, "total_requests": 3, "passed": False}
+    data = load_results(write_ramp(tmp_path, steps=[step, failed], interrupted=False, config={}))
+    assert data["max_sustainable_users"] == 2
