@@ -845,8 +845,9 @@ named in the error distribution: `HTTP 404`, `ws_handshake_401`, `WSHandshake 50
 `AssertStatus: expected 200, got 500`. Every other code is grouped by class, as
 `HTTP 1xx (unregistered)` to `HTTP 5xx (unregistered)`, or `HTTP other` outside 100-599 (the same
 labels follow `ws_handshake_`, `WSHandshake` and `got`). The status code distribution
-(`status_codes` in JSON) still counts each three-digit code on its own; over HTTP/2, a status that
-is not three digits is counted as `other` (key `0` in JSON).
+(`status_codes` in JSON) still counts each code from 100 to 999 on its own; a status below 100
+or above 999 (HTTP/1.1 accepts `000`-`099`, and HTTP/2 any integer) is counted as `other` (key `0`
+in JSON).
 
 #### Per-step reporting
 
