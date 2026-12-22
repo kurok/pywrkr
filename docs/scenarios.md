@@ -56,7 +56,7 @@ steps:
 | `steps` | required | A non-empty list of steps. |
 | `name` | `Unnamed Scenario` | Shown in the report's `Mode` line. |
 | `base_url` | none | Target host, used only when the command line has no URL. |
-| `think_time` | none | Pause after each step, in seconds. Write a number, not a string. `0` means no pause. |
+| `think_time` | none | Pause after each step, in seconds. A number, 0 or more; a string is refused. `0` means no pause. |
 | `on_extract_failure` | `abort_iteration` | `abort_iteration` or `continue`. See [failure handling](#failure-handling). |
 | `on_template_error` | `abort_iteration` | `abort_iteration` or `keep_literal`. |
 | `session` | `persistent` | `persistent` or `fresh_per_iteration`. See [sessions and cookies](#sessions-and-cookies). |
@@ -71,7 +71,7 @@ steps:
 | `headers` | none | Object of header names and values (strings). |
 | `body` | none | String, object or array. |
 | `name` | `Step N: METHOD /path` | Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
-| `think_time` | scenario value | Pause after this step, in seconds (a number). |
+| `think_time` | scenario value | Pause after this step, in seconds (a number, 0 or more). |
 | `extract` | none | [Extraction rules](#extraction-and-correlation). |
 | `assert_status`, `assert_body_contains`, `assert_body_regex`, `assert_json`, `assert_header`, `assert_max_latency` | none | [Assertions](#assertions). |
 | `ws`, `send`, `expect_message_contains`, `hold` | none | [WebSocket step](#websocket-steps). |
@@ -334,9 +334,9 @@ At the start of every iteration, each user takes one row from every data set.
 All users share one position in a data set. When every user has stopped, the run ends, even before
 `-d` or `-n` is reached.
 
-The `unique` check runs before the test. It needs at least as many rows as `-u` users (times the
-number of worker nodes), and with `-n` at least `ceil(n / steps)` rows. Without `-u`, the check
-counts one user, not the `-c` connections.
+The `unique` check runs before the test. It needs one row per virtual user: `-u` users, or without
+`-u` the `-c` connections (10 by default), times the number of worker nodes. With `-n` below that
+number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows.
 
 In a distributed run, the master sends the rows to the workers. `sequential` and `unique` rows are
 split into separate slices, one per worker.
@@ -362,9 +362,9 @@ current directory. Its strategy is `loop` unless you also pass `--data-strategy 
 the replaced set declared another one. `--data-strategy` alone changes the strategy of a set the
 file declares.
 
-A placeholder for a data set that nothing declares is reported before the run only when you use
-`--data` or `--data-strategy`. Otherwise it appears as a `TemplateError` on each iteration. A
-missing column in a declared data set is always reported before the run.
+A placeholder for a data set that neither the file nor `--data` declares, or for a column that a
+declared set does not have, is reported before the run. With `on_template_error: keep_literal` an
+undeclared set is allowed, and the text is sent as written.
 
 ## Sessions and cookies
 
@@ -405,9 +405,8 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
 | `expect_message_contains` | Wait, up to `--timeout`, for a message that contains this text. All messages are checked. Needs `send`. |
 | `hold` | Keep the socket open afterwards: `"30s"`, `"250ms"` or a number of seconds. |
 
-- `method`, `body`, `assert_status` and `assert_body_contains` are rejected on a `ws:` step.
-- `assert_body_regex`, `assert_json`, `assert_header` and `assert_max_latency` are accepted but
-  **not evaluated** on a `ws:` step.
+- `method`, `body` and all `assert_*` keys are rejected on a `ws:` step. Use
+  `expect_message_contains` to check the reply.
 - `headers`, `name`, `think_time` and `extract` work. `extract` reads the matched message, so it
   needs `expect_message_contains`, and `header` rules always fail.
 - The step latency covers the handshake, the send and the wait for the expected message. `hold` is

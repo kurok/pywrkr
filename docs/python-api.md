@@ -186,7 +186,7 @@ All of these are raised before any request is sent.
 | Exception | Raised when |
 |-----------|-------------|
 | `TypeError` | Unknown option, `url` passed as a keyword, extra options with a `Config`, or a target that is not a URL or `Config` |
-| `ValueError` | Missing or invalid URL (`ws://` is refused), bad threshold, `basic_auth` without `:`, `verbosity` outside 0 to 4, invalid scenario step path |
+| `ValueError` | Missing or invalid URL (`ws://` is refused), bad threshold, `basic_auth` without `:`, `verbosity` outside 0 to 4, invalid scenario step path or `think_time`, assertions on a `ws:` step, placeholder that can never be filled |
 | `pywrkr.InsecureCredentialsError` (a `ValueError`) | Credentials would go to an `https` target without certificate verification |
 | `pywrkr.CABundleError` | The CA bundle cannot be used and the run would open it |
 | `RuntimeError` | `run()` called inside a running event loop |
