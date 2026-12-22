@@ -14,6 +14,7 @@ import re
 import sys
 import time
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
@@ -800,6 +801,11 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 # ---------------------------------------------------------------------------
 
 
+# One reference per configured endpoint per run. Use the scenario path template,
+# so generated parameters cannot grow the mapping with every request.
+_LengthRefs = defaultdict[tuple[str, str], list[int | None]]
+
+
 async def worker(
     config: BenchmarkConfig,
     stats: WorkerStats,
@@ -809,6 +815,7 @@ async def worker(
     rate_limiter: RateLimiter | None = None,
     deadline: float | None = None,
     run_start: float | None = None,
+    length_refs: _LengthRefs | None = None,
 ) -> None:
     """Async worker coroutine that sends HTTP requests in a loop.
 
@@ -836,7 +843,9 @@ async def worker(
     interval_count = 0
 
     req_headers = _build_request_headers(config)
-    expected_length_ref: list[int | None] = [None]
+    if length_refs is None:
+        length_refs = _LengthRefs(lambda: [None])
+    expected_length_ref = length_refs[config.method, config.url]
     read_body = needs_body(config)
     client_timeout = config.timeout_sec
 
@@ -915,6 +924,7 @@ async def user_worker(
     active_users: ActiveUsers,
     rate_limiter: RateLimiter | None = None,
     deadline: float | None = None,
+    length_refs: _LengthRefs | None = None,
 ) -> None:
     """Simulate a single virtual user with configurable think time.
 
@@ -927,7 +937,9 @@ async def user_worker(
     if deadline is None:
         deadline = _run_deadline(config, start_time)
     req_headers = _build_request_headers(config)
-    expected_length_ref: list[int | None] = [None]
+    if length_refs is None:
+        length_refs = _LengthRefs(lambda: [None])
+    expected_length_ref = length_refs[config.method, config.url]
     read_body = needs_body(config)
     active_users.count += 1
     client_timeout = config.timeout_sec
@@ -1216,6 +1228,7 @@ async def scenario_worker(
     rate_limiter: RateLimiter | None = None,
     data_runtime: "DataRuntime | None" = None,
     deadline: float | None = None,
+    length_refs: _LengthRefs | None = None,
 ) -> None:
     """Execute a scripted multi-step scenario in a loop.
 
@@ -1247,7 +1260,8 @@ async def scenario_worker(
     base_headers = _build_request_headers(config)
     parsed = urlparse(config.url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
-    expected_length_ref: list[int | None] = [None]
+    if length_refs is None:
+        length_refs = _LengthRefs(lambda: [None])
     client_timeout = config.timeout_sec
     interval_start = start_time
     interval_count = 0
@@ -1473,7 +1487,7 @@ async def scenario_worker(
                         stats,
                         config,
                         trace_ctx,
-                        expected_length_ref,
+                        length_refs[step.method, step.path],
                         step_name=step_name,
                         assertions=step.assertions,
                         log_prefix=f"Scenario user {user_id} step '{safe_text(step_name)}' ",
@@ -2133,6 +2147,7 @@ async def run_benchmark(
     deadline = _run_deadline(config, start_time)
     # One runtime for the whole run so row cursors and counters are shared.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
+    length_refs = _LengthRefs(lambda: [None])
 
     backend = create_backend(config, config.connections)
 
@@ -2163,6 +2178,7 @@ async def run_benchmark(
                             rate_limiter,
                             data_runtime,
                             deadline,
+                            length_refs=length_refs,
                         )
                     )
                 )
@@ -2178,6 +2194,7 @@ async def run_benchmark(
                             rate_limiter,
                             deadline,
                             start_time,
+                            length_refs=length_refs,
                         )
                     )
                 )
@@ -2362,6 +2379,7 @@ async def run_user_simulation(
     # One runtime for the whole run: row cursors are shared so `unique` is unique
     # across users, and counter() is monotonic across the run rather than per user.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
+    length_refs = _LengthRefs(lambda: [None])
 
     # Ramp-up: stagger user launches
     ramp_delay = config.ramp_up / num_users if config.ramp_up > 0 and num_users > 1 else 0
@@ -2418,6 +2436,7 @@ async def run_user_simulation(
                             rate_limiter,
                             data_runtime,
                             deadline,
+                            length_refs=length_refs,
                         )
                     )
                 )
@@ -2434,6 +2453,7 @@ async def run_user_simulation(
                             active_users,
                             rate_limiter,
                             deadline,
+                            length_refs=length_refs,
                         )
                     )
                 )
