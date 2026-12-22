@@ -332,7 +332,7 @@ def check_think_time(value: object, where: str) -> None:
 
 
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
-    """Refuse a scenario step whose path or ``ws`` URL pywrkr will not use.
+    """Refuse an empty scenario or steps that pywrkr cannot use.
 
     Shared by a distributed worker (a config from its master) and the library
     API. A path that starts with ``${`` is only known once rendered and is
@@ -340,15 +340,18 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     check. Does nothing when *config* has no scenario.
 
     Raises:
-        ValueError: A step path is not a string, a ``ws`` step names a different
-            path, a path has a bad scheme or a whitespace or control character,
-            or a literal HTTP step path does not start with ``/``, ``?`` or
-            ``#`` (it would change the target host). Also: a ``think_time`` that
+        ValueError: The scenario is empty, a step path is not a string, a
+            ``ws`` step names a different path, a path has a bad scheme or a
+            whitespace or control character, or a literal HTTP step path does
+            not start with ``/``, ``?`` or ``#`` (it would change the target
+            host). Also: a ``think_time`` that
             is not a number >= 0, assertions on a ``ws`` step, or a placeholder
             that can never be filled (see :func:`validate_scenario_templates`).
     """
     if config.scenario is None:
         return
+    if not config.scenario.steps:
+        raise ValueError(f"Scenario{context} must contain at least one step")
     check_think_time(config.scenario.think_time, f"Scenario{context}")
     for i, step in enumerate(config.scenario.steps, 1):
         if not isinstance(step.path, str):
