@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `think_time` that is a string, a boolean, negative or not finite is refused when the scenario loads, also for a `Scenario` built in code. A string crashed the worker at the first pause. **Behaviour change:** a file with a negative `think_time` no longer loads. (#554)
 - `assert_json`, `assert_header`, `assert_body_regex` and `assert_max_latency` on a `ws:` step are refused. They were never evaluated, so a step that should fail passed. **Behaviour change:** use `expect_message_contains` instead. (#558)
 - A placeholder for a data set that is not declared is refused before the run, also without `--data`, and the row check of the `unique` strategy counts the `-c` connections as users when there is no `-u`. Both mistakes were found only during the run. **Behaviour change:** a `unique` data set with fewer rows than `-c` (10 by default) is refused; add `-c` or `-u`. With `on_template_error: keep_literal` an undeclared data set is allowed, because the text is sent as written. (#560)
+- Workers evaluate `assert_json`, `assert_header`, `assert_body_regex` and `assert_max_latency`. The master did not send them, so a distributed test passed where the same test on one node failed. **Behaviour change:** distributed runs of such scenarios can now fail. The result of a worker from an older version, which skips these rules, is discarded and the run counts as partial; upgrade the workers together with the master. (#588)
+- An unquoted YAML date in `assert_json` is refused when the scenario loads, with the advice to quote it. It raised an error on every response. (#588)
 
 ## [5.0.0] - 2026-12-22
 
