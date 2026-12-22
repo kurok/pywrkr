@@ -433,8 +433,13 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 | `export_errors` | One entry per exporter, endpoint and phase, with `steps` (count) and `users` (list) |
 
 A step entry has `users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`,
-`total_errors`, `passed`, `interrupted`, `measured`, `latency_samples` and `export_errors`.
-`measured` says whether the percentiles come from real samples.
+`total_errors`, `passed`, `interrupted`, `measured`, `latency_samples`, `cut_off`, `stalled` and
+`export_errors`. `measured` says whether the percentiles come from real samples.
+
+`cut_off` is the number of requests that got no answer before the step ended. They are not in
+`total_requests` or `total_errors`, but the time they waited is one of the `latency_samples`.
+`stalled` is `true` when the target stopped answering, which fails the step. See
+[The end of a step](load-modes.md#the-end-of-a-step). Files from 6.0.0 and older have neither key.
 
 ### Which files `compare` and `summary` accept
 

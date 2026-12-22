@@ -12,6 +12,7 @@ import os
 import re
 import statistics
 import sys
+import textwrap
 import urllib.error
 import urllib.request
 from collections import defaultdict
@@ -3761,6 +3762,29 @@ def _format_latency_short(secs: float) -> str:
     return f"{secs:.1f}s"
 
 
+def unanswered_note(cut_off: object, stalled: object) -> str:
+    """What a step's verdict adds about unanswered requests, e.g. `` (stalled, 3 cut off)``.
+
+    Takes the raw values of a results file, so a wrong type or a missing key is
+    left out.
+    """
+    parts = ["stalled"] if stalled is True else []
+    if isinstance(cut_off, int) and not isinstance(cut_off, bool) and cut_off > 0:
+        parts.append(f"{cut_off} cut off")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+#: Explains the two words of :func:`unanswered_note` below a table.
+CUT_OFF_LEGEND = (
+    "cut off: no answer when the step ended, after more than --max-p95. Not an error; "
+    "the wait counts in the percentiles."
+)
+STALLED_LEGEND = (
+    "stalled: the target stopped answering. The last requests of the step got no answer, or "
+    "too many waited in vain for longer than any answer took."
+)
+
+
 def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> None:
     """Print the autofind summary table."""
     print()
@@ -3784,8 +3808,13 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
         print(
             f"  {s.users:>5} | {s.rps:>8.1f} | {_format_latency_short(s.p50):>7} | "
             f"{_format_latency_short(s.p95):>7} | {_format_latency_short(s.p99):>7} | "
-            f"{s.error_rate:>5.1f}% | {status}"
+            f"{s.error_rate:>5.1f}% | {status}{unanswered_note(s.cut_off, s.stalled)}"
         )
+    legends = [CUT_OFF_LEGEND] if any(s.cut_off for s in steps) else []
+    if any(s.stalled for s in steps):
+        legends.append(STALLED_LEGEND)
+    for legend in legends:
+        print(textwrap.fill(legend, 78, initial_indent="  ", subsequent_indent="    "))
     print("=" * 60)
     # Last thing on screen, as in the other modes: the reason for an exit code
     # the table does not explain. One line per endpoint, not per step.

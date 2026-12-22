@@ -1439,6 +1439,13 @@ class StepResult:
     #: A signal cut this step short. Its numbers are partial, so it is kept in the
     #: table but never counts towards the verdict. Last field for the same reason.
     interrupted: bool = False
+    #: Requests without an answer when the step ended, although they had more than
+    #: ``max_p95`` seconds for it. Not in ``total_requests`` or ``total_errors``;
+    #: the time they waited is in the percentiles.
+    cut_off: int = 0
+    #: The target seems to have stopped answering during the step, wholly or in
+    #: part, so the step fails even if its other numbers are within the limits.
+    stalled: bool = False
 
 
 @dataclass

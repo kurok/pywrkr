@@ -544,6 +544,75 @@ class _RequestResult:
         self.counted_error: bool = False
 
 
+#: How many of a step's last requests must go unanswered before autofind says that
+#: the target stopped answering. One or two can be the slow tail of a healthy
+#: target. With fewer users than this, one for each user is enough: a user waits
+#: for its answer, so there cannot be more.
+_STALLED_REQUESTS = 3
+
+
+class StepTail:
+    """What happens to the requests in flight when an autofind step ends (#694).
+
+    A plain run shortens their timeout to the time left plus a second and counts
+    a ``TimeoutError``. A step cannot: such a request says nothing about a target
+    that is allowed to be slower than that. Here they keep the full ``--timeout``
+    and get ``grace`` seconds, longer than ``--max-p95``, to be answered. The
+    ones still open after that are cut off. They are neither a success nor an
+    error, but they are known to be slower than the p95 limit, so the time they
+    waited goes into the latency samples.
+
+    One object serves one step; all its users share the event loop.
+    """
+
+    __slots__ = ("grace", "over", "cut_waits", "_sent", "_last_answered", "_slowest_answer")
+
+    def __init__(self, max_p95: float, timeout_sec: float) -> None:
+        # With a --timeout within the limit nothing needs cutting off: every
+        # request ends by itself, at most a second late (aiohttp rounds a timeout
+        # of 5s or more up to a whole second of its clock). The last 0.1s puts
+        # every wait clearly above the limit.
+        self.grace: float = min(max(max_p95, 1.0), timeout_sec + 1.0) + 0.1
+        #: Set before the requests still open are cancelled because the grace is
+        #: used up. A request cancelled by Ctrl-C is not counted at all.
+        self.over: bool = False
+        #: How long each request that was cut off had waited.
+        self.cut_waits: list[float] = []
+        self._sent: int = 0
+        self._last_answered: int = 0
+        self._slowest_answer: float = 0.0
+
+    def send(self) -> int:
+        """Count a request; return its number."""
+        self._sent += 1
+        return self._sent
+
+    def answered(self, number: int, latency: float) -> None:
+        """Request *number* got a response, or an error other than a timeout."""
+        self._last_answered = max(self._last_answered, number)
+        self._slowest_answer = max(self._slowest_answer, latency)
+
+    def stalled(self, stats: WorkerStats, num_users: int, max_error_rate: float) -> bool:
+        """Whether the target seems to have stopped answering, wholly or in part.
+
+        A user waits for its answer, so a target that hangs in the middle of a
+        step leaves one open request per user: too few for either gate when many
+        fast answers came before them. Two signs give it away:
+
+        * The last requests of the step all went unanswered.
+        * Requests were cut off after a longer wait than any answer in the step
+          took. Nothing says that they would have been answered, so they must fit
+          into the error limit. (After a shorter wait it may be one more slow
+          answer, and that is for the p95 limit to judge.)
+        """
+        if self._sent - self._last_answered >= min(_STALLED_REQUESTS, num_users):
+            return True
+        lost = sum(wait > self._slowest_answer for wait in self.cut_waits)
+        if not lost:
+            return False
+        return (stats.errors + lost) * 100 / (stats.total_requests + lost) > max_error_rate
+
+
 async def _execute_request(
     session: "BackendSession",
     method: str,
@@ -562,6 +631,7 @@ async def _execute_request(
     capture_response: bool = False,
     read_body: bool = True,
     transport_errors: tuple[type[BaseException], ...] = _DEFAULT_TRANSPORT_ERRORS,
+    tail: StepTail | None = None,
 ) -> _RequestResult:
     """Execute a single HTTP request and record stats.
 
@@ -578,10 +648,12 @@ async def _execute_request(
     what the latency covers -- see :func:`needs_body`. *capture_response* controls
     whether
     the bytes and headers are handed back for scenario variable extraction.
+    *tail* is set in an autofind step only.
 
     Returns a _RequestResult with outcome details.
     """
     result = _RequestResult()
+    number = tail.send() if tail is not None else 0
     req_start = time.monotonic()
     try:
         resp = await session.send(
@@ -589,6 +661,8 @@ async def _execute_request(
         )
         data = resp.body
         latency = time.monotonic() - req_start
+        if tail is not None:
+            tail.answered(number, latency)
         result.latency = latency
         result.status = resp.status
         result.data_len = len(data)
@@ -702,8 +776,20 @@ async def _execute_request(
 
     except asyncio.CancelledError:
         result.cancelled = True
+        if tail is not None and tail.over:
+            waited = time.monotonic() - req_start
+            stats.latencies.append(waited)
+            if waited < timeout:
+                tail.cut_waits.append(waited)
+            else:
+                # It used its full --timeout; only the client's timer was late.
+                stats.total_requests += 1
+                stats.errors += 1
+                stats.error_types["TimeoutError"] += 1
     except transport_errors as e:
         latency = time.monotonic() - req_start
+        if tail is not None and not isinstance(e, asyncio.TimeoutError):
+            tail.answered(number, latency)
         result.latency = latency
         error_name = type(e).__name__
         result.error_name = error_name
@@ -925,6 +1011,7 @@ async def user_worker(
     rate_limiter: RateLimiter | None = None,
     deadline: float | None = None,
     length_refs: _LengthRefs | None = None,
+    tail: StepTail | None = None,
 ) -> None:
     """Simulate a single virtual user with configurable think time.
 
@@ -969,7 +1056,7 @@ async def user_worker(
                     ):
                         break
 
-                if deadline is not None:
+                if deadline is not None and tail is None:
                     client_timeout = _calc_effective_timeout(config, start_time, deadline)
                 request_url = make_url(config.url, config.random_param)
                 trace_ctx = {} if config.latency_breakdown else None
@@ -989,6 +1076,7 @@ async def user_worker(
                     read_body=read_body,
                     log_prefix=f"User {user_id} ",
                     transport_errors=backend.transport_errors,
+                    tail=tail,
                 )
                 if result.cancelled:
                     break
@@ -1771,11 +1859,30 @@ def _task_outcome(task: asyncio.Task) -> object:
     return exc if exc is not None else task.result()
 
 
+async def _wait_for_tail(pending: set[asyncio.Task], tail: StepTail, interrupt: Interrupt) -> None:
+    """Give the last requests of an autofind step their grace.
+
+    Sets ``tail.over`` unless a signal ended the wait.
+    """
+    answered = asyncio.ensure_future(asyncio.wait(pending))
+    signalled = asyncio.ensure_future(interrupt.interrupted.wait())
+    try:
+        await asyncio.wait(
+            {answered, signalled}, timeout=tail.grace, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        await _cancel_task(answered)
+        await _cancel_task(signalled)
+    tail.over = not interrupt.interrupted.is_set()
+
+
 async def _await_workers(
     tasks: list[asyncio.Task],
     stop_event: asyncio.Event,
     timeout_sec: float,
     force_event: "asyncio.Event | None" = None,
+    tail: StepTail | None = None,
+    interrupt: "Interrupt | None" = None,
 ) -> list[object]:
     """Wait for the workers, cancelling stragglers once a stop is requested.
 
@@ -1787,6 +1894,9 @@ async def _await_workers(
     rather than an error, so nothing is miscounted.
 
     A second signal sets *force_event* and skips the grace entirely.
+
+    An autofind step passes its *tail*. When its deadline ends it, the grace is
+    the tail's; a signal, before the deadline or after it, starts the normal one.
     """
     pending = {t for t in tasks if not t.done()}
     waiters = [asyncio.ensure_future(stop_event.wait())]
@@ -1799,8 +1909,14 @@ async def _await_workers(
             )
             pending -= done
 
+        if pending and tail is not None and interrupt is not None:
+            await _wait_for_tail(pending, tail, interrupt)
+            pending = {t for t in pending if not t.done()}
+
         if pending:
-            forced = force_event is not None and force_event.is_set()
+            forced = (force_event is not None and force_event.is_set()) or (
+                tail is not None and tail.over
+            )
             grace = 0.0 if forced else max(0.0, min(timeout_sec, _STOP_GRACE_SECONDS))
             if grace > 0:
                 # A second signal during the grace period ends it at once.
@@ -1845,6 +1961,7 @@ async def _finalize_run(
     deadline_task: "asyncio.Task | None" = None,
     started_at: str | None = None,
     interrupt: "Interrupt | None" = None,
+    tail: StepTail | None = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
 
@@ -1859,7 +1976,9 @@ async def _finalize_run(
     crashed_workers = 0
     interrupted = False
     try:
-        results = await _await_workers(tasks, stop_event, config.timeout_sec, force_event)
+        results = await _await_workers(
+            tasks, stop_event, config.timeout_sec, force_event, tail, interrupt
+        )
         # Read here, not from stop_event: the deadline sets that too, and a run
         # that reached its -d is a complete run.
         interrupted = interrupt is not None and interrupt.interrupted.is_set()
@@ -2290,6 +2409,7 @@ async def run_user_simulation(
     on_complete: "Callable[[WorkerStats, float, int], None] | None" = None,
     on_snapshot: Callable[[Snapshot], None] | None = None,
     interrupt: "Interrupt | None" = None,
+    tail: StepTail | None = None,
 ) -> tuple[WorkerStats, int]:
     """Run a virtual-user load test with ramp-up and think time.
 
@@ -2300,6 +2420,7 @@ async def run_user_simulation(
     Args:
         config: Benchmark configuration. Must have config.users set.
             config.duration defaults to 60s if not specified.
+        tail: Set by autofind: how this step treats its last requests.
 
     Returns:
         Tuple of (merged_stats, exit_code) where exit_code is 0 for success
@@ -2325,6 +2446,7 @@ async def run_user_simulation(
                 on_complete=on_complete,
                 on_snapshot=on_snapshot,
                 interrupt=own_interrupt,
+                tail=tail,
             )
         finally:
             if uninstall is not None:
@@ -2478,6 +2600,7 @@ async def run_user_simulation(
                             rate_limiter,
                             deadline,
                             length_refs=length_refs,
+                            tail=tail,
                         )
                     )
                 )
@@ -2504,6 +2627,7 @@ async def run_user_simulation(
             deadline_task=deadline_task,
             started_at=started_at,
             interrupt=interrupt,
+            tail=tail,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:
@@ -2536,9 +2660,10 @@ def _step_passed(step: StepResult, config: AutofindConfig) -> bool:
 
     A step that measured nothing cannot pass. Its p95 was 0.0 by substitution,
     which sailed under --max-p95 and let the ramp keep climbing on the strength
-    of a load level that never produced a single response.
+    of a load level that never produced a single response. Nor can a step in which
+    the target stopped answering (see :meth:`StepTail.stalled`).
     """
-    if not step.measured or step.total_requests == 0:
+    if not step.measured or step.total_requests == 0 or step.stalled:
         return False
     if step.error_rate > config.max_error_rate:
         return False
@@ -2553,6 +2678,7 @@ def _extract_step_result(
     num_users: int,
     config: AutofindConfig,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    tail: StepTail | None = None,
 ) -> StepResult:
     """Extract a StepResult from merged WorkerStats."""
     rps = stats.total_requests / duration if duration > 0 else 0.0
@@ -2576,6 +2702,8 @@ def _extract_step_result(
         measured=bool(stats.latencies),
         latency_samples=len(stats.latencies),
         export_errors=[dict(e) for e in export_errors or ()],
+        cut_off=len(tail.cut_waits) if tail is not None else 0,
+        stalled=tail is not None and tail.stalled(stats, num_users, config.max_error_rate),
     )
     result.passed = _step_passed(result, config)
     return result
@@ -2680,18 +2808,21 @@ async def _run_autofind(
             tags={**config.tags, "step_users": str(num_users)},
             _quiet=True,
         )
-        stats, _ = await run_user_simulation(bench_config, interrupt=interrupt)
+        tail = StepTail(config.max_p95, config.timeout_sec)
+        stats, _ = await run_user_simulation(bench_config, interrupt=interrupt, tail=tail)
         step_result = _extract_step_result(
             stats,
             config.step_duration,
             num_users,
             config,
             getattr(bench_config, "_export_errors", None),
+            tail,
         )
         if interrupt.interrupted.is_set():
             # Partial numbers: neither a pass nor a fail, so out of the verdict.
             step_result.interrupted = True
             step_result.passed = False
+            step_result.stalled = False
         return step_result
 
     # Phase 1: Exponential ramp-up
@@ -2839,6 +2970,8 @@ def _write_autofind_json(
                 # Says whether the p50/p95/p99 above are measurements at all.
                 "measured": s.measured,
                 "latency_samples": s.latency_samples,
+                "cut_off": s.cut_off,
+                "stalled": s.stalled,
                 "export_errors": [dict(e) for e in s.export_errors],
             }
             for s in steps
