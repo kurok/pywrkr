@@ -1370,7 +1370,13 @@ def write_json_output(path: str, results: dict) -> None:
         json.dump(results, f, indent=2, allow_nan=False)
 
 
-def generate_html_report(stats: WorkerStats, duration: float, connections: int) -> str:
+def generate_html_report(
+    stats: WorkerStats,
+    duration: float,
+    connections: int,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
+    interrupted: bool = False,
+) -> str:
     """Generate an ab-style HTML table report.
 
     Everything interpolated here is escaped. Plenty of it comes from the far
@@ -1382,7 +1388,9 @@ def generate_html_report(stats: WorkerStats, duration: float, connections: int) 
     The Gatling report was hardened in #109; this one was left as it was, so
     the two disagreed about whether report data is trusted.
     """
-    results = build_results_dict(stats, duration, connections)
+    results = build_results_dict(
+        stats, duration, connections, export_errors=export_errors, interrupted=interrupted
+    )
 
     def cell(value: object) -> str:
         # Nested dicts used to render as a Python repr, which is unreadable
@@ -3447,7 +3455,7 @@ def _write_output_files(
             ok = False
 
     if config.html_output:
-        html = generate_html_report(stats, duration, connections)
+        html = generate_html_report(stats, duration, connections, export_errors, interrupted)
         print(f"\n{html}", file=out)
 
     if config.html_report:

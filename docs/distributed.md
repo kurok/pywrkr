@@ -129,14 +129,9 @@ apply to the merged result on the master.
 
 `Connections` is `-c` times the number of workers that reported.
 
-The merged report differs from a single run in these ways:
-
-- The `tags` in JSON output, and in exported metrics, include `workers_reported` and
-  `workers_expected`.
-- With `-n`, the `Mode` line reads `Nones duration`.
-- With scenario `ws:` steps, there is no `websocket` section or JSON block. Status codes and errors
-  of those steps are still counted.
-- With `--http2`, there is no protocol warning. Check `http_versions`.
+The `tags` in JSON output, and in exported metrics, include `workers_reported` and
+`workers_expected`. A worker from an older version sends no WebSocket statistics. The master then
+logs a warning and leaves the `websocket` section out.
 
 ### Throughput timeline
 

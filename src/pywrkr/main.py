@@ -1069,6 +1069,15 @@ Exit codes: 0 = all checks passed, 2 = a threshold was breached,
 
 def _run_summary(args: argparse.Namespace) -> None:
     """Execute the summary subcommand."""
+    outputs = (("the report", args.output), ("the action outputs", args.github_output))
+    for kind, path in outputs:
+        if path and not os.path.isdir(os.path.dirname(path) or "."):
+            print(
+                f"Error: cannot write {kind} to {path}: parent directory does not exist",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_USAGE)
+
     try:
         results = ci.load_results(args.results)
     except (OSError, ValueError) as e:
@@ -1136,16 +1145,20 @@ def _run_summary(args: argparse.Namespace) -> None:
         endpoint_rows=endpoint_rows,
     )
 
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as handle:
-            handle.write(markdown)
-    else:
-        print(markdown, end="")
+    try:
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(markdown)
+        else:
+            print(markdown, end="")
 
-    if args.github_output:
-        with open(args.github_output, "a", encoding="utf-8") as handle:
-            for key, value in ci.summary_outputs(results, outcomes).items():
-                handle.write(f"{key}={value}\n")
+        if args.github_output:
+            with open(args.github_output, "a", encoding="utf-8") as handle:
+                for key, value in ci.summary_outputs(results, outcomes).items():
+                    handle.write(f"{key}={value}\n")
+    except OSError as e:
+        print(f"Error: cannot write output: {e}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
 
     # Same precedence as a live run: 2 > 3 > 4. A failed metrics export only
     # decides the verdict when nothing else fired (verdict "export-failed").

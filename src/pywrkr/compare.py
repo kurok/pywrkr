@@ -330,11 +330,21 @@ class FailOn:
         return f"{self.metric} {self.operator} {self.amount:+g}{suffix}"
 
 
-_FAIL_ON_PATTERN = re.compile(
-    r"^\s*(?P<metric>[A-Za-z_][A-Za-z0-9_.:]*)"
+_FAIL_ON_TAIL = (
     r"\s*(?P<op>[<>])\s*"
     r"(?P<sign>[+-])?(?P<value>[0-9]*\.?[0-9]+)\s*"
     r"(?P<unit>%|ms|us|s)?\s*$"
+)
+_FAIL_ON_PATTERN = re.compile(r"^\s*(?P<metric>[A-Za-z_][A-Za-z0-9_.:]*)" + _FAIL_ON_TAIL)
+
+# ``step:<name>.<field>`` or ``step:<name> <field>``. As in --threshold, the step
+# name is non-greedy and the field list anchors where it ends, so a default
+# name such as ``Step 1: GET /a`` parses.
+_FAIL_ON_STEP_FIELDS = "|".join(
+    re.escape(f) for f in sorted({*_STEP_FIELDS, *_STEP_METRIC_FIELDS}, key=len, reverse=True)
+)
+_FAIL_ON_STEP_PATTERN = re.compile(
+    rf"^\s*step:\s*(?P<step>.+?)(?:\.|\s+)(?P<field>{_FAIL_ON_STEP_FIELDS})" + _FAIL_ON_TAIL
 )
 
 
@@ -348,16 +358,22 @@ def parse_fail_on(expr: str) -> FailOn:
     Raises:
         ValueError: The expression is malformed or names an unknown metric.
     """
-    match = _FAIL_ON_PATTERN.match(expr)
+    match = _FAIL_ON_STEP_PATTERN.match(expr) or _FAIL_ON_PATTERN.match(expr)
     if not match:
         raise ValueError(
             f"Invalid --fail-on expression: {expr!r}. "
-            f"Expected something like 'p95 > +10%' or 'rps < -5%' or 'p99 > +50ms'"
+            f"Expected something like 'p95 > +10%' or 'rps < -5%' or 'p99 > +50ms' "
+            "or 'step:<name> p95 > +10%'"
         )
-    metric = _ALIASES.get(match.group("metric"), match.group("metric"))
+    if "step" in match.re.groupindex:
+        field = match.group("field")
+        name = f"{_STEP_PREFIX}{match.group('step')}.{_STEP_METRIC_FIELDS.get(field, field)}"
+    else:
+        name = match.group("metric")
+    metric = _ALIASES.get(name, name)
     if not is_known_metric(metric):
         raise ValueError(
-            f"Unknown metric {match.group('metric')!r} in --fail-on {expr!r}. "
+            f"Unknown metric {name!r} in --fail-on {expr!r}. "
             f"Known metrics: {', '.join(sorted(_METRICS))}; aliases: {', '.join(_ALIASES)}, "
             "or step:<name>.<field>"
         )

@@ -524,8 +524,7 @@ pywrkr http://localhost:8080/ -c 50 -d 30 -w
 
 `-w` prints a two-column table of metric names and values after the text report. It goes to
 stdout, so redirecting stdout saves the text report and the table together. The table does not
-include `config`, `tags` or `started_at`. Its `export_errors` and `interrupted` rows are always
-empty and `False`; use `--json` for those.
+include `config`, `tags` or `started_at`.
 
 ## HTML report (`--html-report`)
 

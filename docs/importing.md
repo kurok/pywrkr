@@ -95,7 +95,7 @@ A HAR from a logged-in session contains its secrets. They can end up in the outp
 - query strings are always copied into step paths and URL lines;
 - request bodies (such as a login password) are copied in scenario format;
 - `--preserve-headers` keeps `Cookie`, `Authorization`, `X-API-Key` and similar;
-- `user:password@` in a recorded URL stays in `base_url`, and no warning mentions it.
+- `user:password@` in a recorded URL stays in `base_url` (or the URL lines).
 
 pywrkr keeps these values because a scenario is usually replayed against the same system. It warns
 when a header, query parameter or body field has a credential-like name, or a body's text mentions a
@@ -103,6 +103,9 @@ password, secret, token, API key or credential. The warning names fields, not va
 looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss things.
 Read the file before you commit it. Replace secrets with `${...}` placeholders and supply them with
 a [data set](scenarios.md#data-sets) or an [`extract`](scenarios.md#extraction-and-correlation) step.
+
+User info in a recorded URL has its own warning, which does not show the value. Remove it from the
+file before you commit it.
 
 ```text
 WARNING [pywrkr.har_import] The generated output contains headers Authorization, Cookie and query parameters access_token and request body fields password, which may hold live credentials from the recorded session. Replace the values with a template such as ${token} and supply them at run time before committing this file.

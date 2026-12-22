@@ -275,6 +275,8 @@ pywrkr summary results.json --threshold 'p95 < 500ms'
 An `--autofind` result rejects `--threshold`, `--baseline` and `--fail-on`. A `--url-file` result
 rejects `--baseline` and `--fail-on`.
 
+An `-o` or `--github-output` file that cannot be written is an error with exit code `64`.
+
 Exit codes: `0`, `2`, `3`, `4` (the results record a failed metrics export), `64`.
 
 ## har-import
