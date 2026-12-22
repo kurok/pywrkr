@@ -1157,6 +1157,8 @@ class WsStats:
     connections_opened: int = 0
     connections_failed: int = 0
     connections_dropped: int = 0
+    #: Handshakes still without an answer when the run ended. Neither opened nor failed.
+    connections_unfinished: int = 0
     reconnects: int = 0
     peak_concurrent: int = 0
     messages_sent: int = 0
@@ -1204,6 +1206,7 @@ def merge_ws_stats(all_stats: "list[WsStats]") -> "WsStats":
         merged.connections_opened += s.connections_opened
         merged.connections_failed += s.connections_failed
         merged.connections_dropped += s.connections_dropped
+        merged.connections_unfinished += s.connections_unfinished
         merged.reconnects += s.reconnects
         merged.messages_sent += s.messages_sent
         merged.messages_received += s.messages_received

@@ -166,7 +166,11 @@ before `-d`.
   as `ws_NonHttpUrlRedirectClientError`.
 
 Ctrl-C or SIGTERM closes the sockets, prints the report marked `interrupted` and exits 130. Sockets
-are closed with a close frame. The time spent closing is not part of the duration.
+are closed with a close frame. The time spent closing is not part of the duration. A second signal
+stops waiting for the server's close frames.
+
+A handshake that has no answer when the run ends is abandoned. It counts as `unfinished`, not as
+opened or failed.
 
 ### What the numbers mean
 
@@ -196,7 +200,7 @@ after that reply is given up:
 - When the run stops, a message in flight gets at most one more second for its reply. Without one it
   is a `ws_reply_timeout` error.
 
-The run exits 1 when no socket could be opened and at least one handshake failed. All other
+The run exits 1 when no socket could be opened and at least one handshake failed or was unfinished. All other
 [exit codes](cli-reference.md#exit-codes) work as in an HTTP run.
 
 ### Output

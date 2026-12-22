@@ -375,7 +375,7 @@ measured that phase; the terminal shows `n/a` for it. See [protocols.md](protoco
 |-----|----------|
 | `latency_metric` | `rtt` or `handshake`: what `latency` and `percentiles` describe |
 | `primary_metric` | `messages` or `connections`: what `total_requests` counts |
-| `connections` | `opened`, `failed`, `dropped`, `reconnects`, `peak_concurrent` |
+| `connections` | `opened`, `failed`, `dropped`, `unfinished` (handshakes without an answer when the run ended), `reconnects`, `peak_concurrent` |
 | `messages` | `sent`, `received`, `sent_per_sec`, `received_per_sec`, `bytes_sent`, `bytes_received`, `reply_timeouts`, `unexpected_replies` |
 | `handshake`, `rtt` | `count`, `min`, `max`, `mean`, `percentiles`; `{}` when nothing was measured |
 | `close` | `frames_sent`, `unacknowledged`, `codes` (close code to count) |
