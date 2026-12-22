@@ -1149,7 +1149,7 @@ def build_results_dict(
         "total_errors": stats.errors,
         "successful_requests": successful,
         "requests_per_sec": rps,
-        "successful_requests_per_sec": round(successful / duration if duration > 0 else 0, 2),
+        "successful_requests_per_sec": successful / duration if duration > 0 else 0.0,
         "transfer_per_sec_bytes": round(transfer_rate, 2),
         "total_bytes": stats.total_bytes,
         # Which Content-Encoding the client decoded before counting, so a reader
@@ -1389,6 +1389,8 @@ def generate_html_report(
     )
 
     def cell(value: object) -> str:
+        if isinstance(value, float):
+            value = round(value, 6)  # the JSON file has the full precision
         # Nested dicts used to render as a Python repr, which is unreadable
         # and, unescaped, just as injectable.
         text = json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)

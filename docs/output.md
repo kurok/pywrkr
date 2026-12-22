@@ -267,6 +267,7 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
 ```
 
 (`rps_timeline` is shortened here.) All times are in seconds and all sizes in bytes.
+Rates, latencies and percentiles have full precision, so the numbers can be longer than shown here.
 
 ### Keys that are always present
 

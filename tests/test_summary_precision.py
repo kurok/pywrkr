@@ -5,8 +5,14 @@ import json
 import pytest
 
 from pywrkr.ci import evaluate_from_results
+from pywrkr.compare import average_results, compare_results, parse_fail_on, step_metric_value
 from pywrkr.config import WorkerStats
-from pywrkr.reporting import build_results_dict, evaluate_thresholds, parse_threshold
+from pywrkr.reporting import (
+    build_results_dict,
+    evaluate_thresholds,
+    generate_html_report,
+    parse_threshold,
+)
 
 
 @pytest.mark.parametrize("prefix", ["", "step:read "])
@@ -54,3 +60,26 @@ def test_summary_accepts_legacy_rounded_fields() -> None:
     assert all(
         result.passed for result in evaluate_from_results(results, map(parse_threshold, gates))
     )
+
+
+@pytest.mark.parametrize("runs", [1, 3])
+def test_equal_step_error_rate_is_no_regression_against_a_rounded_file(runs: int) -> None:
+    def results(rate: float) -> dict:
+        return {"step_stats": {"a": {"count": 300, "errors": 100, "error_rate": rate}}}
+
+    rule = parse_fail_on("step:a.error_rate > +0%")
+    for stored in (33.33333333, 100 * 100 / 300):  # 6.0.0, and full precision
+        baseline = average_results([results(stored)] * runs)
+        report = compare_results(baseline, results(100 * 100 / 300), [rule])
+        assert not report.regressed
+    worse = {"step_stats": {"a": {"count": 300, "errors": 101, "error_rate": 101 * 100 / 300}}}
+    assert compare_results(average_results([results(33.33333333)] * runs), worse, [rule]).regressed
+
+
+def test_step_error_rate_without_counts_is_read_as_stored() -> None:
+    assert step_metric_value({"step_stats": {"a": {"error_rate": 5.0}}}, "a", "error_rate") == 5.0
+
+
+def test_simple_html_table_rounds_for_display() -> None:
+    stats = WorkerStats(total_requests=3, latencies=[0.1, 0.2, 0.2])
+    assert "<td>0.166667</td>" in generate_html_report(stats, 7.0, 1)
