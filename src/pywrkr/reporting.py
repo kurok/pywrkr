@@ -398,7 +398,10 @@ def print_latency_histogram(
 
 def _nearest_rank_idx(percentile: float, n: int) -> int:
     """Return the nearest-rank index for *percentile* in a sorted list of length *n*."""
-    return min(int(math.ceil(percentile / 100 * n)) - 1, n - 1)
+    # All supported percentiles have at most two decimal places. Compute
+    # ceil(rank) - 1 in basis points so p99.9 of 1000 stays at index 998.
+    basis_points = round(percentile * 100)
+    return min((basis_points * n - 1) // 10_000, n - 1)
 
 
 def compute_percentiles(latencies: list[float]) -> list[tuple[float, float]]:
