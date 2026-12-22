@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both Terraform stacks pass `-c` in virtual-user mode, with at least one connection per user. Each worker sent all its users through 10 connections, and the wait for a free one was measured as latency. **Behaviour change:** a stack with `users` above 10 now opens more connections, and its latencies are not comparable with earlier runs. (#575)
 - The single-region Jenkins pipeline reports the result, always stops the load, and works in every region it offers. A threshold breach marks the build unstable and another failure fails it; the services are scaled to 0 also after a failed or aborted build, where they used to repeat the test against the target; and `AWS_REGION` applies to every `aws` command. **Behaviour change:** a region other than `us-east-1` has its own state key, `<region>/` plus `TF_STATE_KEY`. (#576)
 - The multi-region Jenkins pipeline creates the ECR repository before it pushes the image, and reads the exit code from the log of the task that produced the results. It took the code of any stopped task, and wrote 0 when it found none; an unknown code now counts as a failure. (#577)
+- `har-import` warns when a recorded URL has user info (`user:password@`), which it copies into `base_url` or the URL lines. The warning does not show the value. (#556)
+- The `-w` HTML table shows the real `export_errors` and `interrupted` values. It always showed `[]` and `False`. (#569)
+- `pywrkr summary` ends with a one-line error and exit code 64 when `-o` or `--github-output` cannot be written, instead of a traceback. (#571)
+- `--fail-on` accepts every step name that `--threshold` accepts, so a default name such as `Step 1: GET /a` can be compared with a baseline. (#572)
+- The report of a distributed run no longer loses data: it shows the request count with `-n`, the HTTP/2 protocol warning, and the `websocket` section of a scenario with `ws:` steps. When a worker runs an older version, the `websocket` section is left out with a warning. **Behaviour change:** the JSON `config` of a distributed run now also records `num_requests`, `read_body` and the scenario mode, so a comparison with a baseline from an older distributed run can report a config difference, which fails with `--strict-config`. (#573)
 
 ## [5.0.0] - 2026-12-22
 

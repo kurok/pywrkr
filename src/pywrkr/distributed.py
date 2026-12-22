@@ -36,6 +36,7 @@ from pywrkr.config import (
     SSLConfig,
     Threshold,
     WorkerStats,
+    WsStats,
     check_basic_auth,
     check_scenario_steps,
     check_url_scheme,
@@ -784,7 +785,77 @@ def _serialize_stats(stats: WorkerStats) -> dict:
             for b in stats.breakdowns
         ],
         "breakdowns_total_seen": getattr(stats.breakdowns, "total_seen", len(stats.breakdowns)),
+        # Additive: null when no ws: step ran; absent from older workers, which
+        # makes the master leave the websocket section out.
+        "ws": None if stats.ws is None else _serialize_ws_stats(stats.ws),
     }
+
+
+_WS_COUNTERS = (
+    "connections_opened",
+    "connections_failed",
+    "connections_dropped",
+    "reconnects",
+    "peak_concurrent",
+    "messages_sent",
+    "messages_received",
+    "bytes_sent",
+    "bytes_received",
+    "reply_timeouts",
+    "unexpected_replies",
+    "close_frames_sent",
+    "close_unacked",
+)
+_WS_RESERVOIRS = ("handshake_latencies", "rtt_latencies")
+_WS_LABELS = {
+    "latency_metric": ("rtt", "handshake", "step"),
+    "primary_metric": ("messages", "connections", "steps"),
+}
+
+
+def _serialize_ws_stats(ws: WsStats) -> dict:
+    """Serialize WsStats to a JSON-safe dict."""
+    data: dict = {key: getattr(ws, key) for key in (*_WS_COUNTERS, *_WS_LABELS)}
+    data["close_codes"] = dict(ws.close_codes)
+    for key in _WS_RESERVOIRS:
+        samples = getattr(ws, key)
+        data[key] = list(samples)
+        data[f"{key}_total_seen"] = getattr(samples, "total_seen", len(samples))
+    return data
+
+
+def _deserialize_ws_stats(data: object) -> WsStats:
+    """Deserialize a dict back into WsStats; ValueError if it does not conform."""
+    from pywrkr.config import ReservoirSampler
+
+    if not isinstance(data, dict):
+        raise ValueError(f"ws must be an object, got {type(data).__name__}")
+    ws = WsStats()
+    for key in _WS_COUNTERS:
+        setattr(ws, key, int(_non_negative(key, data.get(key, 0), "ws")))
+    for key, allowed in _WS_LABELS.items():
+        value = data.get(key, getattr(ws, key))
+        if value not in allowed:
+            raise ValueError(f"ws.{key} {_peer_repr(value)} is not one of {', '.join(allowed)}")
+        setattr(ws, key, value)
+    for code, count in _field_mapping(data, "close_codes").items():
+        # A close code is 16 bits, so this also bounds the number of keys.
+        if not (
+            len(code) <= 5
+            and code.isascii()
+            and code.isdigit()
+            and str(int(code)) == code
+            and int(code) <= 0xFFFF
+        ):
+            raise ValueError(f"ws.close_codes key {_peer_repr(code)} is not a close code")
+        ws.close_codes[code] = int(_non_negative(code, count, "ws.close_codes"))
+    for key in _WS_RESERVOIRS:
+        items = _sample_list(f"ws.{key}", data.get(key, []), DEFAULT_RESERVOIR_SIZE)
+        name = f"ws.{key}_total_seen"
+        seen = int(_non_negative(name, data.get(f"{key}_total_seen", len(items))))
+        seen = _checked_seen(name, seen, len(items))
+        setattr(ws, key, ReservoirSampler.from_list(items, total_seen=seen))
+    return ws
 
 
 def _field_mapping(data: dict, key: str) -> dict:
@@ -1069,6 +1140,8 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         len(bd_items),
     )
     ws.breakdowns = ReservoirSampler.from_list(bd_items, total_seen=bd_seen)
+    if data.get("ws") is not None:
+        ws.ws = _deserialize_ws_stats(data["ws"])
     return ws
 
 
@@ -1957,6 +2030,7 @@ async def run_master(
         deadline = loop.time() + collect_budget
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
+        all_have_ws = True
         worker_durations: list[float] = []
         # Workers whose own result says a signal cut their run short.
         interrupted_workers: set[int] = set()
@@ -1970,7 +2044,7 @@ async def run_master(
         async def _collect_one(
             idx: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ):
-            nonlocal all_have_per_second
+            nonlocal all_have_per_second, all_have_ws
             try:
                 while True:
                     msg = await asyncio.wait_for(
@@ -2012,6 +2086,8 @@ async def run_master(
                         if "rps_per_second" not in msg["stats"]:
                             # An older node: its seconds cannot be summed in.
                             all_have_per_second = False
+                        if "ws" not in msg["stats"]:
+                            all_have_ws = False
                         reported = _reported_duration(msg.get("duration"), collect_budget)
                         if reported is not None:
                             worker_durations.append(reported)
@@ -2137,14 +2213,27 @@ async def run_master(
         # reports bucket rps_timeline instead for this run.
         merged.rps_per_second = []
 
+    if merged.ws is not None and not all_have_ws:
+        logger.warning(
+            "Master: a worker did not send WebSocket statistics (an older version?); "
+            "the websocket section is left out."
+        )
+        merged.ws = None
+
     logger.info("Master: %s worker(s) reported. Merged results:", len(all_stats))
     # Override _quiet for printing
     report_config = BenchmarkConfig(
         url=config.url,
         connections=config.connections * len(all_stats),
         duration=config.duration,
+        # The cluster's -n total, not a node's share.
+        num_requests=config.num_requests,
         method=config.method,
         keepalive=config.keepalive,
+        http2=config.http2,
+        read_body=config.read_body,
+        session_cookies=config.session_cookies,
+        scenario=config.scenario,
         # Recorded in the merged JSON and baseline, so they must be the run's
         # values, not the defaults.
         threads=config.threads,

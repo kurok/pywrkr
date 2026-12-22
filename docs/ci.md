@@ -153,9 +153,9 @@ A rule states when the gate fails. It compares the change from the baseline, nev
 - Metrics and aliases are the same as for thresholds.
 - Step rules are written `step:<name>.<field>`. Fields: `count`, `errors`, `requests_per_sec`,
   `error_rate`, `min`, `max`, `mean`, `median`, `stdev`, `p50` to `p99.99`.
-- A step name in a `--fail-on` rule may contain only letters, digits, `_`, `.` and `:`. Give
-  scenario steps a simple `name` if you want to gate them. The default names (`Step 1: GET /a`)
-  contain spaces and are rejected.
+- A step name can hold any characters, as in `--threshold`, so the default names work:
+  `step:Step 1: GET /a p95 > +10%`. A space can replace the `.` before the field. With a space, the
+  `--threshold` names `avg_latency`, `min_latency`, `max_latency` and `rps` work too.
 
 A rule that cannot be evaluated fails. If either run lacks the metric, the rule shows `[UNKNOWN]`
 and the exit code is `3`. With a baseline value of 0, a relative rule treats 0 to 0 as `+0.00%`,

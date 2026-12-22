@@ -1038,6 +1038,15 @@ def _warn_on_credentials(
         include_headers: Whether headers reach the output; url-file drops
             them too.
     """
+    # Its own warning: base_url takes no ${...} template, so the advice below
+    # does not apply to it. The value is never printed.
+    if any(urlparse(e.url).netloc.rpartition("@")[0].strip(":") for e in entries):
+        logger.warning(
+            "The generated output contains user info (user:password@) in a recorded URL, "
+            "which may hold live credentials from the recorded session. Remove it before "
+            "committing this file."
+        )
+
     header_names: set[str] = set()
     query_names: set[str] = set()
     body_names: set[str] = set()
