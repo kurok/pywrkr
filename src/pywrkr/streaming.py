@@ -291,11 +291,16 @@ class StreamingExporter:
         # Give the sender a bounded chance to flush what is queued.
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._queue.join(), timeout=self._interval * 2 + 5)
+        await self.abort()
+
+    async def abort(self) -> None:
+        """Reap sampler and sender without waiting for a final export on cancellation."""
+        if not self._tasks:
+            return
+        self._stop.set()
         for task in self._tasks:
             task.cancel()
-        for task in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await task
+        await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
     # -- sampling ----------------------------------------------------------
