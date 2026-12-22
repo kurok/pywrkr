@@ -176,7 +176,8 @@ About the image:
 - The build needs BuildKit (`RUN --network=none`) and the repository root as context.
 - It runs as user `pywrkr` (uid 10001). `/tmp` and `/home/pywrkr` are writable.
 - Scenario files from `infra/multi-region/scenarios/` are in `/scenarios/`.
-- ECS ignores the Dockerfile `HEALTHCHECK`. The master task definition has its own port check.
+- ECS tracks the essential master container. The coordination port closes after registration,
+  so it cannot serve as a liveness check while the master collects results.
 - The `multi-region-image` workflow builds the image on pull requests that change its inputs.
 
 ## Deploy with the Terraform CLI
