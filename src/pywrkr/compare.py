@@ -25,6 +25,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
 from pywrkr.exit_codes import EXIT_USAGE
+from pywrkr.markdown import code_span, inline_text
 
 logger = logging.getLogger(__name__)
 
@@ -1089,27 +1090,29 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
 
 def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
     heading = "### pywrkr baseline comparison"
-    print(f"{heading}: `{report.label}`\n" if report.label else f"{heading}\n", file=file)
+    print(f"{heading}: {code_span(report.label)}\n" if report.label else f"{heading}\n", file=file)
     if report.baseline_sources:
-        label = ", ".join(f"`{s}`" for s in report.baseline_sources)
+        label = ", ".join(code_span(s) for s in report.baseline_sources)
         if report.baseline_runs > 1:
             label = f"{label} (mean of {report.baseline_runs} runs)"
         print(f"Baseline: {label}\n", file=file)
     for warning in report.config_warnings:
-        print(f"> **Warning:** config differs — {warning}\n", file=file)
+        print(f"> **Warning:** config differs — {inline_text(warning)}\n", file=file)
     for note in report.baseline_notes:
-        print(f"> **Note:** {note}\n", file=file)
+        print(f"> **Note:** {inline_text(note)}\n", file=file)
 
     print("| Metric | Baseline | Current | Delta | Change |", file=file)
     print("| --- | ---: | ---: | ---: | ---: |", file=file)
     for row in _rows(report):
-        print("| " + " | ".join(row) + " |", file=file)
+        print("| " + " | ".join(inline_text(cell) for cell in row) + " |", file=file)
 
     if report.verdicts:
         print(file=file)
         for verdict in report.verdicts:
             mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
-            print(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}", file=file)
+            print(
+                f"- {mark} {code_span(verdict.rule.raw)} — {inline_text(verdict.reason)}", file=file
+            )
         print(file=file)
         if report.unevaluated:
             print(

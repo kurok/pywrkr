@@ -33,8 +33,8 @@ from pywrkr.compare import (
     step_metric_value,
 )
 from pywrkr.config import Threshold
+from pywrkr.markdown import code_span, inline_text
 from pywrkr.reporting import compare_threshold
-from pywrkr.terminal import safe_text
 
 __all__ = [
     "COMMENT_MARKER",
@@ -144,11 +144,6 @@ def endpoint_outcomes(
     return rows
 
 
-def _cell(text: str) -> str:
-    """Make *text* safe inside a markdown table cell."""
-    return text.replace("|", "\\|")
-
-
 def _endpoint_table_lines(results: dict) -> list[str]:
     """One row per endpoint of a ``--url-file`` result, with its own numbers."""
     endpoints = [e for e in (results.get("endpoints") or ()) if isinstance(e, dict)]
@@ -165,8 +160,8 @@ def _endpoint_table_lines(results: dict) -> list[str]:
     for position, endpoint in enumerate(endpoints, 1):
         index = endpoint.get("index") if isinstance(endpoint.get("index"), int) else position
         lines.append(
-            f"| {index} | {_cell(str(endpoint.get('method') or ''))} "
-            f"| `{_cell(str(endpoint.get('url') or ''))}` "
+            f"| {index} | {inline_text(endpoint.get('method') or '')} "
+            f"| {code_span(endpoint.get('url'), in_table=True)} "
             f"| {shown(endpoint, 'total_requests')} | {shown(endpoint, 'error_rate')} "
             f"| {shown(endpoint, 'p95')} | {shown(endpoint, 'rps')} |"
         )
@@ -189,7 +184,8 @@ def _endpoint_threshold_lines(
             )
             status = "✅ pass" if outcome.passed else "❌ **fail**"
             lines.append(
-                f"| `{_cell(label)}` | `{_cell(outcome.expression)}` | {actual} | {status} |"
+                f"| {code_span(label, in_table=True)} "
+                f"| {code_span(outcome.expression, in_table=True)} | {actual} | {status} |"
             )
             note = (
                 percentile_sample_note(outcome.threshold.metric)
@@ -308,18 +304,8 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
 
 
 def _inline_code(text: object, limit: int = 300) -> str:
-    """Render *text* as one markdown code span that cannot carry markup.
-
-    Inside a code span GitHub renders no HTML, links or mentions. Control
-    characters (CR, LF) are written out as visible escapes so the text cannot
-    start a new block, a backtick is replaced so it cannot end the span early,
-    and the text is cut to *limit* characters.
-    """
-    value = "" if text is None else str(text)
-    if not value:
-        return "`n/a`"
-    value = safe_text(value.replace("`", "'"), max_length=limit)
-    return f"`{value}`"
+    """Render *text* as one markdown code span of at most *limit* characters."""
+    return code_span(text, limit=limit)
 
 
 def _export_error_lines(results: dict) -> list[str]:
@@ -377,7 +363,7 @@ def _autofind_lines(results: dict) -> list[str]:
 
         lines.append(
             "| {users} | {rps} | {p50} | {p95} | {p99} | {err} | {verdict} |".format(
-                users=users,
+                users=inline_text(users),
                 rps=format_value(step.get("rps"), _RATE),
                 p50=_latency("p50"),
                 p95=_latency("p95"),
@@ -415,7 +401,7 @@ def render_markdown(
     lines: list[str] = []
     if include_marker:
         lines.append(COMMENT_MARKER)
-    lines.append(f"## {title}")
+    lines.append(f"## {inline_text(title)}")
     lines.append("")
 
     multi = results.get("mode") == "multi_url"
@@ -446,13 +432,13 @@ def render_markdown(
         # --autofind has no single run to summarise: a ramp of steps and a
         # verdict, not an empty metrics table with the pool size as the load.
         header = _autofind_header(results, target)
-        lines.append("`" + "` · `".join(str(d) for d in header) + "`")
+        lines.append(" · ".join(code_span(d) for d in header))
         lines.extend(_autofind_lines(results))
         lines.extend(_export_error_lines(results))
         return "\n".join(lines) + "\n"
 
     if descriptors:
-        lines.append("`" + "` · `".join(str(d) for d in descriptors) + "`")
+        lines.append(" · ".join(code_span(d) for d in descriptors))
         lines.append("")
 
     lines.append("| Metric | Value |")
@@ -482,7 +468,7 @@ def render_markdown(
             actual = (
                 "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
             )
-            lines.append(f"- {mark} `{outcome.expression}` — actual {actual}")
+            lines.append(f"- {mark} {code_span(outcome.expression)} — actual {actual}")
             step = outcome.threshold.step
             applies = step is None or isinstance((results.get("step_stats") or {}).get(step), dict)
             note = (
@@ -499,23 +485,23 @@ def render_markdown(
         lines.append("### Compared to baseline")
         lines.append("")
         if comparison.baseline_sources:
-            label = ", ".join(f"`{s}`" for s in comparison.baseline_sources)
+            label = ", ".join(code_span(s) for s in comparison.baseline_sources)
             if comparison.baseline_runs > 1:
                 label += f" (mean of {comparison.baseline_runs} runs)"
             lines.append(f"Baseline: {label}")
             lines.append("")
         for warning in comparison.config_warnings:
-            lines.append(f"> **Warning:** config differs — {warning}")
+            lines.append(f"> **Warning:** config differs — {inline_text(warning)}")
             lines.append("")
         for note in comparison.baseline_notes:
-            lines.append(f"> **Note:** {note}")
+            lines.append(f"> **Note:** {inline_text(note)}")
             lines.append("")
         lines.append("| Metric | Baseline | Current | Change |")
         lines.append("| --- | ---: | ---: | ---: |")
         for delta in comparison.metrics:
             pct = delta.delta_pct
             lines.append(
-                f"| {delta.metric} "
+                f"| {inline_text(delta.metric)} "
                 f"| {format_value(delta.baseline, delta.unit)} "
                 f"| {format_value(delta.current, delta.unit)} "
                 f"| {'-' if pct is None else f'{pct:+.2f}%'} |"
@@ -524,7 +510,9 @@ def render_markdown(
             lines.append("")
             for verdict in comparison.verdicts:
                 mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
-                lines.append(f"- {mark} `{verdict.rule.raw}` — {verdict.reason}")
+                lines.append(
+                    f"- {mark} {code_span(verdict.rule.raw)} — {inline_text(verdict.reason)}"
+                )
 
     lines.extend(_export_error_lines(results))
     final_line = _verdict_line(outcomes, comparison, endpoint_rows)
@@ -551,7 +539,7 @@ def _verdict_line(
         if failed:
             return (
                 f"**Failed:** {len(failed)} of {len(endpoint_rows)} endpoint(s) breached a "
-                f"threshold — {', '.join(f'`{label}`' for label in failed)}."
+                f"threshold — {', '.join(code_span(label) for label in failed)}."
             )
         if outcomes:
             return f"**Passed:** all checks green on {len(endpoint_rows)} endpoint(s)."
