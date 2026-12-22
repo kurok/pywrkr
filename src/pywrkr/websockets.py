@@ -349,7 +349,7 @@ async def _run_one_connection(
 
     started = time.monotonic()
     try:
-        async with guard_redirects(kwargs["headers"] or ()):
+        async with guard_redirects(kwargs["headers"] or (), stats):
             ws = await asyncio.wait_for(
                 session.ws_connect(url, **kwargs), timeout=config.timeout_sec
             )
@@ -776,7 +776,7 @@ async def execute_ws_step(
         # custom CA, whatever --ssl-verify / --ca-bundle said.
         ws_kwargs["ssl"] = ssl_context
     try:
-        async with guard_redirects(ws_kwargs["headers"] or ()):
+        async with guard_redirects(ws_kwargs["headers"] or (), stats):
             ws = await asyncio.wait_for(session.ws_connect(url, **ws_kwargs), timeout=timeout)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
         _record_handshake_failure(exc, stats, ws_stats)

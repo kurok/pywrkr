@@ -15,6 +15,7 @@
   "wire_bytes_responses": 1365,
   "encoding_unknown_responses": 0,
   "content_length_errors": 0,
+  "redirect_headers_withheld": 0,
   "extract_failures": 0,
   "template_errors": 0,
   "crashed_workers": 0,

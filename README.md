@@ -1916,9 +1916,10 @@ decides which host is under test. Custom headers (`-H`, scenario step headers an
 credential) follow a redirect only while the scheme, host and port stay those of the first request;
 from the first hop that changes one of them, `http` to `https` included, they are left off for the
 rest of the chain. `Content-Type` is always kept, cookies behave as the client library handles them,
-and a body that a `307` or `308` repeats is still sent to the new host. The Prometheus push
-(`--prom-remote-write`) never follows redirects, whatever the flag says: a Pushgateway behind a
-redirect makes the export fail (exit code 4), so give the final URL.
+and a body that a `307` or `308` repeats is still sent to the new host. The report counts the
+redirects that left the origin without the headers (`redirect_headers_withheld` in the JSON). The
+Prometheus push (`--prom-remote-write`) never follows redirects, whatever the flag says: a
+Pushgateway behind a redirect makes the export fail (exit code 4), so give the final URL.
 
 **Connection reuse:** When keep-alive is enabled (the default), most requests reuse existing connections. A reused connection records 0 for DNS/Connect/TLS, so those figures are averages over all sampled requests, and a phase no request measured shows `n/a`. The breakdown reports how many connections were new vs. reused.
 

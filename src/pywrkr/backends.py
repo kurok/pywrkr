@@ -632,6 +632,7 @@ class AiohttpSession(BackendSession):
         "_timeout",
         "_stats",
         "_follow_redirects",
+        "_redirect_stats",
     )
 
     def __init__(
@@ -641,11 +642,13 @@ class AiohttpSession(BackendSession):
         jar,
         stats: "WorkerStats | None" = None,
         follow_redirects: bool = False,
+        redirect_stats: "WorkerStats | None" = None,
     ) -> None:
         self._session = session
         self._ssl = ssl_verify
         self._jar = jar
         self._follow_redirects = follow_redirects
+        self._redirect_stats = redirect_stats
         # Only set when the run asked for a latency breakdown: finalizing one
         # needs the body-read to be over, which is here rather than in a trace
         # hook.
@@ -682,7 +685,11 @@ class AiohttpSession(BackendSession):
         read_body: bool = True,
     ) -> BackendResponse:
         # A followed redirect may leave the origin these headers are meant for.
-        guard = guard_redirects(headers) if self._follow_redirects else contextlib.nullcontext()
+        guard = (
+            guard_redirects(headers, self._redirect_stats)
+            if self._follow_redirects
+            else contextlib.nullcontext()
+        )
         async with (
             guard,
             self._session.request(
@@ -788,6 +795,7 @@ class AiohttpBackend(Backend):
             jar,
             stats if self._config.latency_breakdown else None,
             self._config.follow_redirects,
+            stats,
         )
 
     async def aclose(self) -> None:
@@ -953,7 +961,9 @@ class HttpxSession(BackendSession):
             try:
                 # Redirected requests carry the extensions, and so the chain, over.
                 extensions = (
-                    {HTTPX_CHAIN: RedirectChain(headers)} if self._client.follow_redirects else {}
+                    {HTTPX_CHAIN: RedirectChain(headers, self._stats)}
+                    if self._client.follow_redirects
+                    else {}
                 )
                 request = self._client.build_request(
                     method,

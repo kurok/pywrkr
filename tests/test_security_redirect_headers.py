@@ -9,13 +9,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 
 import aiohttp
 import pytest
 from aiohttp import web
 
 from pywrkr.backends import AiohttpBackend, HttpxBackend
-from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WebSocketConfig, WorkerStats
+from pywrkr.config import (
+    BenchmarkConfig,
+    Scenario,
+    ScenarioStep,
+    WebSocketConfig,
+    WorkerStats,
+    merge_stats,
+)
+from pywrkr.distributed import _deserialize_stats, _serialize_stats
 from pywrkr.websockets import WsStats, execute_ws_step, run_websocket_benchmark
 from pywrkr.workers import run_benchmark
 
@@ -320,3 +329,137 @@ def test_ws_scenario_step(cross):
             assert final.get(name) == (None if cross else value), name
 
     _run(body)
+
+
+# -- the withheld headers are visible in the results --------------------------
+
+NOTICE = "left the origin; custom headers were not sent there"
+VALUES = {
+    "X-Api-Key": "value-apikey-3f9a",
+    "Authorization": "Bearer value-token-81c2",
+    "User-Agent": "value-agent-55d0",
+}
+COOKIE = "sid=value-cookie-e47b"
+
+
+def _http1_httpx(monkeypatch) -> None:
+    """Let a whole --http2 run talk to the cleartext HTTP/1.1 test servers."""
+    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("h2")
+    real = httpx.AsyncHTTPTransport
+    monkeypatch.setattr(
+        httpx,
+        "AsyncHTTPTransport",
+        lambda **kwargs: real(**{**kwargs, "http1": True, "http2": False}),
+    )
+
+
+async def _report(kind: str, s: _Servers, location: str, tmp_path, headers) -> "BenchmarkConfig":
+    """Run three requests (or sockets) through a redirect with text and JSON output."""
+    ws = kind == "ws"
+    config = BenchmarkConfig(
+        url=s.to(location, scheme="ws" if ws else "http"),
+        headers=dict(headers),
+        cookies=[COOKIE] if headers else [],
+        follow_redirects=True,
+        http2=kind == "httpx",
+        num_requests=None if ws else 3,
+        duration=0.3 if ws else None,
+        connections=3 if ws else 1,
+        websocket=WebSocketConfig(messages=["hi"], expect_reply=True, message_interval=0.05)
+        if ws
+        else None,
+        json_output=str(tmp_path / "out.json"),
+    )
+    run = run_websocket_benchmark if ws else run_benchmark
+    await run(config, install_signal_handlers=False)
+    return config
+
+
+KINDS = ("aiohttp", "httpx", "ws")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_withheld_headers_are_reported_once(kind, tmp_path, monkeypatch, capsys, caplog):
+    if kind == "httpx":
+        _http1_httpx(monkeypatch)
+
+    async def body(s: _Servers) -> None:
+        await _report(kind, s, "http://B/end", tmp_path, VALUES)
+
+    _run(body)
+    out, err = capsys.readouterr()
+    (line,) = [line for line in out.splitlines() if NOTICE in line]
+    assert line.strip() == f"NOTE: 3 redirects {NOTICE}"
+    text = (tmp_path / "out.json").read_text()
+    assert json.loads(text)["redirect_headers_withheld"] == 3
+    for value in [*VALUES.values(), COOKIE]:
+        for output in (out, err, caplog.text, text):
+            assert value not in output
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "location,headers",
+    [("/end", VALUES), ("http://B/end", {})],
+    ids=["same-origin", "no-custom-headers"],
+)
+def test_no_notice_when_nothing_is_withheld(kind, location, headers, tmp_path, monkeypatch, capsys):
+    if kind == "httpx":
+        _http1_httpx(monkeypatch)
+
+    async def body(s: _Servers) -> None:
+        await _report(kind, s, location, tmp_path, headers)
+
+    _run(body)
+    out, _ = capsys.readouterr()
+    assert NOTICE not in out
+    assert json.loads((tmp_path / "out.json").read_text())["redirect_headers_withheld"] == 0
+
+
+@pytest.mark.parametrize("credential", [{"basic_auth": "user:test"}, {"cookies": [COOKIE]}])
+def test_a_header_the_library_drops_itself_is_still_counted(credential):
+    async def body(s: _Servers) -> None:
+        config = BenchmarkConfig(
+            url=s.to("http://B/end"),
+            follow_redirects=True,
+            num_requests=1,
+            connections=1,
+            _quiet=True,
+            **credential,
+        )
+        stats, _ = await run_benchmark(config, install_signal_handlers=False)
+        assert stats.redirect_headers_withheld == 1
+
+    _run(body)
+
+
+def test_scenario_ws_step_is_counted():
+    async def body(s: _Servers) -> None:
+        url = s.to("http://B/end", scheme="ws")
+        step = ScenarioStep(path=url, ws=url, send="hi", expect_message_contains="echo")
+        config = BenchmarkConfig(
+            url=s.url("A"),
+            scenario=Scenario(name="s", steps=[step]),
+            headers={"X-Api-Key": "test-key"},
+            follow_redirects=True,
+            num_requests=1,
+            connections=1,
+            _quiet=True,
+        )
+        stats, _ = await run_benchmark(config, install_signal_handlers=False)
+        assert stats.redirect_headers_withheld == 1
+
+    _run(body)
+
+
+def test_count_survives_merge_and_the_worker_protocol():
+    stats = WorkerStats(redirect_headers_withheld=2)
+    wire = json.loads(json.dumps(_serialize_stats(stats)))
+    assert _deserialize_stats(wire).redirect_headers_withheld == 2
+    assert merge_stats([stats, _deserialize_stats(wire)]).redirect_headers_withheld == 4
+    # A worker that predates the field.
+    del wire["redirect_headers_withheld"]
+    assert _deserialize_stats(wire).redirect_headers_withheld == 0
+    with pytest.raises(ValueError, match="redirect_headers_withheld"):
+        _deserialize_stats({**wire, "redirect_headers_withheld": -1})

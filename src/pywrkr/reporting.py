@@ -1167,6 +1167,9 @@ def build_results_dict(
         # unknown, not uncompressed.
         "encoding_unknown_responses": stats.encoding_unknown_responses,
         "content_length_errors": stats.content_length_errors,
+        # Redirects to another origin, followed without the caller's headers
+        # (#536). Always present; 0 without --follow-redirects.
+        "redirect_headers_withheld": stats.redirect_headers_withheld,
         # Scenario correlation counters (always present so CI consumers can rely
         # on the key; 0 for non-scenario runs).
         "extract_failures": stats.extract_failures,
@@ -1758,6 +1761,7 @@ def _run_details_html(
         ("Content-Len Errs", "content_length_errors"),
         ("Extract Failures", "extract_failures"),
         ("Template Errors", "template_errors"),
+        ("Redirects Without Headers", "redirect_headers_withheld"),
     ):
         if results.get(key):
             rows.append((label, f"{results[key]:,}"))
@@ -3145,6 +3149,13 @@ def _print_console_results(
         print(f"  Extract Failures:  {stats.extract_failures:,}", file=out)
     if stats.template_errors:
         print(f"  Template Errors:   {stats.template_errors:,}", file=out)
+    if stats.redirect_headers_withheld:
+        count = stats.redirect_headers_withheld
+        print(
+            f"  NOTE: {count:,} redirect{'s' if count != 1 else ''} left the origin; "
+            "custom headers were not sent there",
+            file=out,
+        )
     print(f"  Requests/sec:      {rps:,.2f}", file=out)
     verdict: RateVerdict | None = None
     if config.rate is not None:

@@ -7,6 +7,9 @@ httpx only ``Authorization`` and ``Cookie``. The hooks here run before every hop
 and, once a hop leaves the scheme, host or port of the first request, remove the
 caller's headers for the rest of the chain. Cookies are left to the library.
 
+Each redirect that leaves the origin this way is counted in
+``WorkerStats.redirect_headers_withheld``, so the report can say so.
+
 The library still follows the redirect itself, so methods, bodies, hop limits
 and latency timing are unchanged.
 """
@@ -19,6 +22,8 @@ from contextvars import ContextVar
 
 import aiohttp
 from aiohttp.http import SERVER_SOFTWARE
+
+from pywrkr.config import WorkerStats
 
 # Never removed: Cookie (the library decides), and what frames the request and
 # the WebSocket handshake. Content-Type describes a body that 307/308 sends again.
@@ -49,10 +54,11 @@ HTTPX_CHAIN = "pywrkr_redirect_chain"
 class RedirectChain:
     """One request and the redirects it leads to."""
 
-    __slots__ = ("_names", "_origin", "_left")
+    __slots__ = ("_names", "_stats", "_origin", "_left")
 
-    def __init__(self, names: Iterable[str]) -> None:
+    def __init__(self, names: Iterable[str], stats: "WorkerStats | None" = None) -> None:
         self._names = tuple(names)
+        self._stats = stats
         self._origin: "tuple | None" = None
         self._left = False
 
@@ -72,9 +78,17 @@ class RedirectChain:
             self._origin = origin
             return
         # Once left, stays off: the other host picks the URL it sends us back to.
-        self._left = self._left or origin != self._origin
         if not self._left:
-            return
+            if origin == self._origin:
+                return
+            self._left = True
+            # Judged by what the caller sent, not by what is still in *headers*:
+            # the library has already dropped Authorization and Cookie itself.
+            withheld = any(
+                name.lower() == "cookie" or name.lower() not in _KEPT for name in self._names
+            )
+            if withheld and self._stats is not None:
+                self._stats.redirect_headers_withheld += 1
         for name in self._names:
             lowered = name.lower()
             if lowered in _KEPT or name not in headers:
@@ -95,9 +109,11 @@ _chain: "ContextVar[RedirectChain | None]" = ContextVar("pywrkr_redirect_chain",
 
 
 @contextlib.asynccontextmanager
-async def guard_redirects(header_names: Iterable[str]) -> AsyncIterator[None]:
+async def guard_redirects(
+    header_names: Iterable[str], stats: "WorkerStats | None" = None
+) -> AsyncIterator[None]:
     """Mark *header_names* as custom for the aiohttp request made inside."""
-    token = _chain.set(RedirectChain(header_names))
+    token = _chain.set(RedirectChain(header_names, stats))
     try:
         yield
     finally:

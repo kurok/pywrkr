@@ -736,6 +736,8 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "total_bytes": stats.total_bytes,
         "errors": stats.errors,
         "content_length_errors": stats.content_length_errors,
+        # Additive: absent from older workers, which followed with the headers.
+        "redirect_headers_withheld": stats.redirect_headers_withheld,
         "extract_failures": stats.extract_failures,
         "template_errors": stats.template_errors,
         # Additive: absent from older workers, whose crashes then stay unknown (0).
@@ -920,6 +922,9 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.errors = int(_non_negative("errors", data.get("errors", 0)))
     ws.content_length_errors = int(
         _non_negative("content_length_errors", data.get("content_length_errors", 0))
+    )
+    ws.redirect_headers_withheld = int(
+        _non_negative("redirect_headers_withheld", data.get("redirect_headers_withheld", 0))
     )
     ws.extract_failures = int(_non_negative("extract_failures", data.get("extract_failures", 0)))
     ws.template_errors = int(_non_negative("template_errors", data.get("template_errors", 0)))
