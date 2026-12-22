@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
@@ -257,14 +258,16 @@ def _make_redirect_handler():
             old = urlparse(req.full_url).scheme
             new = urlparse(newurl).scheme.lower()
             if new not in ("http", "https"):
-                raise SpecError(
-                    f"{loggable_url(req.full_url)}: redirect to an unsupported scheme {new!r}"
-                )
-            if old == "https" and new == "http":
-                raise SpecError(
-                    f"{loggable_url(req.full_url)}: redirect from https to http refused"
-                )
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+                reason = f"redirect to an unsupported scheme {new!r}"
+            elif old == "https" and new == "http":
+                reason = "redirect from https to http refused"
+            else:
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+            # urllib only handles the response after redirect_request returns.
+            with suppress(OSError):
+                fp.close()
+            raise SpecError(f"{loggable_url(req.full_url)}: {reason}")
 
     return _SpecRedirectHandler
 

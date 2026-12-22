@@ -439,15 +439,19 @@ def test_master_reports_finished_workers_when_interrupted(tmp_path) -> None:
 
     async def fake_worker(finish_run: bool) -> None:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        await _recv_msg(reader)  # the config
-        if finish_run:
-            stats = WorkerStats()
-            stats.total_requests = 42
-            await _send_msg(
-                writer, {"type": "result", "stats": _serialize_stats(stats), "duration": 1.0}
-            )
-        else:
-            await asyncio.sleep(30)  # still running when the signal lands
+        try:
+            await _recv_msg(reader)  # the config
+            if finish_run:
+                stats = WorkerStats()
+                stats.total_requests = 42
+                await _send_msg(
+                    writer, {"type": "result", "stats": _serialize_stats(stats), "duration": 1.0}
+                )
+            else:
+                await asyncio.sleep(30)  # still running when the signal lands
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
     async def go():
         interrupt = Interrupt()
@@ -458,14 +462,15 @@ def test_master_reports_finished_workers_when_interrupted(tmp_path) -> None:
         )
         await ready.wait()
         workers = [asyncio.create_task(fake_worker(f)) for f in (True, False)]
-        await asyncio.sleep(1.0)
-        interrupt.handle_signal()
-        with patch("sys.stdout", new_callable=StringIO):
-            result = await asyncio.wait_for(master, 10)
-        for w in workers:
-            w.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        return result
+        try:
+            await asyncio.sleep(1.0)
+            interrupt.handle_signal()
+            with patch("sys.stdout", new_callable=StringIO):
+                return await asyncio.wait_for(master, 10)
+        finally:
+            for w in workers:
+                w.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     # The silent worker never answers the stop; do not wait the full grace for it.
     with patch("pywrkr.distributed.WORKER_STOP_GRACE_SECONDS", 0.5):

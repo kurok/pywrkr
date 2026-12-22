@@ -1081,8 +1081,14 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
         shard.start()
         self.addCleanup(shard.stop)
         task, port = await self._master(expect=2, interrupt=interrupt)
-        conns = [await asyncio.open_connection("127.0.0.1", port) for _ in range(2)]
-        (first, _), (second, _) = conns
+        readers = []
+        for _ in range(2):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            # Cleanups run in reverse order, including when the test fails.
+            self.addAsyncCleanup(writer.wait_closed)
+            self.addCleanup(writer.close)
+            readers.append(reader)
+        first, second = readers
         _, code = await self._finish(task)
         # Only the worker that was sent a config gets the stop; the other just sees EOF.
         self.assertEqual((await _recv_msg(first))["type"], "config")
