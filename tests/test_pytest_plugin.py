@@ -81,10 +81,10 @@ class TestResolveTarget(unittest.TestCase):
 class TestJsonFilename(unittest.TestCase):
     def test_a_node_id_becomes_a_safe_filename(self):
         self.assertEqual(
-            json_filename(
-                "tests/test_perf.py::test_health"
-            ).startswith("tests-test_perf.py-test_health-"),
-            True
+            json_filename("tests/test_perf.py::test_health").startswith(
+                "tests-test_perf.py-test_health-"
+            ),
+            True,
         )
 
     def test_parametrised_ids_stay_distinct(self):
