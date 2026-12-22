@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The target rate of a `csv` or `step` traffic profile is exact, so `--fail-on-rate` and the shortfall warning use the load that the profile asks for. A short burst in a long run could be missed, which turned the check off, and a run that met a `step` profile exactly could fail a 100% floor. **Behaviour change:** a run that passed because its burst was missed can now fail. (#656)
 - A flat-rate run that ends because `num_requests` is reached is judged over the time it was sending, not over the whole `duration`. From Python, `num_requests=2, rate=5` was compared with the default duration of 10 seconds and failed `fail_on_rate`. (#655)
 - Both Terraform stacks and the single-region Jenkins pipeline refuse a negative `rate`. The master command leaves out `--rate` for such a value, so the load test ran without a limit. Only 0 means unlimited. (#651)
+- A test that asks for `pywrkr_bench` with `request.getfixturevalue()` is skipped without `--pywrkr-run`, like every other benchmark. It started real load in a normal test run. (#668)
 
 ## [6.0.0] - 2026-12-22
 

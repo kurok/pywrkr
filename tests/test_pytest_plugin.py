@@ -711,3 +711,32 @@ class TestPercentilesAccessor(unittest.TestCase):
         pct = Percentiles({})
         self.assertEqual((pct.p50, pct.p95, pct.p99), (0.0, 0.0, 0.0))
         self.assertEqual(format_summary([record(data={"percentiles": {}})])[2].count("0.00ms"), 3)
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_dynamic_fixture_lookup_requires_opt_in(pytester, opt_in):
+    pytester.makepyfile(
+        """
+        from pathlib import Path
+        from pywrkr.api import Result
+        from pywrkr.config import WorkerStats
+
+        def test_dynamic(request, monkeypatch):
+            def run(target, **kwargs):
+                with Path("calls").open("a") as calls:
+                    print(target, file=calls)
+                return Result(_data={"total_requests": 1, "total_errors": 0},
+                              stats=WorkerStats(), thresholds=())
+
+            monkeypatch.setattr("pywrkr.api.run", run)
+            request.getfixturevalue("pywrkr_bench")("http://localhost/")
+        """
+    )
+    result = pytester.runpytest(*(["--pywrkr-run"] if opt_in else []))
+    calls = pytester.path / "calls"
+    if opt_in:
+        result.assert_outcomes(passed=1)
+        assert calls.read_text().splitlines() == ["http://localhost/"]
+    else:
+        result.assert_outcomes(skipped=1)
+        assert not calls.exists()
