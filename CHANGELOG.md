@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-22
+
+A correctness release: settings that were silently ignored now work or are refused, distributed runs evaluate every scenario assertion, scenario steps run as the file describes them, the Terraform stacks and Jenkins pipelines start valid runs and report the real verdict, and the documentation is rewritten.
+
+Check before upgrading: many entries are marked **Behaviour change**. Commands with options that had no effect exit with 64 (mostly with `--autofind`, `ws://` targets and `--ws-*` options). In scenarios, `think_time: 0` means no pause, a 4xx or 5xx status that `assert_status` expects is not an error, and a file that could not work is refused at load. Upgrade the master and all workers together: a worker from an older version can have its result discarded.
+
 ### Changed
 
 - The documentation is rewritten and checked against the code. The README is a short overview, the reference is in `docs/` (command line, load modes, scenarios, importing, protocols, distributed mode, output, observability, CI, Python API, architecture), and the infrastructure guides are shorter. The tests that kept the README in step with the command line, the Action outputs and the image extras now check `docs/`.
