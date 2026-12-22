@@ -7,6 +7,7 @@ import bisect
 import csv
 import math
 import time
+from collections.abc import Iterable
 
 # ---------------------------------------------------------------------------
 # Traffic profiles -- advanced traffic shaping
@@ -61,10 +62,8 @@ class TrafficProfile:
     ) -> float:
         """Mean rate over the first *window* seconds of a run of *duration*.
 
-        The rate is integrated with the midpoint rule on *steps* slices, which
-        is exact for a linear segment and off by well under a tenth of a percent
-        across the jumps of the stepped profiles. Profiles with periodic jumps
-        override this with a closed form.
+        Smooth profiles use the midpoint rule on *steps* slices. Profiles with
+        jumps can instead integrate each segment or use a closed form.
         """
         if window <= 0:
             return self.rate_at(0.0, duration, base_rate)
@@ -72,6 +71,22 @@ class TrafficProfile:
         for i in range(steps):
             total += self.rate_at((i + 0.5) * window / steps, duration, base_rate)
         return total / steps
+
+    def _average_segments(
+        self, window: float, duration: float, base_rate: float, edges: Iterable[float]
+    ) -> float:
+        """Integrate linear segments at their midpoints, away from either jump."""
+        if window <= 0:
+            return self.rate_at(0.0, duration, base_rate)
+        total = left = 0.0
+        for right in edges:
+            if right >= window:
+                break
+            if right > left:  # ignore duplicate timestamps and points before t=0
+                total += (right - left) * self.rate_at((left + right) / 2, duration, base_rate)
+                left = right
+        total += (window - left) * self.rate_at((left + window) / 2, duration, base_rate)
+        return total / window
 
 
 _EDGE_EPS = 1e-9
@@ -161,6 +176,13 @@ class StepProfile(TrafficProfile):
             return None
         nxt = _next_multiple(elapsed, duration / len(self.levels))
         return nxt if nxt < duration - _EDGE_EPS else None
+
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        n = len(self.levels)
+        edges = (duration * (i / n) for i in range(1, n))
+        return self._average_segments(window, duration, base_rate, edges)
 
     def describe(self) -> str:
         return f"step (levels={','.join(f'{lv:.0f}' for lv in self.levels)})"
@@ -505,6 +527,11 @@ class CsvProfile(TrafficProfile):
     def next_breakpoint(self, elapsed: float, duration: float) -> "float | None":
         i = bisect.bisect_right(self._times, elapsed + _EDGE_EPS)
         return self._times[i] if i < len(self._times) else None
+
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        return self._average_segments(window, duration, base_rate, self._times)
 
     def describe(self) -> str:
         mode = "multiplier" if self._is_multiplier else "absolute RPS"
