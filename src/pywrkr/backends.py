@@ -588,6 +588,12 @@ def finalize_breakdown(stats: WorkerStats, ctx: dict, read_body: bool) -> None:
     connect_total = 0.0
     if ctx.get("conn_start") is not None and ctx.get("conn_end") is not None:
         connect_total = ctx["conn_end"] - ctx["conn_start"]
+        # aiohttp resolves the host inside connection creation. Only remove
+        # the intersection, since the trace may span more than one hop.
+        if dns > 0:
+            overlap_start = max(ctx["conn_start"], ctx["dns_start"])
+            overlap_end = min(ctx["conn_end"], ctx["dns_end"])
+            connect_total -= max(overlap_end - overlap_start, 0.0)
 
     # NOTE: TLS time is an *estimate*.  aiohttp's connection_create
     # callback spans TCP+TLS combined and does not provide a separate
