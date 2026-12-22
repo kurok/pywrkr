@@ -36,7 +36,7 @@ from pywrkr.multi_baseline import (
     save_multi_url_baseline,
 )
 from pywrkr.multi_url import MultiUrlResult, UrlEntry, run_multi_url
-from pywrkr.reporting import build_multi_url_json
+from pywrkr.reporting import OutputWriteError, build_multi_url_json, parse_threshold
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -813,38 +813,48 @@ class TestBaselineWriteOrder:
         assert "Baseline written to:" not in proc.stdout
         assert f"Baseline not saved to {baseline}:" in proc.stderr
 
-    def test_html_write_failure_preserves_baseline_after_threshold_breach(self, target, tmp_path):
-        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+    def test_html_write_failure_preserves_baseline_after_threshold_breach(
+        self, target, tmp_path, capsys
+    ):
+        entries = [UrlEntry(f"{target.base}/a"), UrlEntry(f"{target.base}/b")]
         baseline = tmp_path / "baseline.json"
         baseline.write_bytes(b"prior baseline")
         report_dir = tmp_path / "report-dir"
         report_dir.mkdir()
-
-        proc = run_multi(
-            urls,
-            "--threshold",
-            "p95 < 0ms",
-            "--save-baseline",
-            str(baseline),
-            "--html-report",
-            str(report_dir),
+        config = BenchmarkConfig(
+            url=entries[0].url,
+            num_requests=20,
+            connections=2,
+            thresholds=[parse_threshold("p95 < 0ms")],
+            save_baseline=str(baseline),
+            html_report=str(report_dir),
         )
 
-        assert proc.returncode == 2, proc.stdout + proc.stderr
-        assert "cannot write HTML report" in proc.stderr
-        assert baseline.read_bytes() == b"prior baseline"
-        assert f"Baseline not saved to {baseline}:" in proc.stderr
+        results = asyncio.run(run_multi_url(entries, config))
 
-    def test_baseline_write_failure_updates_json_exit_codes(self, target, tmp_path):
-        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+        assert [result.exit_code for result in results] == [2, 2]
+        assert baseline.read_bytes() == b"prior baseline"
+        err = capsys.readouterr().err
+        assert "cannot write HTML report" in err
+        assert f"Baseline not saved to {baseline}:" in err
+
+    def test_baseline_write_failure_updates_json_exit_codes(self, target, tmp_path, capsys):
+        entries = [UrlEntry(f"{target.base}/a"), UrlEntry(f"{target.base}/b")]
         baseline_dir = tmp_path / "baseline"
         baseline_dir.mkdir()
         report = tmp_path / "report.json"
+        config = BenchmarkConfig(
+            url=entries[0].url,
+            num_requests=20,
+            connections=2,
+            save_baseline=str(baseline_dir),
+            json_output=str(report),
+        )
 
-        proc = run_multi(urls, "--save-baseline", str(baseline_dir), "--json", str(report))
+        results = asyncio.run(run_multi_url(entries, config))
 
-        assert proc.returncode == 1, proc.stdout + proc.stderr
-        assert "could not write baseline" in proc.stderr
+        assert [result.exit_code for result in results] == [0, 1]
+        assert "could not write baseline" in capsys.readouterr().err
         result = json.loads(report.read_text())
         assert result["exit_code"] == 1
         assert [endpoint["exit_code"] for endpoint in result["endpoints"]] == [0, 1]
@@ -860,25 +870,36 @@ class TestBaselineWriteOrder:
         assert proc.returncode == 1, proc.stdout + proc.stderr
         assert proc.stdout.count('"mode": "multi_url"') == 1
 
-    def test_comparison_verdict_reaches_both_outputs(self, tmp_path, saved):
+    @pytest.mark.parametrize("report_failure", [False, True], ids=["written", "unwritable"])
+    def test_comparison_verdict_survives_report_writes(self, tmp_path, saved, report_failure):
         baseline, lines = saved
         skew_p95(baseline, {"/a": HUGE_P95, "/b": TINY_P95, "/c": HUGE_P95})
         new = tmp_path / "new-baseline.json"
         report = tmp_path / "report.json"
-
-        proc = run_multi(
-            urls_file(tmp_path, lines),
-            "--baseline",
-            str(baseline),
-            "--fail-on",
-            REGRESS_RULE,
-            "--save-baseline",
-            str(new),
-            "--json",
-            str(report),
+        if report_failure:
+            report.mkdir()
+            new.write_bytes(b"prior baseline")
+        config = BenchmarkConfig(
+            url=lines[0],
+            num_requests=20,
+            connections=2,
+            baseline=str(baseline),
+            fail_on=[parse_fail_on(REGRESS_RULE)],
+            save_baseline=str(new),
+            json_output=str(report),
         )
 
-        assert proc.returncode == 3, proc.stdout + proc.stderr
+        entries = [UrlEntry(url) for url in lines]
+        if report_failure:
+            with pytest.raises(OutputWriteError, match="JSON results") as exc:
+                asyncio.run(run_multi_url(entries, config))
+            assert [result.exit_code for result in exc.value.result] == [0, 3, 0]
+            assert new.read_bytes() == b"prior baseline"
+            return
+
+        results = asyncio.run(run_multi_url(entries, config))
+
+        assert [result.exit_code for result in results] == [0, 3, 0]
         result = json.loads(report.read_text())
         assert [endpoint["exit_code"] for endpoint in result["endpoints"]] == [0, 3, 0]
         assert result["exit_code"] == 3
