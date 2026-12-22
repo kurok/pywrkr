@@ -173,6 +173,28 @@ class TestResultShape(unittest.TestCase):
 class TestVerdictMatrix(unittest.TestCase):
     """`passed` is thresholds-only; `exit_code` is the CLI's overall verdict."""
 
+    def test_rate_floor_and_threshold_precedence(self):
+        from pywrkr.reporting import parse_threshold
+
+        for floor, breach, code in (
+            (None, False, 0),
+            (40, False, 0),
+            (90, False, 1),
+            (90, True, 2),
+        ):
+            with self.subTest(floor=floor, breach=breach):
+                config = pywrkr.Config(
+                    url="http://127.0.0.1/",
+                    duration=1,
+                    rate=100,
+                    fail_on_rate=floor,
+                    thresholds=[parse_threshold("rps >= 60")] if breach else [],
+                )
+                result = build_result(pywrkr.WorkerStats(total_requests=50), config, 1)
+                self.assertEqual(result.to_dict()["rate_verdict"]["floor_failed"], floor == 90)
+                self.assertEqual(result.passed, not breach)
+                self.assertEqual(result.exit_code, code)
+
     def test_verdicts_across_outcomes(self):
         breach = (ThresholdVerdict("p95 < 1ms", "p95", 0.5, False),)
         cases = [
@@ -196,6 +218,18 @@ class TestVerdictMatrix(unittest.TestCase):
 
 
 class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
+    async def test_user_mode_rejects_a_request_count_before_dispatch(self):
+        url = "http://127.0.0.1:1/"
+        for duration in (None, 0.2):
+            options = dict(users=1, num_requests=1, duration=duration)
+            for target, kwargs in ((url, options), (pywrkr.Config(url=url, **options), {})):
+                with self.subTest(duration=duration, prebuilt=not kwargs):
+                    with patch("pywrkr.api.run_user_simulation", new_callable=AsyncMock) as runner:
+                        runner.side_effect = AssertionError("started an unbounded user run")
+                        with self.assertRaisesRegex(ValueError, "users.*num_requests"):
+                            await pywrkr.arun(target, **kwargs)
+                        runner.assert_not_awaited()
+
     async def test_rejects_a_non_url_target(self):
         for bad in (None, 42):
             with self.assertRaises(TypeError, msg=repr(bad)):

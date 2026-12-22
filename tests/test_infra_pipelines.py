@@ -67,6 +67,18 @@ def test_helper_writes_a_failing_code_when_there_are_no_results(tmp_path):
     assert not (tmp_path / "results.json").exists()
 
 
+def test_multi_region_master_liveness_does_not_require_a_registration_listener():
+    # After the last worker registers, the master closes the listener and
+    # collects results over the existing connections. ECS tracks its process.
+    task = _MODULES[1].read_text().split('resource "aws_ecs_task_definition" "master"')[1]
+    container = task.split("container_definitions", 1)[1].split("\n  ])", 1)[0]
+    assert re.search(r"\bessential\s*=\s*true\b", container)
+    assert re.search(r"\bcontainerPort\s*=\s*var\.coordination_port", container)
+    probe = re.search(r"\bhealthCheck\s*=\s*\{(.*?)\n\s*\}", container, re.S)
+    if probe:
+        assert "coordination_port" not in probe.group(1) and "9220" not in probe.group(1)
+
+
 @pytest.mark.parametrize("module", _MODULES, ids=["single", "multi"])
 def test_master_always_gets_the_url_and_a_large_enough_pool(module):
     text = module.read_text()
@@ -147,6 +159,23 @@ def test_multi_region_repository_exists_before_the_push():
     ]
     positions = [text.index(marker) for marker in order]
     assert positions == sorted(positions)
+
+
+def test_multi_region_rate_is_a_shared_regional_budget():
+    from pywrkr.distributed import _shard_config_load
+
+    master = _MODULES[1]
+    terraform = _INFRA / "multi-region" / "terraform"
+    rate_input = next(line for line in _MULTI.read_text().splitlines() if "name: 'RATE'" in line)
+    assert "per region" in rate_input.lower()
+    for inputs in (terraform / "variables.tf", master.with_name("variables.tf")):
+        rate = inputs.read_text().split('variable "rate" {', 1)[1].split("}", 1)[0]
+        assert "per region" in rate.lower()
+    assert re.search(r'\["--rate",\s*tostring\(var\.rate\)\]', master.read_text())
+    for count, share in ((1, 90), (3, 30)):
+        rates = [_shard_config_load({"rate": 90}, i, count)["rate"] for i in range(count)]
+        assert rates == [share] * count
+        assert sum(rates) == 90
 
 
 def test_multi_region_unknown_exit_code_is_not_a_pass():

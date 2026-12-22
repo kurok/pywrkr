@@ -1451,6 +1451,8 @@ def _validate_step_templates(
         where = f"Step {i} ({step.name or default_step_name(step.method, step.path)})"
         check(step.path, where)
         for header_name, header_value in step.headers.items():
+            if not isinstance(header_name, str) or not isinstance(header_value, str):
+                raise ValueError(f"{where}: 'headers' names and values must be strings")
             check(header_name, where)
             check(header_value, where)
         walk(step.body, where)
