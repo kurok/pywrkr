@@ -185,6 +185,12 @@ def _parse_json_rules(raw: object, where: str) -> tuple[JsonAssertion, ...]:
                 f"{where} assert_json {expr!r}: expected value must be a scalar or "
                 f'"{ANY_VALUE}", got {type(expected).__name__}'
             )
+        if expected is not None and not isinstance(expected, (str, int, float)):
+            # YAML reads an unquoted 2026-12-22 as a date, which JSON does not have.
+            raise ValueError(
+                f"{where} assert_json {expr!r}: write {str(expected)!r} in quotes; "
+                f"unquoted, YAML reads it as a {type(expected).__name__}"
+            )
         try:
             path = parse_json_path(expr)
         except ValueError as exc:

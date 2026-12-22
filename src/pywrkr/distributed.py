@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from pywrkr.assertions import StepAssertions, parse_step_assertions
 from pywrkr.backends import HTTP2_INSTALL_HINT, check_ca_bundle, http2_available
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
@@ -399,6 +400,32 @@ def _deserialize_threshold(data: dict) -> Threshold:
     )
 
 
+def _serialize_assertions(rules: StepAssertions) -> dict:
+    """The rules beyond status and body text, in their scenario-file shape.
+
+    The worker recompiles them, as it does extractors. Rules that are not set
+    are left out.
+    """
+    result: dict = {}
+    if rules.body_regex is not None:
+        result["assert_body_regex"] = rules.body_regex.pattern
+    if rules.json_rules:
+        result["assert_json"] = {rule.expr: rule.expected for rule in rules.json_rules}
+    if rules.header_rules:
+        result["assert_header"] = {
+            rule.name: {"regex": rule.pattern.pattern} if rule.pattern else rule.expected
+            for rule in rules.header_rules
+        }
+    if rules.max_latency is not None:
+        result["assert_max_latency"] = rules.max_latency
+    return result
+
+
+def _needs_assertion_support(scenario: Scenario | None) -> bool:
+    """Whether a worker from before #588 would silently skip some of the rules."""
+    return scenario is not None and any(_serialize_assertions(s.assertions) for s in scenario.steps)
+
+
 def _serialize_scenario_step(step: ScenarioStep) -> dict:
     return {
         "path": step.path,
@@ -407,6 +434,7 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
         "headers": dict(step.headers),
         "assert_status": step.assert_status,
         "assert_body_contains": step.assert_body_contains,
+        **_serialize_assertions(step.assertions),
         "think_time": step.think_time,
         "name": step.name,
         # Extractors travel in their scenario-file shape ({"json": "$.token"});
@@ -436,6 +464,7 @@ def _deserialize_scenario_step(data: dict) -> ScenarioStep:
             data.get("extract"),
             f"Step {step_label}",
         ),
+        assertions=parse_step_assertions(data, f"Step {step_label}"),
         ws=data.get("ws"),
         send=data.get("send"),
         expect_message_contains=data.get("expect_message_contains"),
@@ -2037,6 +2066,7 @@ async def run_master(
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
         all_have_ws = True
+        needs_assertions = _needs_assertion_support(config.scenario)
         worker_durations: list[float] = []
         # Workers whose own result says a signal cut their run short.
         interrupted_workers: set[int] = set()
@@ -2073,6 +2103,17 @@ async def run_master(
                     # quietly had fewer nodes than asked for.
                     logger.error(
                         "  Worker %s refused the run: %s", idx, _peer_repr(msg.get("error"), 500)
+                    )
+                elif (
+                    msg.get("type") == "result"
+                    and needs_assertions
+                    and msg.get("assertions_evaluated") is not True
+                ):
+                    # Merged, its unchecked responses would count as successes.
+                    logger.error(
+                        "  Worker %s: result discarded: it did not evaluate the scenario's "
+                        "assertions (an older version?). Upgrade it to the master's version.",
+                        idx,
                     )
                 elif msg.get("type") == "result":
                     try:
@@ -2837,6 +2878,8 @@ async def run_worker_node(
             "stats": _serialize_stats(stats),
             "duration": run_duration,
             "interrupted": cut,
+            # Tells the master that every assert_* rule was evaluated (#588).
+            "assertions_evaluated": True,
         }
         try:
             await asyncio.wait_for(

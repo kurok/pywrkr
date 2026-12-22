@@ -133,6 +133,11 @@ The `tags` in JSON output, and in exported metrics, include `workers_reported` a
 `workers_expected`. A worker from an older version sends no WebSocket statistics. The master then
 logs a warning and leaves the `websocket` section out.
 
+Workers evaluate every `assert_*` rule of a scenario. A worker from an older version skips
+`assert_json`, `assert_header`, `assert_body_regex` and `assert_max_latency`. If the scenario uses
+one of these, the master discards that worker's result with an error, and the run is a
+[partial run](#partial-runs).
+
 ### Throughput timeline
 
 Each worker counts completed requests per second from its own start and sends the list
