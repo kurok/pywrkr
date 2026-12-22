@@ -142,26 +142,37 @@ async def _drain_reply(
     ws: "aiohttp.ClientWebSocketResponse[Any]",
     stats: WorkerStats,
     ws_stats: WsStats,
-    timeout: float,
+    ws_config: "WebSocketConfig",
+    stop: asyncio.Event,
 ) -> "float | None":
-    """Wait for one message, returning the seconds it took, or None on failure."""
+    """Time one reply, keeping at most one message outstanding even after timeout."""
     started = time.monotonic()
+    reader = asyncio.create_task(ws.receive())
     try:
-        msg = await asyncio.wait_for(ws.receive(), timeout=timeout)
-    except asyncio.TimeoutError:
-        ws_stats.reply_timeouts += 1
-        stats.errors += 1
-        stats.error_types["ws_reply_timeout"] += 1
-        return None
-    elapsed = time.monotonic() - started
-    if not _account_message(msg, stats, ws_stats):
-        return None
-    return elapsed
+        done, _ = await asyncio.wait({reader}, timeout=ws_config.reply_timeout)
+        if not done:
+            ws_stats.reply_timeouts += 1
+            stats.errors += 1
+            stats.error_types["ws_reply_timeout"] += 1
+            # This message still owns the next reply. Wait for it before
+            # sending again, but never include the late frame in RTT samples.
+            await _first_of(stop.wait(), reader)
+            if reader.done() and _account_message(reader.result(), stats, ws_stats):
+                ws_stats.unexpected_replies += 1
+            return None
+        elapsed = time.monotonic() - started
+        if not _account_message(reader.result(), stats, ws_stats):
+            return None
+        return elapsed
+    finally:
+        if not reader.done():
+            # Cancelling receive() stamps even a clean close as abnormal.
+            # Wake the reader with a close frame on stop or cancellation.
+            await _close_socket(ws, ws_stats, ws_config.close_timeout)
+            await _drain_reader(reader, ws_config.close_timeout)
 
 
-#: How long to look for an already-buffered frame when resynchronising after a
-#: reply timeout. Long enough that a frame sitting in the read buffer is seen,
-#: short enough that an empty buffer costs nothing.
+#: How long to look for an already-buffered close frame after a send failure.
 _RESYNC_POLL_SECONDS = 0.01
 
 
@@ -172,8 +183,8 @@ async def _drain_buffered(
 ) -> int:
     """Consume every frame already waiting, returning how many. -1 if the socket ended.
 
-    These are replies to messages whose own wait already timed out. Timing them
-    against the message just sent is what skewed every later RTT toward zero.
+    A peer close can also cause a send failure. Check for its close frame
+    so the same failure is not charged twice.
     """
     drained = 0
     while True:
@@ -474,9 +485,6 @@ async def _send_loop(
     if run_start is None:
         run_start = time.monotonic()
     index = 0
-    # Set by a reply timeout. While it holds, whatever arrives belongs to an
-    # earlier message, so nothing is timed until the backlog has been drained.
-    desynced = False
     while not stop.is_set():
         payload = ws_config.messages[index % len(ws_config.messages)]
         index += 1
@@ -490,28 +498,12 @@ async def _send_loop(
         _count_second(stats.rps_per_second, time.monotonic(), run_start)
 
         if ws_config.expect_reply:
-            if desynced:
-                # Catch up on the replies owed from before the timeout. Until
-                # they are consumed, the next frame to arrive is an older
-                # message's reply -- timing it against this send is what put a
-                # run of ~0ms RTTs into p50/p95 after a single slow response.
-                drained = await _drain_buffered(ws, stats, ws_stats)
-                if drained < 0:
-                    return None
-                if drained:
-                    ws_stats.unexpected_replies += drained
-                    desynced = False
-                # Nothing buffered yet: stay desynced and skip timing this
-                # round rather than record a reading we cannot attribute.
-            if not desynced:
-                rtt = await _drain_reply(ws, stats, ws_stats, ws_config.reply_timeout)
-                if rtt is None:
-                    if ws.closed:
-                        return None
-                    desynced = True
-                else:
-                    ws_stats.rtt_latencies.append(rtt)
-                    _record_latency(stats, rtt)
+            rtt = await _drain_reply(ws, stats, ws_stats, ws_config, stop)
+            if rtt is not None:
+                ws_stats.rtt_latencies.append(rtt)
+                _record_latency(stats, rtt)
+            elif ws.closed or stop.is_set():
+                return None
 
         if ws_config.message_interval <= 0:
             # Flat-out send loop: yield so the receive path and the stop event
