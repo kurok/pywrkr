@@ -337,7 +337,13 @@ def validate_unique_capacity(
         concurrent = min(concurrent, max(1, num_requests))
     needed = concurrent
     if num_requests is not None and steps > 0:
-        iterations = -(-num_requests // steps)  # ceil
+        # Requests and rows both give their remainder to the first nodes.
+        # Round up partial iterations on each node separately. The two shard
+        # sizes differ by at most one request, hence by at most one row too.
+        nodes = max(1, nodes)
+        base, extra = divmod(num_requests, nodes)
+        per_node = (base + steps - 1) // steps
+        iterations = (nodes - extra) * per_node + extra * (base // steps + 1)
         needed = max(needed, iterations)
 
     for name, feeder in (feeders or {}).items():
