@@ -54,8 +54,12 @@ infra/
 3. The master sends the run configuration to the workers. The workers send load.
 4. The master merges the results and writes them to `/tmp/results.json`.
 5. A wrapper script prints that file between `---PYWRKR_JSON_START---` and
-   `---PYWRKR_JSON_END---`, then exits with pywrkr's exit code. See
-   [exit codes](../docs/cli-reference.md#exit-codes).
+   `---PYWRKR_JSON_END---`, then `---PYWRKR_RUN_ID=<run_id>---`, and exits with pywrkr's exit
+   code. See [exit codes](../docs/cli-reference.md#exit-codes).
+
+Each Jenkins build sets its own `run_id`. The pipeline waits for that id and reads the results and
+the exit code only from a log stream that has it, so a master that an earlier build left running
+cannot supply them.
 
 The wrapper is a constant `sh -c` script. The pywrkr arguments reach it as positional parameters
 (`"$@"`), so the shell never parses a URL, threshold or tag.
@@ -389,6 +393,7 @@ text. It always sets `enable_nat_gateway = false`.
 | `tags` | map(string) | `{}` | pywrkr `--tag` values (not AWS tags) |
 | `otel_endpoint` | string | `""` | OTLP/HTTP collector URL |
 | `prom_remote_write` | string | `""` | Prometheus Pushgateway URL |
+| `run_id` | string | `""` | Printed in the master log after the results. Jenkins sets one per build |
 | `deny_private_targets` | bool | `true` | Refuse non-public target addresses |
 | `cloudmap_namespace` | string | `pywrkr.local` | Private DNS namespace |
 | `log_retention_days` | number | `14` | CloudWatch log retention |
@@ -590,7 +595,7 @@ not stop keeps costing money and keeps loading the target.
 | Tasks restart after the test | Expected for an ECS service. Scale to 0 |
 | `aws ecs wait services-stable` times out | Do not use it here. The containers exit after each run. Wait for `PYWRKR_JSON_END` in the log |
 | Worker logs `cannot reach master` | The worker exits and ECS restarts it. Check that the master is running and registered (`aws servicediscovery list-instances --service-id <id>`), that the master security group allows TCP 9000 from workers, and `nslookup pywrkr-master.pywrkr.local` from a worker |
-| JSON markers not found | Read the master log for errors. The test may still be running |
+| JSON markers not found | Read the master log for errors. The test may still be running. Jenkins accepts only a run with the `run_id` of the build |
 | Every request fails | Check the target port against [Network rules](#network-rules) and the [runtime guard](#safety) |
 | `terraform init` fails on the backend | Pass all `-backend-config` values |
 | `terraform apply` permission error | Compare with [IAM permissions](#iam-permissions). Cloud Map also needs `route53:*` actions, ECS needs `iam:PassRole`, and the secret needs `ssm:*Parameter*` |

@@ -263,6 +263,9 @@ locals {
     "echo '---PYWRKR_JSON_START---'",
     "cat /tmp/results.json",
     "echo '---PYWRKR_JSON_END---'",
+    # Last, so that this line also says that the run is complete. Jenkins waits
+    # for its own id: an earlier build's master can still finish in this log.
+    "echo \"---PYWRKR_RUN_ID=$PYWRKR_RUN_ID---\"",
     "exit $EXIT_CODE",
   ])
 
@@ -298,6 +301,7 @@ resource "aws_ecs_task_definition" "master" {
 
     environment = concat(
       [{ name = "PYWRKR_ROLE", value = "master" }],
+      [{ name = "PYWRKR_RUN_ID", value = var.run_id }],
       # Not the secret: its SSM version, so changing the secret registers a
       # new task-definition revision and rolls running tasks onto it.
       [{ name = "PYWRKR_SECRET_VERSION", value = tostring(aws_ssm_parameter.worker_secret.version) }],

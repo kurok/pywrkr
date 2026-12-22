@@ -122,6 +122,12 @@ variable "prom_remote_write" {
   default = ""
 }
 
+variable "run_id" {
+  description = "Identifier of this run, which the master prints after the results."
+  type        = string
+  default     = ""
+}
+
 variable "deny_private_targets" {
   description = <<-EOT
     Set PYWRKR_DENY_PRIVATE_TARGETS on the master and worker tasks, so pywrkr

@@ -134,6 +134,12 @@ variable "tags" {
   default = {}
 }
 
+variable "run_id" {
+  description = "Identifier of this run, which the master prints after the results."
+  type        = string
+  default     = ""
+}
+
 variable "deny_private_targets" {
   description = "Set PYWRKR_DENY_PRIVATE_TARGETS on the master and worker tasks."
   type        = bool
