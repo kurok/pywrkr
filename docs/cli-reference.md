@@ -68,12 +68,12 @@ See [Load modes](load-modes.md) for the profile parameters and how the achieved 
 | Option | Default | Allowed values and notes |
 |---|---|---|
 | `--autofind` | off | Turns the mode on |
-| `--start-users` | `10` | Users in the first step. Use 1 or more |
+| `--start-users` | `10` | Users in the first step, >= 1 |
 | `--max-users` | `10000` | Must be greater than `--start-users` |
 | `--step-multiplier` | `2.0` | Must be greater than `1` |
-| `--step-duration` | `30` | Seconds per step |
-| `--max-p95` | `5.0` | Seconds. A step fails above this p95 latency |
-| `--max-error-rate` | `1.0` | Percent. A step fails above this error rate |
+| `--step-duration` | `30` | Seconds per step, > 0 |
+| `--max-p95` | `5.0` | Seconds, > 0. A step fails above this p95 latency |
+| `--max-error-rate` | `1.0` | Percent, >= 0. A step fails above this error rate |
 
 The `--autofind`-only options have no effect without `--autofind`.
 
@@ -171,7 +171,7 @@ See [Observability](observability.md).
 | `--tag` | none | `key=value`, repeatable. Added to JSON output and exported metrics |
 | `--otel-endpoint` | none | `http://` or `https://` URL of an OTLP/HTTP collector. `/v1/metrics` is added when the URL has no path. Needs the `otel` extra |
 | `--prom-remote-write` | none | `http://` or `https://` URL of a Prometheus Pushgateway |
-| `--export-interval` | none | Seconds, >= 1. Push snapshots during the run. Needs one of the two endpoints. WebSocket runs export only at the end |
+| `--export-interval` | none | Seconds, >= 1. Push snapshots during the run. Needs one of the two endpoints. Rejected for a `ws://` target |
 
 ### Scenarios and data
 
@@ -227,12 +227,15 @@ These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.m
 | `--ws-reconnect-delay` | `1.0` | Seconds to wait before every reconnect |
 
 A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-l`, `-R`, `--http2`,
-`--follow-redirects`, `--latency-breakdown`, `--rate`, `--rate-ramp`, `--traffic-profile`,
-`--scenario`, `--autofind`, `--master` and `--url-file`. `-H` and `-A` apply to the
-handshake.
+`--latency-breakdown`, `--rate`, `--rate-ramp`, `--traffic-profile`, `--scenario`, `--autofind`,
+`--master` and `--url-file`. `-H` and `-A` apply to the handshake, and `--follow-redirects` follows
+a redirected one.
 
-On an HTTP target, `--ws-message`, `--ws-expect-reply`, `--ws-reply-timeout`, `--ws-subprotocol`,
-`--ws-ping-interval` and `--ws-reconnect` are errors. The other `--ws-*` options are ignored.
+It also rejects `--export-interval` and `--live`, because metrics are exported once, at the end.
+`-t`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
+`--no-read-body` have no effect, so a value other than the default is rejected.
+
+On an HTTP target, every `--ws-*` option is an error, unless it repeats the default value.
 
 ## compare
 

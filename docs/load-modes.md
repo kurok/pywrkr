@@ -309,9 +309,9 @@ pywrkr http://localhost:8080/ --autofind --max-p95 2.0 --max-error-rate 0.5 --st
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--autofind` | off | Enable autofind |
-| `--max-error-rate` | 1.0 | A step fails when its error rate in percent is above this |
-| `--max-p95` | 5.0 | A step fails when its p95 latency in seconds is above this |
-| `--step-duration` | 30 | Length of each step in seconds. Use a positive value |
+| `--max-error-rate` | 1.0 | A step fails when its error rate in percent is above this, 0 or more |
+| `--max-p95` | 5.0 | A step fails when its p95 latency in seconds is above this, more than 0 |
+| `--step-duration` | 30 | Length of each step in seconds, more than 0 |
 | `--start-users` | 10 | Users in the first step, at least 1 |
 | `--max-users` | 10000 | Upper limit of the ramp, above `--start-users` |
 | `--step-multiplier` | 2.0 | Growth factor per step, above 1 |

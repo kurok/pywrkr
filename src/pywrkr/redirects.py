@@ -57,13 +57,14 @@ HTTPX_CHAIN = "pywrkr_redirect_chain"
 class RedirectChain:
     """One request and the redirects it leads to."""
 
-    __slots__ = ("_names", "_stats", "_origin", "_left")
+    __slots__ = ("_names", "_stats", "_origin", "_left", "_authorization")
 
     def __init__(self, names: Iterable[str], stats: "WorkerStats | None" = None) -> None:
         self._names = tuple(names)
         self._stats = stats
         self._origin: "tuple | None" = None
         self._left = False
+        self._authorization: "str | None" = None
 
     def apply(
         self,
@@ -79,10 +80,16 @@ class RedirectChain:
         """
         if self._origin is None:  # the first request: the caller's own target
             self._origin = origin
+            if any(name.lower() == "authorization" for name in self._names):
+                self._authorization = headers.get("Authorization")
             return
         # Once left, stays off: the other host picks the URL it sends us back to.
         if not self._left:
             if origin == self._origin:
+                # aiohttp takes ws:// and http:// for two origins, and drops
+                # this when a ws:// request is redirected to its own http:// URL.
+                if self._authorization is not None:
+                    headers.setdefault("Authorization", self._authorization)
                 return
             self._left = True
             # Judged by what the caller sent, not by what is still in *headers*:
