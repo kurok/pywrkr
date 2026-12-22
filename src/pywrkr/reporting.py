@@ -2627,7 +2627,9 @@ def export_to_prometheus(
 
         body = "\n".join(lines) + "\n"
         clean_endpoint, authorization = _split_endpoint_auth(endpoint)
-        url = clean_endpoint.rstrip("/") + "/metrics/job/pywrkr"
+        parts = urlsplit(clean_endpoint)
+        push_path = parts.path.rstrip("/") + "/metrics/job/pywrkr"
+        url = urlunsplit((parts.scheme, parts.netloc, push_path, parts.query, ""))
         headers = {"Content-Type": "text/plain; version=0.0.4"}
         req = urllib.request.Request(
             url,

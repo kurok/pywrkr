@@ -68,3 +68,20 @@ def test_prometheus_export_reports_failure_when_the_receiver_404s(refusing_recei
         assert export_to_prometheus(RESULTS, refusing_receiver.url, {}) is False
     assert refusing_receiver.received("/metrics/job/pywrkr", status=404)
     assert "Prometheus export failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected_path"),
+    [
+        ("/?a=1", "/metrics/job/pywrkr?a=1"),
+        ("?a=1&b=2", "/metrics/job/pywrkr?a=1&b=2"),
+        ("/?a=1#frag", "/metrics/job/pywrkr?a=1"),
+    ],
+)
+def test_prometheus_export_inserts_push_path_before_query_string(receiver, suffix, expected_path):
+    """A query string in --prom-remote-write must stay after /metrics/job/pywrkr (#568)."""
+    assert export_to_prometheus(RESULTS, f"{receiver.url}{suffix}", {"env": "test"}) is True
+    pushed = receiver.received("/metrics/job/pywrkr", status=200)
+    assert len(pushed) == 1
+    assert pushed[0].path == expected_path
+    assert "pywrkr_requests_total" in pushed[0].body.decode()
