@@ -1019,8 +1019,9 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     merged.rps_timeline = bound_timeline(merged.rps_timeline)
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     # Nodes send in parallel, so the cluster's send span is the longest of them.
-    # One node without a span leaves the cluster's unknown, never understated.
-    spans = [ws.rate_span for ws in all_stats]
+    # A node that sent requests but reports no span leaves the cluster's unknown,
+    # never understated. A node without a request has nothing to report.
+    spans = [ws.rate_span for ws in all_stats if ws.total_requests]
     if spans and all(sp is not None for sp in spans):
         merged.rate_span = max(sp for sp in spans if sp is not None)
     merged.latencies = merge_reservoirs(
