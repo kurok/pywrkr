@@ -67,6 +67,8 @@ from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, se
 from pywrkr.status_keys import status_code_key, status_label
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Coroutine
+
     from pywrkr.config import WebSocketConfig
 
 logger = logging.getLogger(__name__)
@@ -356,6 +358,28 @@ def _record_handshake_failure(exc: BaseException, stats: WorkerStats, ws_stats: 
         stats.error_types[f"ws_{type(exc).__name__}"] += 1
 
 
+async def _connect_until_stopped(
+    connect: "Coroutine[Any, Any, aiohttp.ClientWebSocketResponse[Any]]",
+    timeout: float,
+    stop: asyncio.Event,
+) -> "aiohttp.ClientWebSocketResponse[Any] | None":
+    """Open the socket, or return None if the run stops first.
+
+    A socket that opens later is outside the measured time: it would count as a
+    connection, and in the peak, of a run that was already over (#667).
+    """
+    task = asyncio.create_task(asyncio.wait_for(connect, timeout=timeout))
+    try:
+        await _first_of(stop.wait(), task)
+        return task.result() if task.done() else None
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+            if not task.cancelled():
+                task.exception()  # read, so asyncio does not report it as lost
+
+
 async def _socket_worker(
     session: aiohttp.ClientSession,
     url: str,
@@ -435,11 +459,18 @@ async def _run_one_connection(
     started = time.monotonic()
     try:
         async with guard_redirects(kwargs["headers"] or (), stats):
-            ws = await asyncio.wait_for(
-                session.ws_connect(url, **kwargs), timeout=config.timeout_sec
+            ws = await _connect_until_stopped(
+                session.ws_connect(url, **kwargs), config.timeout_sec, stop
             )
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
         _record_handshake_failure(exc, stats, ws_stats)
+        return False
+    except asyncio.CancelledError:
+        # Two signals at once: the second one got here before the stop did.
+        ws_stats.connections_unfinished += 1
+        raise
+    if ws is None:
+        ws_stats.connections_unfinished += 1
         return False
 
     handshake = time.monotonic() - started
@@ -480,9 +511,18 @@ async def _run_one_connection(
             )
     finally:
         shutdown.set()
-        await _close_socket(ws, ws_stats, ws_config.close_timeout)
-        await _drain_reader(reader, ws_config.close_timeout)
-        fleet.closed()
+        try:
+            await _close_socket(ws, ws_stats, ws_config.close_timeout)
+            await _drain_reader(reader, ws_config.close_timeout)
+        except asyncio.CancelledError:
+            # A second signal: the close frame is sent, its answer is not awaited.
+            ws_stats.close_unacked += 1
+            if reader is not None:
+                reader.cancel()
+                await asyncio.wait({reader})
+            raise
+        finally:
+            fleet.closed()
     return True
 
 
@@ -608,8 +648,9 @@ async def run_websocket_benchmark(
 
     Mirrors :func:`pywrkr.workers.run_benchmark`: same return contract, same
     threshold/baseline/export gates, same exit codes, and the same handling of
-    SIGINT/SIGTERM (report, mark ``interrupted``, exit 130). There is no second
-    signal to escalate to: sockets close as soon as the stop is set.
+    SIGINT/SIGTERM (report, mark ``interrupted``, exit 130). The first signal
+    abandons pending handshakes and closes the sockets; a second one also stops
+    waiting for the peers' close frames.
     """
     if interrupt is None:
         own_interrupt = Interrupt()
@@ -660,6 +701,7 @@ async def run_websocket_benchmark(
         middlewares=(aiohttp_redirect_middleware,) if config.follow_redirects else (),
     )
     stop_stamp: list[float] = []
+    forcer: "asyncio.Task[None] | None" = None
     interrupted = False
     start_time = time.monotonic()
     started_at = started_at_now()
@@ -684,19 +726,22 @@ async def run_websocket_benchmark(
         ]
         timer = asyncio.create_task(_run_timer(config, stop))
         stamper = asyncio.create_task(_stamp_when_stopped(stop, stop_stamp))
+        forcer = asyncio.create_task(_cancel_when_forced(interrupt, tasks))
         results = await asyncio.gather(*tasks, return_exceptions=True)
         end_time = time.monotonic()
         # Read before stop.set(): the run's timer sets it too, and reaching -d is
         # not an interrupt.
         interrupted = interrupt.interrupted.is_set()
         stop.set()
-        for task in (timer, stamper, relay_task):
+        for task in (timer, stamper, forcer, relay_task):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 _ = await task  # type: ignore[func-returns-value]
     finally:
         stop.set()
         relay_task.cancel()
+        if forcer is not None:
+            forcer.cancel()
         await session.close()
 
     crashed_workers = 0
@@ -717,7 +762,10 @@ async def run_websocket_benchmark(
     merged_ws = merge_ws_stats(all_ws_stats)
     merged_ws.peak_concurrent = fleet.peak
     merged.ws = merged_ws
-    no_socket_opened = merged_ws.connections_opened == 0 and merged_ws.connections_failed > 0
+    # A run that ended before any answer came has measured nothing either.
+    no_socket_opened = merged_ws.connections_opened == 0 and (
+        merged_ws.connections_failed > 0 or merged_ws.connections_unfinished > 0
+    )
 
     # Exports first, so a failure shows in the report footer and in --json.
     # Same reason as workers._finalize_run: synchronous HTTP with a 10s
@@ -780,6 +828,11 @@ async def run_websocket_benchmark(
     # Every socket failing its handshake is a failed run, not a clean one that
     # happens to report zeroes.
     if no_socket_opened:
+        if merged_ws.connections_unfinished and not interrupted:
+            logger.error(
+                "No WebSocket opened: %d handshake(s) had no answer when the run ended.",
+                merged_ws.connections_unfinished,
+            )
         codes.append(EXIT_FAILED)
 
     # Weakest signal: only decides the exit code of an otherwise clean run.
@@ -800,6 +853,13 @@ async def _run_timer(config: BenchmarkConfig, stop: asyncio.Event) -> None:
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(stop.wait(), timeout=duration)
     stop.set()
+
+
+async def _cancel_when_forced(interrupt: "Interrupt", tasks: "list[asyncio.Task[None]]") -> None:
+    """End every socket at once on a second signal."""
+    await interrupt.force.wait()
+    for task in tasks:
+        task.cancel()
 
 
 async def _stamp_when_stopped(stop: asyncio.Event, stamp: list[float]) -> None:

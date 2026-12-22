@@ -2026,6 +2026,7 @@ def _websocket_html_table(section: dict) -> str:
         ("Connections opened", f"{connections.get('opened', 0):,}"),
         ("Connections failed", f"{connections.get('failed', 0):,}"),
         ("Connections dropped", f"{connections.get('dropped', 0):,}"),
+        ("Not answered at the end", f"{connections.get('unfinished', 0):,}"),
         ("Reconnects", f"{connections.get('reconnects', 0):,}"),
         ("Peak concurrent", f"{connections.get('peak_concurrent', 0):,}"),
         (
@@ -3169,7 +3170,8 @@ def ws_results_section(ws: "WsStats", duration: float) -> dict:
         websocket:
           latency_metric: "rtt" | "handshake"   # which metric percentiles/ describe
           primary_metric: "messages" | "connections"  # what total_requests counts
-          connections: {opened, failed, dropped, reconnects, peak_concurrent}
+          connections: {opened, failed, dropped, unfinished, reconnects,
+                        peak_concurrent}
           messages: {sent, received, sent_per_sec, received_per_sec,
                      bytes_sent, bytes_received, reply_timeouts,
                      unexpected_replies}
@@ -3185,6 +3187,7 @@ def ws_results_section(ws: "WsStats", duration: float) -> dict:
             "opened": ws.connections_opened,
             "failed": ws.connections_failed,
             "dropped": ws.connections_dropped,
+            "unfinished": ws.connections_unfinished,
             "reconnects": ws.reconnects,
             "peak_concurrent": ws.peak_concurrent,
         },
@@ -3235,6 +3238,8 @@ def print_websocket_stats(ws: "WsStats", duration: float, file: TextIO | None = 
     print(f"  Connections Opened:  {ws.connections_opened:,}", file=out)
     print(f"  Connections Failed:  {ws.connections_failed:,}", file=out)
     print(f"  Connections Dropped: {ws.connections_dropped:,}", file=out)
+    if ws.connections_unfinished:
+        print(f"  Not Answered At End: {ws.connections_unfinished:,}", file=out)
     if ws.reconnects:
         print(f"  Reconnects:          {ws.reconnects:,}", file=out)
     if ws.peak_concurrent:

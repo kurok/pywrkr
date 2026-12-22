@@ -371,7 +371,7 @@ class TestResultsSection(unittest.TestCase):
         )
         self.assertEqual(
             sorted(section["connections"]),
-            ["dropped", "failed", "opened", "peak_concurrent", "reconnects"],
+            ["dropped", "failed", "opened", "peak_concurrent", "reconnects", "unfinished"],
         )
         self.assertEqual(sorted(section["close"]), ["codes", "frames_sent", "unacknowledged"])
 

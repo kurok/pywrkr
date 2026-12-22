@@ -909,6 +909,7 @@ _WS_COUNTERS = (
     "connections_opened",
     "connections_failed",
     "connections_dropped",
+    "connections_unfinished",
     "reconnects",
     "peak_concurrent",
     "messages_sent",

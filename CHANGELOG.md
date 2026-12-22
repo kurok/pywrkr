@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--latency-breakdown`: the DNS lookup was also part of TCP Connect, so a slow resolver looked like a slow connection and the total was too high. TCP Connect no longer includes the lookup. (#663)
 - `--export-interval`: a request that timed out or lost its connection counted as a request and an error of the interval, but its latency was missing there. Interval latency looked better during failures. It now includes those requests, as the end-of-run numbers do. (#664)
 - `--http2`: with `-C`, the cookies that the server set were never sent, and the `-C` cookies were lost at a redirect. With `--no-session-cookies`, a redirect still sent the cookie that the response before it had set. All three now work as with HTTP/1.1. (#666)
+- WebSocket runs: a handshake without an answer when the run ended kept the run waiting for up to `--timeout`, and a socket that opened after the end was counted. Such a handshake is now abandoned and reported as `unfinished`. A run in which no socket opened for that reason exits 1. A second Ctrl-C also stops waiting for close frames. (#667)
 
 ## [6.0.0] - 2026-12-22
 
