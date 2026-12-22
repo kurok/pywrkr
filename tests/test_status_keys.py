@@ -9,7 +9,13 @@ from aiohttp import web
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import BackendResponse
-from pywrkr.config import BenchmarkConfig, CappedErrorDict, WorkerStats, merge_stats
+from pywrkr.config import (
+    BenchmarkConfig,
+    CappedErrorDict,
+    DeclaredLengths,
+    WorkerStats,
+    merge_stats,
+)
 from pywrkr.distributed import _deserialize_stats, _serialize_stats
 from pywrkr.reporting import generate_gatling_html_report, print_results
 from pywrkr.websockets import WsStats, _error_name, _record_handshake_failure
@@ -44,7 +50,7 @@ async def _drive(statuses, stats, assertions=None):
             stats,
             config,
             None,
-            [None],
+            DeclaredLengths(),
             transport_errors=(ConnectionResetError,),
             assertions=assertions,
         )

@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pywrkr summary` could print "all checks green" for a results file with a negative error count, without a request count, or with a `schema_version` that this version does not know. It now exits 64 and writes no report and no outputs. `compare` and `--baseline` refuse negative and fractional counters and schema versions below 1 too. (#672)
 - Release workflows: a tag that does not match the version in `pyproject.toml` stopped only the GitHub release. The PyPI upload and the container images went on under the wrong version. Each of the three workflows now makes the same check first, and an alias such as `v2` starts none of them. (#684)
 - Distributed runs with `-u`: the merged report gave the users of one worker and used the connection pool as the concurrency, so requests per user were too high and `--strict-config` accepted different loads. Users are now the sum over the workers that reported, and `pool_size` holds the pool. (#660)
+- `--verify-length` in a distributed run: each worker compared responses only with its own first one, so a difference between workers was not counted. The workers now send the lengths they saw, and the master counts every response against one reference per target. (#661)
 
 ## [6.0.0] - 2026-12-22
 

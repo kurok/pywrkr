@@ -116,7 +116,7 @@ See [Protocols](protocols.md).
 | `--http2` | off | Needs the `http2` extra. Over `http://` it uses HTTP/2 with prior knowledge (h2c). Refused when `PYWRKR_DENY_PRIVATE_TARGETS` is on |
 | `--follow-redirects` | off | Follow 3xx responses instead of measuring them. Custom headers are not sent to another scheme, host or port |
 | `--no-read-body` | off | Release the connection without reading the body. Latency then excludes the body transfer, and the byte count includes only what was read |
-| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one |
+| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one of the same target. A distributed run uses one reference for all workers |
 
 ### TLS
 

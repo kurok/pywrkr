@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from pywrkr.config import loggable_url, validate_target_url
+from pywrkr.config import DeclaredLengths, loggable_url, validate_target_url
 from pywrkr.reporting import _redact_urls, _RedactUrlsFilter
 
 _BOUND = 2.0
@@ -296,7 +296,7 @@ def test_v4_line_is_redacted_without_filter():
                 WorkerStats(),
                 config,
                 None,
-                [None],
+                DeclaredLengths(),
             )
         )
     finally:
