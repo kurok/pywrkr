@@ -192,6 +192,10 @@ class Backend(ABC):
     async def aclose(self) -> None:
         """Release the shared pool."""
 
+    def ws_ssl_context(self) -> "ssl.SSLContext | None":
+        """The TLS context for scenario ``wss:`` steps, or None without WebSocket support."""
+        return None
+
     @property
     def describe(self) -> str:
         """Human label for banners and reports."""
@@ -753,6 +757,7 @@ class AiohttpBackend(Backend):
     def __init__(self, config: "BenchmarkConfig", pool_limit: int) -> None:
         self._config = config
         self._ssl_verify = config.ssl_config.verify
+        self._ws_ssl_context: "ssl.SSLContext | None" = None
         ssl_ctx = build_ssl_context(config)
         self._connector = aiohttp.TCPConnector(
             limit=pool_limit,
@@ -799,6 +804,14 @@ class AiohttpBackend(Backend):
             self._config.follow_redirects,
             stats,
         )
+
+    def ws_ssl_context(self) -> "ssl.SSLContext | None":
+        # Built once per run, on first use: it loads the system CA store, which
+        # takes milliseconds on the event loop. Not the connector's context: that
+        # one follows the base URL, and an http:// base has none.
+        if self._ws_ssl_context is None:
+            self._ws_ssl_context = ssl_context_from(self._config.ssl_config)
+        return self._ws_ssl_context
 
     async def aclose(self) -> None:
         await self._connector.close()

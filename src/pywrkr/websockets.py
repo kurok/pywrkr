@@ -833,6 +833,9 @@ class WsStepOutcome:
     body: bytes = b""
     #: The reply phase completed, but the reader counted an error during hold.
     hold_failed: bool = False
+    #: The worker was cancelled after the step was over, while its socket closed.
+    #: The step counts; the worker must stop.
+    cancelled: bool = False
 
 
 async def execute_ws_step(
@@ -855,6 +858,10 @@ async def execute_ws_step(
     the expected reply -- because that is what the user of a "subscribe and get
     the first update" flow actually waits for. ``hold`` afterwards is passive
     listening and is deliberately not counted in it.
+
+    *timeout* is one budget for those three phases, as for a whole HTTP request.
+    ``hold`` is load that was asked for, not a wait on the server, so *timeout*
+    does not limit it: it ends early, and the step still passes, when *stop* is set.
     """
     started = time.monotonic()
     reader: "asyncio.Task | None" = None
@@ -879,20 +886,25 @@ async def execute_ws_step(
     stats.status_codes[_SWITCHING_PROTOCOLS] += 1
 
     body = b""
+    outcome: "WsStepOutcome | None" = None
     try:
         if send is not None:
-            await ws.send_str(send)
+            # A peer that does not read blocks a large message.
+            async with asyncio.timeout(timeout - (time.monotonic() - started)):
+                await ws.send_str(send)
             ws_stats.messages_sent += 1
             ws_stats.bytes_sent += len(send.encode())
 
         if expect_contains is not None:
-            matched, body = await _await_matching(ws, expect_contains, timeout, stats, ws_stats)
+            remaining = timeout - (time.monotonic() - started)
+            matched, body = await _await_matching(ws, expect_contains, remaining, stats, ws_stats)
             if not matched:
-                return WsStepOutcome(
+                outcome = WsStepOutcome(
                     ok=False,
                     latency=time.monotonic() - started,
                     error=f"WsExpect: no message containing {expect_contains!r}",
                 )
+                return outcome
 
         latency = time.monotonic() - started
         if hold > 0:
@@ -905,21 +917,40 @@ async def execute_ws_step(
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(_first_of(stop.wait(), reader), timeout=hold)
             if reader.done() and reader.result():
-                return WsStepOutcome(
+                outcome = WsStepOutcome(
                     ok=False,
                     latency=latency,
                     error="WebSocket closed during hold",
                     body=body,
                     hold_failed=True,
                 )
-        return WsStepOutcome(ok=True, latency=latency, body=body)
-    except (aiohttp.ClientError, ConnectionResetError, RuntimeError, UnicodeEncodeError) as exc:
+                return outcome
+        outcome = WsStepOutcome(ok=True, latency=latency, body=body)
+        return outcome
+    except (
+        aiohttp.ClientError,
+        ConnectionResetError,
+        RuntimeError,
+        UnicodeEncodeError,
+        asyncio.TimeoutError,  # the send: the waits below it handle their own
+    ) as exc:
         ws_stats.connections_dropped += 1
-        return WsStepOutcome(ok=False, latency=time.monotonic() - started, error=_error_name(exc))
+        outcome = WsStepOutcome(
+            ok=False, latency=time.monotonic() - started, error=_error_name(exc)
+        )
+        return outcome
     finally:
         shutdown.set()
-        await _close_socket(ws, ws_stats, DEFAULT_CLOSE_TIMEOUT)
-        await _drain_reader(reader, DEFAULT_CLOSE_TIMEOUT)
+        try:
+            await _close_socket(ws, ws_stats, DEFAULT_CLOSE_TIMEOUT)
+            await _drain_reader(reader, DEFAULT_CLOSE_TIMEOUT)
+        except asyncio.CancelledError:
+            if outcome is None:
+                raise
+            # The stop grace ran out on a peer that does not answer the close.
+            # The step itself was over, so its result must not be lost.
+            ws_stats.close_unacked += 1
+            outcome.cancelled = True
 
 
 def _error_name(exc: BaseException) -> str:
