@@ -49,6 +49,18 @@ class TestUniqueFeederCapacity(AioHTTPTestCase):
             )
         self.assertEqual(self.paths, [])
 
+    async def test_a_ready_made_config_is_checked_too(self):
+        # A duration run needs one row per virtual user, here three.
+        config = pywrkr.Config(
+            url=str(self.server.make_url("/")),
+            scenario=self.scenario(["123", "456"]),
+            connections=3,
+            duration=1.0,
+        )
+        with self.assertRaisesRegex(ValueError, "needs at least 3"):
+            await pywrkr.arun(config)
+        self.assertEqual(self.paths, [])
+
     async def test_exactly_sufficient_feeder_completes_requested_count(self):
         result = await pywrkr.arun(
             str(self.server.make_url("/")),

@@ -33,6 +33,21 @@ class TestTimedRateWindow(AioHTTPTestCase):
         self.assertAlmostEqual(result.requests_per_sec, 1, delta=0.1)
         self.assertEqual(result.exit_code, 2)
 
+    async def test_virtual_user_and_scenario_include_the_idle_tail(self):
+        scenario = pywrkr.Scenario(steps=[pywrkr.ScenarioStep(path="/")])
+        for extra in ({}, {"scenario": scenario}):
+            with self.subTest(**extra):
+                result = await pywrkr.arun(
+                    str(self.server.make_url("/")),
+                    users=1,
+                    duration=1,
+                    rate=1,
+                    think_time=0,
+                    **extra,
+                )
+                self.assertEqual(result.total_requests, 1)
+                self.assertAlmostEqual(result.requests_per_sec, 1, delta=0.1)
+
     async def test_request_cap_ends_the_run_early(self):
         result = await asyncio.wait_for(
             pywrkr.arun(

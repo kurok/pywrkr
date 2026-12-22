@@ -15,7 +15,7 @@ import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, TypeVar
+from typing import TYPE_CHECKING, Callable, NamedTuple, Self, TypeVar
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions
@@ -341,12 +341,13 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
 
     Raises:
         ValueError: The scenario is empty, a step path is not a string, a
-            ``ws`` step names a different
-            path, a path has a bad scheme or a whitespace or control character,
-            or a literal HTTP step path does not start with ``/``, ``?`` or
-            ``#`` (it would change the target host). Also: a ``think_time`` that
-            is not a number >= 0, assertions on a ``ws`` step, or a placeholder
-            that can never be filled (see :func:`validate_scenario_templates`).
+            ``ws`` step names a different path, a path has a bad scheme or a
+            whitespace or control character, or a literal HTTP step path does
+            not start with ``/``, ``?`` or ``#`` (it would change the target
+            host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
+            not a finite number >= 0, assertions on a ``ws`` step, or a
+            placeholder that can never be filled (see
+            :func:`validate_scenario_templates`).
     """
     if config.scenario is None:
         return
@@ -357,6 +358,12 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
         check_think_time(step.think_time, f"Scenario step {i}{context}")
+        # A scenario file cannot hold these; a step built in Python can.
+        for key, value in (("hold", step.hold), ("max_latency", step.assertions.max_latency)):
+            if value is not None and not 0 <= value <= sys.float_info.max:
+                raise ValueError(
+                    f"Scenario step {i}{context} '{key}' must be finite and >= 0, got {value!r}"
+                )
         if step.ws is not None:
             if step.assertions.any:
                 raise ValueError(
@@ -397,6 +404,13 @@ DEFAULT_MASTER_PORT = 9220
 # Reservoir sampling preserves statistical accuracy for percentile estimation
 # while bounding memory usage.  100k entries ≈ 800 KB for floats.
 DEFAULT_RESERVOIR_SIZE = 100_000
+# Samples each connection or user keeps per scenario step, and the least a step
+# keeps in a merged result: the smallest number that still resolves p99.99.
+STEP_RESERVOIR_SIZE = 10_000
+# Step samples in a merged result, shared by its steps (see step_sample_capacity).
+STEP_SAMPLE_BUDGET = 80_000
+# Entries in a merged rps_timeline (see bound_timeline).
+MAX_TIMELINE_ENTRIES = 100_000
 
 # -- WebSocket defaults ------------------------------------------------------
 #: Seconds between sends on one socket. One per second is a realistic
@@ -556,9 +570,10 @@ class ReservoirSampler(list):
         if len(self) < self.capacity:
             super().append(item)
         else:
-            j = random.randint(0, self.total_seen - 1)
+            j = int(random.random() * self.total_seen)
             if j < self.capacity:
-                self[j] = item
+                self[j], item = item, self[j]
+            self._drop(item)
 
     def extend(self, iterable):
         for item in iterable:
@@ -569,17 +584,27 @@ class ReservoirSampler(list):
     @classmethod
     def from_list(
         cls, items: list, capacity: int = DEFAULT_RESERVOIR_SIZE, total_seen: int | None = None
-    ) -> "ReservoirSampler":
+    ) -> Self:
         """Reconstruct a sampler from an already-sampled list.
 
         Used during deserialization and merge operations.  If *total_seen*
         is ``None`` it defaults to ``len(items)`` (i.e. no sampling occurred).
         """
-        sampler = cls.__new__(cls)
-        list.__init__(sampler, items[:capacity])
-        sampler.capacity = capacity
+        sampler = cls(capacity)
+        list.extend(sampler, items[:capacity])
         sampler.total_seen = total_seen if total_seen is not None else len(items)
         return sampler
+
+    # -- what a sample cannot give: see LatencySampler ------------------------
+
+    def _drop(self, item) -> None:
+        """Count an *item* that the sample does not hold, or no longer."""
+
+    def totals(self):
+        """The values that cover every item offered (none here)."""
+
+    def set_totals(self, parts: list) -> None:
+        """Take over the :meth:`totals` of the samplers that this one was made from."""
 
     def __eq__(self, other):
         if isinstance(other, ReservoirSampler):
@@ -599,6 +624,168 @@ class ReservoirSampler(list):
         )
 
 
+class LatencyTotals(NamedTuple):
+    """What a :class:`LatencySampler` knows about every latency offered to it."""
+
+    low: float  # smallest finite value, inf if there is none
+    high: float  # largest finite value, -inf if there is none
+    total: float
+    squares: float  # sum of the squares
+
+
+class LatencySampler(ReservoirSampler):
+    """A reservoir of latencies that also knows what a sample cannot give.
+
+    The slowest request of a long run is in the sample only by chance (#697), so
+    the extremes and the sums behind the mean and the standard deviation must
+    cover every value. The sampler counts the values that it drops, and
+    :meth:`totals` adds those that it holds. A request therefore costs nothing
+    extra until the reservoir is full.
+    """
+
+    __slots__ = ("_low", "_high", "_total", "_squares")
+
+    def __init__(self, capacity: int = DEFAULT_RESERVOIR_SIZE, iterable=()):
+        self._low = math.inf
+        self._high = -math.inf
+        self._total = 0.0
+        self._squares = 0.0
+        super().__init__(capacity, iterable)
+
+    def _drop(self, item) -> None:
+        if item < self._low and item > -math.inf:
+            self._low = item
+        if item > self._high and item < math.inf:
+            self._high = item
+        self._total += item
+        self._squares += item * item
+
+    def totals(self) -> LatencyTotals:
+        """The values that cover every latency offered. Takes time in proportion to the sample."""
+        finite = [x for x in self if math.isfinite(x)]
+        return LatencyTotals(
+            min(self._low, min(finite, default=math.inf)),
+            max(self._high, max(finite, default=-math.inf)),
+            self._total + sum(self),
+            self._squares + sum(x * x for x in self),
+        )
+
+    def set_totals(self, parts: list[LatencyTotals]) -> None:
+        self._low = min(p.low for p in parts)
+        self._high = max(p.high for p in parts)
+        self._total = sum(p.total for p in parts) - sum(self)
+        self._squares = sum(p.squares for p in parts) - sum(x * x for x in self)
+
+    def __eq__(self, other):
+        # Not the sums: rounding can make them differ for the same latencies.
+        if isinstance(other, LatencySampler) and self.totals()[:2] != other.totals()[:2]:
+            return False
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    @classmethod
+    def from_list(
+        cls, items: list, capacity: int = DEFAULT_RESERVOIR_SIZE, total_seen: int | None = None
+    ) -> Self:
+        """As the base class. The totals are those of *items*.
+
+        With a larger *total_seen* the extremes are only those of the sample and
+        the sums are scaled up to *total_seen*, so they merge at the right weight.
+        """
+        sampler = super().from_list(items, capacity, total_seen)
+        if sampler.total_seen > len(sampler) and items:
+            known = super().from_list(items, len(items)).totals()
+            scale = sampler.total_seen / len(items)
+            sampler.set_totals(
+                [known._replace(total=known.total * scale, squares=known.squares * scale)]
+            )
+        return sampler
+
+
+def breakdown_phase_values(b: LatencyBreakdown) -> tuple[float, ...]:
+    """The times of *b* in the order of ``LATENCY_PHASES``, NaN for one not measured."""
+    values = (
+        b.dns,
+        b.connect,
+        b.tls,
+        b.ttfb,
+        b.transfer,
+        b.dns + b.connect + b.tls + b.ttfb + b.transfer,
+    )
+    if b.available == LATENCY_PHASES:
+        return values
+    return tuple(v if p in b.available else math.nan for p, v in zip(LATENCY_PHASES, values))
+
+
+class BreakdownTotals(NamedTuple):
+    """What a :class:`BreakdownSampler` knows about every breakdown offered to it."""
+
+    new_connections: int  # breakdowns whose request opened a connection
+    # Smallest and largest time of each phase, in the order of LATENCY_PHASES;
+    # inf and -inf for a phase that was never measured.
+    lows: list[float]
+    highs: list[float]
+
+
+class BreakdownSampler(ReservoirSampler):
+    """A reservoir of :class:`LatencyBreakdown` that knows every connection.
+
+    It works as :class:`LatencySampler` does.
+    """
+
+    __slots__ = ("_new", "_lows", "_highs")
+
+    def __init__(self, capacity: int = DEFAULT_RESERVOIR_SIZE, iterable=()):
+        self._new = 0
+        self._lows = [math.inf] * len(LATENCY_PHASES)
+        self._highs = [-math.inf] * len(LATENCY_PHASES)
+        super().__init__(capacity, iterable)
+
+    def _drop(self, item: LatencyBreakdown) -> None:
+        if not item.is_reused:
+            self._new += 1
+        lows, highs = self._lows, self._highs
+        # NaN compares false, so a phase that was not measured changes nothing.
+        for i, value in enumerate(breakdown_phase_values(item)):
+            if value < lows[i]:
+                lows[i] = value
+            if value > highs[i]:
+                highs[i] = value
+
+    def totals(self) -> BreakdownTotals:
+        """The values that cover every breakdown offered. Takes time as the sample is long."""
+        every = BreakdownSampler(0)
+        every._new, every._lows, every._highs = self._new, self._lows[:], self._highs[:]
+        for item in self:
+            every._drop(item)
+        return BreakdownTotals(every._new, every._lows, every._highs)
+
+    def set_totals(self, parts: list[BreakdownTotals]) -> None:
+        self._new = sum(p.new_connections for p in parts) - sum(not b.is_reused for b in self)
+        self._lows = [min(phase) for phase in zip(*(p.lows for p in parts))]
+        self._highs = [max(phase) for phase in zip(*(p.highs for p in parts))]
+
+    def __eq__(self, other):
+        if isinstance(other, BreakdownSampler) and self.totals() != other.totals():
+            return False
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    @classmethod
+    def from_list(
+        cls, items: list, capacity: int = DEFAULT_RESERVOIR_SIZE, total_seen: int | None = None
+    ) -> Self:
+        """As the base class. With a larger *total_seen* the count is scaled up to it."""
+        sampler = super().from_list(items, capacity, total_seen)
+        if sampler.total_seen > len(sampler) and items:
+            known = super().from_list(items, len(items)).totals()
+            new = round(known.new_connections * sampler.total_seen / len(items))
+            sampler.set_totals([known._replace(new_connections=new)])
+        return sampler
+
+
 def normalize_timeline(timeline: list) -> list:
     """Rebase a worker's rps_timeline onto a common ``[0, duration)`` axis.
 
@@ -613,6 +800,23 @@ def normalize_timeline(timeline: list) -> list:
         return []
     origin = min(ts for ts, _ in timeline)
     return [(ts - origin, count) for ts, count in timeline]
+
+
+def bound_timeline(timeline: list, limit: int = MAX_TIMELINE_ENTRIES) -> list:
+    """*timeline* (from 0 on) with at most *limit* entries.
+
+    It gets one entry per connection per second, so a long run of many
+    connections would outgrow a distributed result (#696). Above *limit* the
+    entries are summed per second, and then per 2, 4, ... seconds until they fit.
+    """
+    width = 1
+    while len(timeline) > limit:
+        counts: dict[int, int] = defaultdict(int)
+        for ts, count in timeline:
+            counts[int(ts // width)] += count
+        timeline = [(float(slot * width), count) for slot, count in sorted(counts.items())]
+        width *= 2
+    return timeline
 
 
 def _count_second(counts: list[int], now: float, run_start: float) -> None:
@@ -675,7 +879,9 @@ def fit_rps_per_second(counts: "list[int]", duration: float) -> list[int]:
     return fitted
 
 
-def merge_reservoirs(samplers: list, capacity: int) -> "ReservoirSampler":
+def merge_reservoirs(
+    samplers: list, capacity: int, kind: "type[ReservoirSampler]" = ReservoirSampler
+) -> "ReservoirSampler":
     """Merge already-sampled reservoirs proportionally to each source's volume.
 
     Naively concatenating per-worker samples (the old ``extend`` approach)
@@ -686,34 +892,51 @@ def merge_reservoirs(samplers: list, capacity: int) -> "ReservoirSampler":
     with each source weighted by its true ``total_seen`` and sets the merged
     ``total_seen`` to the sum of inputs, so merged percentiles reflect the true
     combined distribution and downstream throughput math stays correct.
+
+    The sources need not have the merged *capacity*: the source that kept the
+    smallest share of its items sets the share taken from all of them. *kind* is
+    the class of the result, which takes over the totals of its sources.
     """
-    total_seen = sum(getattr(s, "total_seen", len(s)) for s in samplers)
-    if total_seen <= 0:
-        return ReservoirSampler.from_list([], capacity=capacity, total_seen=0)
+    sources = [
+        s
+        if isinstance(s, kind)
+        else kind.from_list(list(s), max(len(s), 1), getattr(s, "total_seen", None))
+        for s in samplers
+        if s
+    ]
+    merged = kind(capacity)
+    if not sources:
+        return merged
+    seen = [max(s.total_seen, len(s)) for s in sources]
+    merged.total_seen = sum(seen)
+    rate = min(capacity / merged.total_seen, *(len(s) / n for s, n in zip(sources, seen)))
+    shares = [min(rate * n, len(s)) for s, n in zip(sources, seen)]
+    # Whole samples, the largest remainders first: rounding each share on its own
+    # left the merged reservoir a few samples short of full, and a distributed
+    # master refused such a result.
+    takes = [int(share) for share in shares]
+    short = min(round(rate * merged.total_seen), capacity) - sum(takes)
+    for i in sorted(range(len(sources)), key=lambda i: takes[i] - shares[i]):
+        if short <= 0:
+            break
+        if takes[i] < len(sources[i]):
+            takes[i] += 1
+            short -= 1
+    for source, take in zip(sources, takes):
+        list.extend(merged, source if take == len(source) else random.sample(source, take))
+    if len(merged) < merged.total_seen:
+        merged.set_totals([s.totals() for s in sources])
+    return merged
 
-    pool: list = []
-    for s in samplers:
-        if not s:
-            continue
-        seen = getattr(s, "total_seen", len(s))
-        # Allocate output slots proportionally to this source's true weight.
-        k = round(capacity * seen / total_seen)
-        if k <= 0:
-            continue
-        items = list(s)
-        if k >= len(items):
-            pool.extend(items)
-        else:
-            pool.extend(random.sample(items, k))
 
-    # Rounding can push the combined allocation a few slots past capacity;
-    # subsample uniformly rather than letting ``from_list`` truncate to the
-    # first ``capacity`` items (which would bias the sample toward whichever
-    # workers were merged first and could drop a later worker entirely).
-    if len(pool) > capacity:
-        pool = random.sample(pool, capacity)
+def step_sample_capacity(steps: int) -> int:
+    """Samples per step in a merged result of *steps* steps.
 
-    return ReservoirSampler.from_list(pool, capacity=capacity, total_seen=total_seen)
+    The steps share ``STEP_SAMPLE_BUDGET``, and each keeps ``STEP_RESERVOIR_SIZE``
+    at least. With the cap on step names this bounds the result a distributed
+    worker sends, whatever the length of the run (#696).
+    """
+    return max(STEP_RESERVOIR_SIZE, STEP_SAMPLE_BUDGET // max(steps, 1))
 
 
 _MAX_STEP_NAMES = 500
@@ -753,11 +976,13 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     """Merge a list of WorkerStats into one aggregated WorkerStats.
 
     Step latencies are capped at _MAX_STEP_NAMES unique keys to prevent
-    unbounded memory growth from dynamic step names.
+    unbounded memory growth from dynamic step names, and their samples at
+    :func:`step_sample_capacity` per step.
     """
     merged = WorkerStats()
     lat_capacity = merged.latencies.capacity
     bd_capacity = merged.breakdowns.capacity
+    step_samplers: dict[str, list] = {}
     for ws in all_stats:
         merged.total_requests += ws.total_requests
         merged.total_bytes += ws.total_bytes
@@ -780,12 +1005,9 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.total_wire_bytes += ws.total_wire_bytes
         merged.wire_bytes_responses += ws.wire_bytes_responses
         for k, v in ws.step_latencies.items():
-            if k not in merged.step_latencies:
-                if len(merged.step_latencies) >= _MAX_STEP_NAMES:
-                    k = "[other steps]"
-                else:
-                    merged.step_latencies[k] = []
-            merged.step_latencies[k].extend(v)
+            if k not in step_samplers and len(step_samplers) >= _MAX_STEP_NAMES:
+                k = "[other steps]"
+            step_samplers.setdefault(k, []).append(v)
         for k, count in ws.step_errors.items():
             if k not in merged.step_errors and len(merged.step_errors) >= _MAX_STEP_NAMES:
                 k = "[other steps]"
@@ -794,15 +1016,23 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             if k not in merged.step_requests and len(merged.step_requests) >= _MAX_STEP_NAMES:
                 k = "[other steps]"
             merged.step_requests[k] += count
+    merged.rps_timeline = bound_timeline(merged.rps_timeline)
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     # Nodes send in parallel, so the cluster's send span is the longest of them.
-    # A non-empty node without a span leaves the cluster's unknown. An empty
-    # shard (e.g. fewer requests than nodes) had no releases to measure.
+    # A node that sent requests but reports no span leaves the cluster's unknown,
+    # never understated. A node without a request has nothing to report.
     spans = [ws.rate_span for ws in all_stats if ws.total_requests]
     if spans and all(sp is not None for sp in spans):
         merged.rate_span = max(sp for sp in spans if sp is not None)
-    merged.latencies = merge_reservoirs([ws.latencies for ws in all_stats], lat_capacity)
-    merged.breakdowns = merge_reservoirs([ws.breakdowns for ws in all_stats], bd_capacity)
+    merged.latencies = merge_reservoirs(
+        [ws.latencies for ws in all_stats], lat_capacity, LatencySampler
+    )
+    merged.breakdowns = merge_reservoirs(
+        [ws.breakdowns for ws in all_stats], bd_capacity, BreakdownSampler
+    )
+    step_capacity = step_sample_capacity(len(step_samplers))
+    for k, samplers in step_samplers.items():
+        merged.step_latencies[k] = merge_reservoirs(samplers, step_capacity, LatencySampler)
     ws_parts = [s.ws for s in all_stats if s.ws is not None]
     if ws_parts:
         merged.ws = merge_ws_stats(ws_parts)
@@ -895,10 +1125,10 @@ class WsStats:
     close_unacked: int = 0
     close_codes: dict[str, int] = field(default_factory=dict)
     handshake_latencies: ReservoirSampler = field(
-        default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
+        default_factory=lambda: LatencySampler(DEFAULT_RESERVOIR_SIZE)
     )
     rtt_latencies: ReservoirSampler = field(
-        default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
+        default_factory=lambda: LatencySampler(DEFAULT_RESERVOIR_SIZE)
     )
     #: "rtt" or "handshake" -- which of the two ``WorkerStats.latencies`` holds.
     latency_metric: str = "handshake"
@@ -950,7 +1180,7 @@ def merge_ws_stats(all_stats: "list[WsStats]") -> "WsStats":
 
 
 def _merge_ws_reservoir(samplers: list) -> "ReservoirSampler":
-    return merge_reservoirs(samplers, DEFAULT_RESERVOIR_SIZE)
+    return merge_reservoirs(samplers, DEFAULT_RESERVOIR_SIZE, LatencySampler)
 
 
 @dataclass
@@ -986,11 +1216,12 @@ class WorkerStats:
     # report says so instead of showing an empty ``content_encodings``.
     encoding_unknown_responses: int = 0
     latencies: ReservoirSampler = field(
-        default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
+        default_factory=lambda: LatencySampler(DEFAULT_RESERVOIR_SIZE)
     )
     # One entry per worker interval, stamped at the interval's start. An interval
     # closes at the first completion >= 1s after it opened, so it can span many
-    # seconds. Kept for compatibility; see rps_per_second.
+    # seconds. Kept for compatibility; see rps_per_second. Summed per second once
+    # a merged run has more than MAX_TIMELINE_ENTRIES.
     rps_timeline: list[tuple[float, int]] = field(default_factory=list)
     # Completed requests per whole second since the run start (index = second).
     # Counted at completion time, so idle seconds are real zeros. Merged by
@@ -1011,7 +1242,11 @@ class WorkerStats:
     #: to the last slot plus one interval); None when not measured, as on a
     #: node too old to report it. ``-n`` rate runs are judged over it.
     rate_span: "float | None" = None
-    step_latencies: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
+    # A LatencySampler per step, so that neither a long run nor its distributed
+    # result grows with the number of steps (#696).
+    step_latencies: dict[str, list[float]] = field(
+        default_factory=lambda: defaultdict(lambda: LatencySampler(STEP_RESERVOIR_SIZE))
+    )
     # Errors attributed to a named scenario step, so the per-step table can show
     # which step is failing rather than only which is slow.
     step_errors: dict[str, int] = field(default_factory=lambda: defaultdict(int))
@@ -1021,7 +1256,7 @@ class WorkerStats:
     # can stand in for the attempt count that rates are taken over.
     step_requests: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     breakdowns: ReservoirSampler = field(
-        default_factory=lambda: ReservoirSampler(DEFAULT_RESERVOIR_SIZE)
+        default_factory=lambda: BreakdownSampler(DEFAULT_RESERVOIR_SIZE)
     )
     # Latencies since the last streaming-export tick. None (the default) means
     # nobody is streaming, and the hot path skips the append entirely.
@@ -1088,7 +1323,9 @@ class BenchmarkConfig:
     #: Nodes whose absolute traffic-profile levels add up to the cluster rate;
     #: set by a distributed master on its report config, 1 for a single run.
     rate_nodes: int = 1
-    _rate_phase: float = 0.0  # Fraction of a local interval before this shard starts.
+    #: Index and count of the nodes that share the rate schedule; set by a
+    #: distributed master on each node's config, (0, 1) for a single run.
+    rate_shard: tuple[int, int] = (0, 1)
     # Scenario mode
     scenario: "Scenario | None" = None
     # Latency breakdown mode
@@ -1216,6 +1453,13 @@ class StepResult:
     #: A signal cut this step short. Its numbers are partial, so it is kept in the
     #: table but never counts towards the verdict. Last field for the same reason.
     interrupted: bool = False
+    #: Requests without an answer when the step ended, although they had more than
+    #: ``max_p95`` seconds for it. Not in ``total_requests`` or ``total_errors``;
+    #: the time they waited is in the percentiles.
+    cut_off: int = 0
+    #: The target seems to have stopped answering during the step, wholly or in
+    #: part, so the step fails even if its other numbers are within the limits.
+    stalled: bool = False
 
 
 @dataclass

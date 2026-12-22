@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import socket
 import sys
@@ -29,9 +30,14 @@ from pywrkr.config import (
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
     LATENCY_PHASES,
+    STEP_RESERVOIR_SIZE,
     BenchmarkConfig,
+    BreakdownSampler,
+    BreakdownTotals,
     Interrupt,
     LatencyBreakdown,
+    LatencySampler,
+    LatencyTotals,
     Scenario,
     ScenarioStep,
     SSLConfig,
@@ -553,8 +559,9 @@ def _shard_config_load(config_data: dict, index: int, count: int) -> dict:
         value = config_data.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             sharded[key] = value / count
-    if sharded.get("rate") and not sharded.get("rate_ramp") and not sharded.get("traffic_profile"):
-        sharded["rate_phase"] = index / count
+    # Without this every node sends its first request at once, so four nodes
+    # sent four requests in the first second of --rate 1.
+    sharded["rate_shard"] = [index, count]
     return sharded
 
 
@@ -681,6 +688,7 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
         "random_param": config.random_param,
         "rate": config.rate,
         "rate_ramp": config.rate_ramp,
+        "rate_shard": list(config.rate_shard),
         "fail_on_rate": config.fail_on_rate,
         "traffic_profile": _serialize_traffic_profile(config.traffic_profile),
         "latency_breakdown": config.latency_breakdown,
@@ -714,11 +722,22 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
     }
 
 
+def _deserialize_rate_shard(raw: object) -> tuple[int, int]:
+    """This node's place in the cluster's rate schedule; an older master sends none."""
+    if raw is None:
+        return (0, 1)
+    if not (
+        isinstance(raw, list)
+        and len(raw) == 2
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in raw)
+        and 0 <= raw[0] < raw[1]
+    ):
+        raise ValueError("rate_shard must be a node index and a larger node count")
+    return (raw[0], raw[1])
+
+
 def _deserialize_config(data: dict) -> BenchmarkConfig:
     """Deserialize a dict back into a BenchmarkConfig."""
-    phase = _field_number(data, "rate_phase")
-    if not 0 <= phase < 1:
-        raise ValueError("rate_phase must be in [0, 1)")
     body = base64.b64decode(data["body"]) if data.get("body") is not None else None
     return BenchmarkConfig(
         url=data["url"],
@@ -741,8 +760,8 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         verbosity=data.get("verbosity", 0),
         random_param=data.get("random_param", False),
         rate=data.get("rate"),
-        _rate_phase=phase,
         rate_ramp=data.get("rate_ramp"),
+        rate_shard=_deserialize_rate_shard(data.get("rate_shard")),
         fail_on_rate=data.get("fail_on_rate"),
         traffic_profile=_deserialize_traffic_profile(data.get("traffic_profile")),
         latency_breakdown=data.get("latency_breakdown", False),
@@ -773,6 +792,40 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
     )
 
 
+def _running_values(samples: list) -> dict:
+    """What a :class:`LatencySampler` keeps beside its sample, for the wire.
+
+    A value that is not finite (no sample, or an infinite one) is sent as null.
+    """
+    if not isinstance(samples, LatencySampler):
+        samples = LatencySampler.from_list(samples, max(len(samples), 1))
+    totals = samples.totals()
+    values = {
+        "min": totals.low,
+        "max": totals.high,
+        "sum": totals.total,
+        "sum_squares": totals.squares,
+    }
+    return {key: value if math.isfinite(value) else None for key, value in values.items()}
+
+
+def _breakdown_values(samples: list) -> dict:
+    """What a :class:`BreakdownSampler` keeps beside its sample, for the wire."""
+    if not isinstance(samples, BreakdownSampler):
+        samples = BreakdownSampler.from_list(samples, max(len(samples), 1))
+    totals = samples.totals()
+    phases = [
+        (phase, low, high)
+        for phase, low, high in zip(LATENCY_PHASES, totals.lows, totals.highs)
+        if low <= high
+    ]
+    return {
+        "new_connections": totals.new_connections,
+        "min": {phase: low for phase, low, _ in phases},
+        "max": {phase: high for phase, _, high in phases},
+    }
+
+
 def _serialize_stats(stats: WorkerStats) -> dict:
     """Serialize WorkerStats to a JSON-safe dict."""
     return {
@@ -791,6 +844,9 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "rate_span": stats.rate_span,
         "latencies": list(stats.latencies),
         "latencies_total_seen": getattr(stats.latencies, "total_seen", len(stats.latencies)),
+        # Additive, as are the other *_running keys: absent from older workers,
+        # whose extremes the master then takes from their samples.
+        "latencies_running": _running_values(stats.latencies),
         "error_types": dict(stats.error_types),
         "status_codes": {str(k): v for k, v in stats.status_codes.items()},
         "http_versions": dict(stats.http_versions),
@@ -806,6 +862,11 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "rps_per_second": list(stats.rps_per_second),
         # Previously missing:
         "step_latencies": {k: v for k, v in stats.step_latencies.items()},
+        # An older worker sends every latency of a step, and neither of these.
+        "step_latencies_total_seen": {
+            k: getattr(v, "total_seen", len(v)) for k, v in stats.step_latencies.items()
+        },
+        "step_latencies_running": {k: _running_values(v) for k, v in stats.step_latencies.items()},
         "step_errors": dict(stats.step_errors),
         # Additive: absent from older workers, whose steps then fall back to
         # their sample and error counts.
@@ -827,6 +888,7 @@ def _serialize_stats(stats: WorkerStats) -> dict:
             for b in stats.breakdowns
         ],
         "breakdowns_total_seen": getattr(stats.breakdowns, "total_seen", len(stats.breakdowns)),
+        "breakdowns_running": _breakdown_values(stats.breakdowns),
         # Additive: null when no ws: step ran; absent from older workers, which
         # makes the master leave the websocket section out.
         "ws": None if stats.ws is None else _serialize_ws_stats(stats.ws),
@@ -863,13 +925,12 @@ def _serialize_ws_stats(ws: WsStats) -> dict:
         samples = getattr(ws, key)
         data[key] = list(samples)
         data[f"{key}_total_seen"] = getattr(samples, "total_seen", len(samples))
+        data[f"{key}_running"] = _running_values(samples)
     return data
 
 
 def _deserialize_ws_stats(data: object) -> WsStats:
     """Deserialize a dict back into WsStats; ValueError if it does not conform."""
-    from pywrkr.config import ReservoirSampler
-
     if not isinstance(data, dict):
         raise ValueError(f"ws must be an object, got {type(data).__name__}")
     ws = WsStats()
@@ -893,10 +954,8 @@ def _deserialize_ws_stats(data: object) -> WsStats:
         ws.close_codes[code] = int(_non_negative(code, count, "ws.close_codes"))
     for key in _WS_RESERVOIRS:
         items = _sample_list(f"ws.{key}", data.get(key, []), DEFAULT_RESERVOIR_SIZE)
-        name = f"ws.{key}_total_seen"
-        seen = int(_non_negative(name, data.get(f"{key}_total_seen", len(items))))
-        seen = _checked_seen(name, seen, len(items))
-        setattr(ws, key, ReservoirSampler.from_list(items, total_seen=seen))
+        seen, running = data.get(f"{key}_total_seen", len(items)), data.get(f"{key}_running")
+        setattr(ws, key, _latency_sampler(f"ws.{key}", items, seen, running))
     return ws
 
 
@@ -969,7 +1028,7 @@ def _sample_list(
     ]
 
 
-def _checked_seen(name: str, seen: int, kept: int) -> int:
+def _checked_seen(name: str, seen: int, kept: int, size: int = DEFAULT_RESERVOIR_SIZE) -> int:
     """A reservoir's ``total_seen``, which must agree with the samples sent.
 
     It weights the worker's samples in the merge, so a value below the number
@@ -983,12 +1042,117 @@ def _checked_seen(name: str, seen: int, kept: int) -> int:
         raise ValueError(f"{name} is {seen} but no samples were sent")
     # A reservoir drops samples only once it is full, so one that is not full
     # has seen exactly what it kept. Without this, one sample with a huge
-    # total_seen would take over the merged reservoir.
-    if kept < DEFAULT_RESERVOIR_SIZE and seen != kept:
+    # total_seen would take over the merged reservoir. A worker of 6.0.0 or
+    # earlier rounds the share of each connection when it merges them, which can
+    # leave a full reservoir some samples short: hence nine tenths.
+    if kept < size * 9 // 10 and seen != kept:
         raise ValueError(
             f"{name} is {seen}, but a reservoir holding {kept} samples has seen exactly {kept}"
         )
     return seen
+
+
+#: Relative error allowed in a sum of floats that the peer added up in another order.
+_SUM_TOLERANCE = 1e-6
+
+
+def _latency_sampler(
+    name: str,
+    items: list[float],
+    total_seen: object,
+    running: object,
+    size: int = DEFAULT_RESERVOIR_SIZE,
+) -> LatencySampler:
+    """The sampler sent as *items*, ``<name>_total_seen`` and ``<name>_running``.
+
+    *size* is the fewest samples that a reservoir which dropped any still holds.
+    A reservoir that dropped none is described by its samples, so its running
+    values only have to agree with them. An older worker sends no running values
+    (None): the extremes are then those of its samples.
+
+    Raises:
+        ValueError: The running values do not fit the samples, or each other.
+    """
+    seen_name = f"{name}_total_seen"
+    seen = _checked_seen(seen_name, int(_non_negative(seen_name, total_seen)), len(items), size)
+    if len(items) > DEFAULT_RESERVOIR_SIZE:
+        # Every latency of an older worker's step; from_list keeps the first ones.
+        items = random.sample(items, len(items))
+    sampler = LatencySampler.from_list(items, total_seen=seen)
+    if running is None:
+        return sampler
+
+    name = f"{name}_running"
+    if not isinstance(running, dict):
+        raise ValueError(f"{name} must be an object, got {type(running).__name__}")
+    values = {
+        k: None if running.get(k) is None else _non_negative(k, running[k], name)
+        for k in ("min", "max", "sum", "sum_squares")
+    }
+    low, high, total, squares = values.values()
+    sent = sampler.totals()
+    finite = sent.low <= sent.high
+    if (low is None) != (high is None) or (low is None and finite):
+        raise ValueError(f"{name} must have both min and max")
+    if low is None or high is None:
+        return sampler
+    if low > high:
+        raise ValueError(f"{name} has min {low} above max {high}")
+    if not finite or low > sent.low or high < sent.high:
+        raise ValueError(f"{name} has samples outside min {low} and max {high}")
+    if seen == len(items):
+        if (low, high) != (sent.low, sent.high):
+            raise ValueError(f"{name} has a min or max that is not among the samples")
+        return sampler
+    if total is None or squares is None:
+        # An infinite sample: no finite sum, so the mean comes from the samples.
+        sampler.set_totals([LatencyTotals(low, high, math.inf, math.inf)])
+        return sampler
+    slack = 1 + _SUM_TOLERANCE
+    if not seen * low / slack <= total <= seen * high * slack:
+        raise ValueError(f"{name} has a sum of {total}, which {seen} samples cannot have")
+    if not total * total / seen / slack <= squares <= total * high * slack:
+        raise ValueError(f"{name} has a sum_squares of {squares}, which its sum cannot have")
+    sampler.set_totals([LatencyTotals(low, high, total, squares)])
+    return sampler
+
+
+def _breakdown_sampler(items: list[LatencyBreakdown], data: dict) -> BreakdownSampler:
+    """The breakdowns sent as *items*, checked like :func:`_latency_sampler` does."""
+    seen = int(
+        _non_negative("breakdowns_total_seen", data.get("breakdowns_total_seen", len(items)))
+    )
+    seen = _checked_seen("breakdowns_total_seen", seen, len(items))
+    sampler = BreakdownSampler.from_list(items, total_seen=seen)
+    if data.get("breakdowns_running") is None:
+        return sampler
+
+    name = "breakdowns_running"
+    running = _field_mapping(data, name)
+    new = int(_non_negative("new_connections", running.get("new_connections"), name))
+    reused_kept = sum(b.is_reused for b in items)
+    if not len(items) - reused_kept <= new <= seen - reused_kept:
+        raise ValueError(f"{name} has {new} new_connections, which its samples cannot have")
+    lows, highs = (
+        {k: _non_negative(k, v, f"{name}.{side}") for k, v in _field_mapping(running, side).items()}
+        for side in ("min", "max")
+    )
+    if lows.keys() != highs.keys() or not lows.keys() <= set(LATENCY_PHASES):
+        raise ValueError(f"{name} must have the same known phases in min and max")
+    totals = BreakdownTotals(
+        new,
+        [lows.get(phase, math.inf) for phase in LATENCY_PHASES],
+        [highs.get(phase, -math.inf) for phase in LATENCY_PHASES],
+    )
+    sent = sampler.totals()
+    for phase, low, high, sent_low, sent_high in zip(
+        LATENCY_PHASES, totals.lows, totals.highs, sent.lows, sent.highs
+    ):
+        if low > sent_low or high < sent_high or (phase in lows and low > high):
+            raise ValueError(f"{name} has samples outside the min and max of {phase}")
+    if seen > len(items):
+        sampler.set_totals([totals])
+    return sampler
 
 
 def _count_map(data: dict, key: str) -> dict:
@@ -1024,8 +1188,6 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
             node (the control plane is unauthenticated unless --worker-secret
             is set) must not become the whole run's traceback.
     """
-    from pywrkr.config import ReservoirSampler
-
     if not isinstance(data, dict):
         raise ValueError(f"expected an object, got {type(data).__name__}")
 
@@ -1049,14 +1211,12 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
             raise ValueError(f"rate_span must be greater than 0, got {span}")
         ws.rate_span = float(span)
     lat_items = _sample_list("latencies", data.get("latencies", []), DEFAULT_RESERVOIR_SIZE)
-    lat_seen = _checked_seen(
-        "latencies_total_seen",
-        int(
-            _non_negative("latencies_total_seen", data.get("latencies_total_seen", len(lat_items)))
-        ),
-        len(lat_items),
+    ws.latencies = _latency_sampler(
+        "latencies",
+        lat_items,
+        data.get("latencies_total_seen", len(lat_items)),
+        data.get("latencies_running"),
     )
-    ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
     # One key at a time: update() would skip the cap, and an older worker sends
     # every code as its own key.
     for k, n in _count_map(data, "error_types").items():
@@ -1130,9 +1290,13 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
                 raise ValueError("rps_per_second entry is too large")
         ws.rps_per_second = per_second
     # Previously missing:
+    step_seen = _field_mapping(data, "step_latencies_total_seen")
+    step_running = _field_mapping(data, "step_latencies_running")
     for k, v in _field_mapping(data, "step_latencies").items():
-        ws.step_latencies[k] = _sample_list(
-            f"step_latencies[{_peer_repr(k, 40)}]", v, allow_inf=True
+        name = f"step_latencies[{_peer_repr(k, 40)}]"
+        items = _sample_list(name, v, allow_inf=True)
+        ws.step_latencies[k] = _latency_sampler(
+            name, items, step_seen.get(k, len(items)), step_running.get(k), STEP_RESERVOIR_SIZE
         )
     ws.step_errors.update(_count_map(data, "step_errors"))
     if "step_requests" in data:
@@ -1143,7 +1307,9 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         # attempts. Left to build_step_stats after the merge, the max would
         # swallow the new workers' attempts.
         for k in dict.fromkeys([*ws.step_latencies, *ws.step_errors]):
-            ws.step_requests[k] = max(len(ws.step_latencies.get(k) or []), ws.step_errors.get(k, 0))
+            samples = ws.step_latencies.get(k)
+            attempts = samples.total_seen if isinstance(samples, LatencySampler) else 0
+            ws.step_requests[k] = max(attempts, ws.step_errors.get(k, 0))
     bd_items = []
     for b in _field_sequence(data, "breakdowns"):
         if not isinstance(b, dict):
@@ -1174,14 +1340,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
                 available=tuple(available) if available is not None else LATENCY_PHASES,
             )
         )
-    bd_seen = _checked_seen(
-        "breakdowns_total_seen",
-        int(
-            _non_negative("breakdowns_total_seen", data.get("breakdowns_total_seen", len(bd_items)))
-        ),
-        len(bd_items),
-    )
-    ws.breakdowns = ReservoirSampler.from_list(bd_items, total_seen=bd_seen)
+    ws.breakdowns = _breakdown_sampler(bd_items, data)
     if data.get("ws") is not None:
         ws.ws = _deserialize_ws_stats(data["ws"])
     return ws
@@ -2144,23 +2303,20 @@ async def run_master(
                             "  Worker %s: malformed result discarded: %s", idx, _peer_repr(exc, 200)
                         )
                     else:
-                        if (
-                            ws.rate_span is not None
-                            and config.rate
-                            and not config.rate_ramp
-                            and config.traffic_profile is None
-                            and expect_workers > 1
-                        ):
-                            # Local spans end a full node interval after the last
-                            # release. Add the start offset and replace that final
-                            # interval with one cluster slot before taking the max.
-                            ws.rate_span += (idx + 1 - expect_workers) / config.rate
                         all_stats.append(ws)
                         if "rps_per_second" not in msg["stats"]:
                             # An older node: its seconds cannot be summed in.
                             all_have_per_second = False
                         if "ws" not in msg["stats"]:
                             all_have_ws = False
+                        if "latencies_running" not in msg[
+                            "stats"
+                        ] and ws.latencies.total_seen > len(ws.latencies):
+                            logger.warning(
+                                "  Worker %s: sent only a sample of its latencies (an older "
+                                "version?); min, max and the connection counts are estimates.",
+                                idx,
+                            )
                         reported = _reported_duration(msg.get("duration"), collect_budget)
                         if reported is not None:
                             worker_durations.append(reported)
@@ -2263,26 +2419,6 @@ async def run_master(
 
     # Merge and report
     merged = merge_worker_stats(all_stats)
-    if (
-        config.rate
-        and config.duration is None
-        and config.traffic_profile is None
-        and config.num_requests == merged.total_requests
-        and len(all_stats) == expect_workers
-        and any(ws.total_requests == 1 for ws in all_stats)
-        and all(
-            ws.rate_span is not None
-            and math.isclose(
-                ws.rate_span, ws.total_requests * expect_workers / config.rate, rel_tol=1e-6
-            )
-            for ws in all_stats
-            if ws.total_requests
-        )
-    ):
-        # A singleton can leave a partly filled last round of releases. When
-        # every node kept its schedule, charge only the occupied cluster slots.
-        # Keep the measured span if any node was late or omitted its metrics.
-        merged.rate_span = merged.total_requests / config.rate
     # Use the real measured wall-clock reported by the workers (max, since they
     # run in parallel) instead of fabricating a fixed window: in request-count
     # (-n) mode config.duration is None, and in duration mode the run may end a

@@ -883,12 +883,13 @@ class TestTlsOptions(unittest.TestCase):
                         "wss://h/feed",
                         {},
                         session,
-                        config,
+                        backend,
                         stats,
                         "feed",
                         0,
                         None,
                         asyncio.Event(),
+                        5.0,
                     )
             finally:
                 await backend.aclose()
@@ -925,12 +926,13 @@ class TestTlsOptions(unittest.TestCase):
                         "ws://h/feed",
                         {},
                         session,
-                        config,
+                        backend,
                         stats,
                         "feed",
                         0,
                         None,
                         asyncio.Event(),
+                        5.0,
                     )
             finally:
                 await backend.aclose()
@@ -1232,12 +1234,13 @@ class TestScenarioWsStep(WsServerCase):
             "ws://h/f",
             {},
             NoWs(),
-            BenchmarkConfig(url="http://h/"),
+            None,
             WorkerStats(),
             "step",
             0,
             None,
             asyncio.Event(),
+            5.0,
         )
         self.assertIsInstance(outcome, WsStepOutcome)
         self.assertFalse(outcome.ok)

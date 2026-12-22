@@ -89,6 +89,9 @@ Details:
 
 - Percentiles use the nearest-rank method. The median is the p50.
 - p99.9 appears only with at least 1,000 latency samples. p99.99 needs 10,000.
+- Min, max, mean, stdev and the connection counts cover every request. In a long run the percentiles
+  are estimates from a random sample: up to 100,000 latencies for the run, and 10,000 to 80,000 for
+  each scenario step. The histogram is then scaled to all requests, and its heading says so.
 - Latency samples include failed requests: HTTP errors and transport errors such as a refused
   connection.
 - `Requests/sec` counts every request, failed ones included.
@@ -354,8 +357,9 @@ comparable.
 
 `latency_breakdown` has `dns`, `connect`, `tls`, `ttfb`, `transfer` and `total`. Each has `avg`,
 `min`, `max`, `p50`, `p95` and `count`. It also has `new_connections` and `reused_connections`.
-Phases and counts that the backend cannot observe are left out: with `--http2`, only `ttfb`,
-`transfer` and `total` remain. A `dns` or `tls` block of zeros means that no sampled request
+Above 100,000 requests `avg`, `p50` and `p95` are estimates from a sample; the other values still
+cover every request. Phases and counts that the backend cannot observe are left out: with `--http2`,
+only `ttfb`, `transfer` and `total` remain. A `dns` or `tls` block of zeros means that no request
 measured that phase; the terminal shows `n/a` for it. See [protocols.md](protocols.md).
 
 `rate_verdict` has `window_sec`, `target_rps`, `achieved_rps`, `shortfall_pct`, `tolerance_pct`,
@@ -429,8 +433,13 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 | `export_errors` | One entry per exporter, endpoint and phase, with `steps` (count) and `users` (list) |
 
 A step entry has `users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`,
-`total_errors`, `passed`, `interrupted`, `measured`, `latency_samples` and `export_errors`.
-`measured` says whether the percentiles come from real samples.
+`total_errors`, `passed`, `interrupted`, `measured`, `latency_samples`, `cut_off`, `stalled` and
+`export_errors`. `measured` says whether the percentiles come from real samples.
+
+`cut_off` is the number of requests that got no answer before the step ended. They are not in
+`total_requests` or `total_errors`, but the time they waited is one of the `latency_samples`.
+`stalled` is `true` when the target stopped answering, which fails the step. See
+[The end of a step](load-modes.md#the-end-of-a-step). Files from 6.0.0 and older have neither key.
 
 ### Which files `compare` and `summary` accept
 
@@ -483,7 +492,8 @@ of `error_types` can therefore be larger than `total_errors`.
 
 `rps_timeline` holds `[seconds_from_start, requests]` pairs, one per interval of each connection
 or user. `-c 2` gives two entries per interval. An interval can be longer than one second. It is
-not a per-second series.
+not a per-second series. If a run has more than 100,000 entries, they are summed per second, or per
+2, 4, 8, ... seconds, until they fit.
 
 ## Redaction of URLs
 

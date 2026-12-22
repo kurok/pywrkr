@@ -67,9 +67,9 @@ any logging setup Python writes them to stderr.
 | `users` | `None` | Virtual users. Setting it selects user simulation |
 | `ramp_up` | `0.0` | Seconds to start all users |
 | `think_time`, `think_time_jitter` | `0.0`, `0.5` | Pause between requests per user |
-| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end. A ramp requires a rate and duration. |
-| `fail_on_rate` | `None` | Minimum percentage of `rate` in (0, 100]. Requires a rate. |
-| `traffic_profile` | `None` | A traffic profile object |
+| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end. A ramp needs `rate` and `duration` |
+| `fail_on_rate` | `None` | Minimum percentage of `rate`, above 0 and up to 100. Needs `rate` |
+| `traffic_profile` | `None` | A traffic profile object. Needs `rate` and `duration`, and excludes `rate_ramp` |
 | `scenario` | `None` | A `Scenario`, see [scenarios.md](scenarios.md) |
 | `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
 | `tags` | `{}` | Metadata added to results |
@@ -91,7 +91,8 @@ Notes:
 - Virtual users run for a duration. Combining `users` with `num_requests` raises `ValueError`
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
-  before the run, by the same rules as on the command line.
+  before the run, by the same rules as on the command line. So does an option without the one it
+  needs, such as `rate_ramp` or `fail_on_rate` without `rate`.
 
 Scenarios need a `Config` or the `scenario` keyword:
 
@@ -142,7 +143,7 @@ the property `measured`.
 | `error_types` | `dict[str, int]` | Errors per type |
 | `http_versions` | `dict[str, int]` | Responses per protocol version, for example `{"1.1": 3960}` |
 | `rps_per_second` | `list[int]` | Completed requests in each second of the run |
-| `rps_timeline` | `list[tuple[float, int]]` | Per-connection interval counts. Prefer `rps_per_second` |
+| `rps_timeline` | `list[tuple[float, int]]` | Per-connection interval counts, summed per second or more above 100,000 entries. Prefer `rps_per_second` |
 | `steps` | `dict[str, dict]` | Per-step statistics of a scenario |
 | `thresholds` | `tuple[ThresholdVerdict, ...]` | Threshold verdicts |
 | `passed` | `bool` | Every threshold passed. `True` with no thresholds |
@@ -150,7 +151,7 @@ the property `measured`.
 | `crashed_workers` | `int` | Connections or users that died of an unexpected exception |
 | `export_errors` | `list[dict]` | Failed metric exports (`exporter`, `endpoint`, `error`) |
 | `exit_code` | `int` | The code the CLI would use |
-| `stats` | `WorkerStats` | Raw statistics |
+| `stats` | `WorkerStats` | Raw statistics. Its latency lists are random samples in a long run; use `latency` and `steps` for min, max and mean |
 
 `Percentiles` has `p50`, `p75`, `p90`, `p95`, `p99`, which read `0.0` when nothing was measured.
 It also supports `result.percentiles["p99.9"]`, `"p99.9" in result.percentiles`,
@@ -190,7 +191,7 @@ All of these are raised before any request is sent.
 | Exception | Raised when |
 |-----------|-------------|
 | `TypeError` | Unknown option, `url` passed as a keyword, extra options with a `Config`, or a target that is not a URL or `Config` |
-| `ValueError` | Missing or invalid URL (`ws://` is refused), bad threshold, `basic_auth` without `:`, `verbosity` outside 0 to 4, invalid scenario step path or `think_time`, assertions on a `ws:` step, placeholder that can never be filled |
+| `ValueError` | Missing or invalid URL (`ws://` is refused), bad threshold, `basic_auth` without `:`, `verbosity` outside 0 to 4, scenario without steps, invalid scenario step path or `think_time`, assertions on a `ws:` step, placeholder that can never be filled |
 | `pywrkr.InsecureCredentialsError` (a `ValueError`) | Credentials would go to an `https` target without certificate verification |
 | `pywrkr.CABundleError` | The CA bundle cannot be used and the run would open it |
 | `RuntimeError` | `run()` called inside a running event loop |

@@ -339,6 +339,7 @@ The `unique` check runs before the test. It needs one row per virtual user: `-u`
 number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows. In a
 distributed run this is counted for each worker's share of `-n` and then added: `-c 1 -n 6` with
 2 steps needs 3 rows on one node, but 4 on two workers, because each worker's 3 requests need 2 rows.
+In Python, `run()` and `arun()` make the same check and raise `ValueError`.
 
 In a distributed run, the master sends the rows to the workers. `sequential` and `unique` rows are
 split into separate slices, one per worker.
@@ -405,7 +406,7 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
 |-----|---------|
 | `ws` | The `ws://` or `wss://` URL. See [WebSocket URLs](#websocket-urls). |
 | `send` | Text message sent after the connection opens. |
-| `expect_message_contains` | Wait, up to `--timeout`, for a message that contains this text. All messages are checked. Needs `send`. |
+| `expect_message_contains` | Wait for a message that contains this text. All messages are checked. Needs `send`. |
 | `hold` | Keep the socket open afterwards: `"30s"`, `"250ms"` or a number of seconds. |
 
 - `method`, `body` and all `assert_*` keys are rejected on a `ws:` step. Use
@@ -414,6 +415,11 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
   needs `expect_message_contains`, and `header` rules always fail.
 - The step latency covers the handshake, the send and the wait for the expected message. `hold` is
   not included.
+- `--timeout` limits the handshake, the send and the wait for the expected message together. Near the
+  end of a run the limit is the time left plus 1 second, as for an
+  [HTTP request](load-modes.md#duration-mode). A step that runs out of time is counted as failed.
+- `--timeout` does not limit `hold`. A `hold` that is still going when the run ends, or is
+  interrupted, stops there and the step counts as successful.
 - If the server closes the socket during `hold`, the step fails with `ws_closed_by_peer`, also when it
   closes with a normal code such as 1000.
 - A failed `ws:` step ends the iteration. Error keys include `WSHandshake 404` with
@@ -439,7 +445,9 @@ The report shows each step separately, because a combined percentile mixes fast 
 `requests_per_sec`, `error_rate` (percent), `min`, `max`, `mean`, `median`, `stdev`, `p50`, `p75`,
 `p90`, `p95`, `p99` (seconds), plus `p99.9` and `p99.99` with 1,000 and 10,000 samples. A step that
 never got a response has no latency fields. The HTML report has a table too, and distributed runs
-merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`.
+merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`. In a long
+run the percentiles of a step are estimates from 10,000 to 80,000 samples; the other values cover
+every request.
 
 Set a limit on one step with `--threshold "step:get-profile p95 < 200ms"`. The name must match
 exactly. See [ci.md](ci.md) for the metrics and operators.

@@ -146,6 +146,9 @@ pipeline {
                     // False only when the TARGET_URL host is in INTERNAL_TARGET_HOSTS.
                     // Anything but a plain 'false' keeps the guard on.
                     def denyPrivate = sh(script: 'python3 infra/multi-region/jenkins/validate_parameters.py --deny-private-targets', returnStdout: true).trim() != 'false'
+                    // The master prints this after its results. The log group can hold
+                    // other builds too, so only this id marks our own run.
+                    env.PYWRKR_RUN_ID = "${env.BUILD_NUMBER}-${System.currentTimeMillis()}"
                     def tfvars = [
                         project_name:       PROJECT_NAME.toString(),
                         environment:        params.ENVIRONMENT.toString(),
@@ -163,6 +166,7 @@ pipeline {
                         prom_remote_write:  params.PROM_REMOTE_WRITE.toString(),
                         confirm_production: params.CONFIRM_PRODUCTION_TARGET.toString(),
                         deny_private_targets: denyPrivate,
+                        run_id:             env.PYWRKR_RUN_ID.toString(),
                         regions:            regionMap,
                         tags: [
                             jenkins_build: env.BUILD_NUMBER.toString(),
@@ -516,7 +520,8 @@ def runRegionalTest(String region) {
     // Collect results from CloudWatch logs
     sh "mkdir -p results/${region}"
 
-    // Poll for results marker in logs
+    // Poll for the end of this build's run. A master of an earlier build can
+    // finish in the same window, so the marker counts only with our run id.
     def found = false
     for (int attempt = 0; attempt < 30; attempt++) {
         def logOutput = sh(
@@ -524,14 +529,14 @@ def runRegionalTest(String region) {
                 aws logs filter-log-events \
                     --log-group-name '${masterLogGroup}' \
                     --start-time ${startTime} \
-                    --filter-pattern 'PYWRKR_JSON_END' \
+                    --filter-pattern 'PYWRKR_RUN_ID' \
                     --region ${region} \
                     --output text 2>/dev/null || echo ''
             """,
             returnStdout: true
         ).trim()
 
-        if (logOutput.contains('PYWRKR_JSON_END')) {
+        if (logOutput.contains("---PYWRKR_RUN_ID=${env.PYWRKR_RUN_ID}---")) {
             found = true
             break
         }
@@ -540,7 +545,7 @@ def runRegionalTest(String region) {
     }
 
     if (!found) {
-        echo "[${region}] WARNING: Could not find result markers in logs"
+        echo "[${region}] WARNING: Could not find the results of this build in the logs"
         writeFile file: "results/${region}/exit_code", text: '1'
         return
     }
@@ -557,7 +562,7 @@ def runRegionalTest(String region) {
 
     // The results and the exit code come from the same task's log. The helper
     // writes 1 when the code is not there: an unknown result is not a pass.
-    sh "python3 infra/jenkins/extract_results.py results/${region}/raw_logs.json results/${region}/results.json results/${region}/exit_code || true"
+    sh "python3 infra/jenkins/extract_results.py --run-id \"\$PYWRKR_RUN_ID\" results/${region}/raw_logs.json results/${region}/results.json results/${region}/exit_code || true"
     def exitCode = readFile("results/${region}/exit_code").trim()
     echo "[${region}] Master exit code: ${exitCode}"
 }

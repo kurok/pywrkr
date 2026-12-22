@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import pywrkr
-from pywrkr import api
+from pywrkr import Config, api, arun, run
 from pywrkr.traffic_profiles import SineProfile
 
 URL = "http://127.0.0.1:1"
@@ -38,11 +37,11 @@ def test_invalid_rate_options(monkeypatch, entry, options, message):
     options = {"num_requests": 1, "connections": 1, **options}
     with pytest.raises(ValueError, match=message):
         if entry == "config":
-            pywrkr.run(pywrkr.Config(url=URL, **options))
+            run(Config(url=URL, **options))
         elif entry == "arun":
-            asyncio.run(pywrkr.arun(URL, **options))
+            asyncio.run(arun(URL, **options))
         else:
-            pywrkr.run(URL, **options)
+            run(URL, **options)
 
 
 @pytest.mark.parametrize(

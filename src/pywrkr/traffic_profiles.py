@@ -642,10 +642,13 @@ class RateLimiter:
         ramp_duration: float | None = None,
         traffic_profile: TrafficProfile | None = None,
         duration: float | None = None,
-        phase: float = 0.0,
+        shard: tuple[int, int] = (0, 1),
     ):
+        #: Node index and node count of a distributed run. The nodes share one
+        #: schedule: node i of N takes slot i, i + N, i + 2N and so on, so
+        #: together they release what a single limiter at the full rate would.
+        self._shard_index, self._shard_count = shard
         self.start_rate = rate
-        self._phase = phase
         self.end_rate = end_rate
         self.ramp_duration = ramp_duration
         self.traffic_profile = traffic_profile
@@ -698,17 +701,25 @@ class RateLimiter:
         limiter's. It is the *actual* release times, not the schedule: a run the
         client cannot keep up with spans what it really took, so a shortfall is
         still visible.
+
+        On a node of a distributed run the span starts with the cluster's
+        schedule, and the interval that closes it is one slot of the cluster, so
+        the longest span of the nodes is the span of the cluster.
         """
         first, last = self._first_release, self._last_release
         if first is None or last is None:
             return None
         if self._last_interval <= 0:
-            # The immediate first release reserves no gap, but still occupies
-            # one slot of a fixed-rate request budget.
-            return 1.0 / self.start_rate if self._is_flat() and self.start_rate > 0 else None
+            # Only the immediate first request went out, so no gap was booked. At
+            # a fixed rate it still fills one slot; without this a node with a
+            # single request left the rate of the whole cluster unknown (#659).
+            if self._is_flat() and self.start_rate > 0:
+                return 1.0 / self.start_rate / self._shard_count
+            return None
         if self._start_time is None:  # pragma: no cover - set with the first release
             return None
-        scheduled = (self._last_time - self._start_time) + self._last_interval
+        closing = self._last_interval / self._shard_count
+        scheduled = (self._last_time - self._start_time) + closing
         # The schedule is the answer while the limiter kept to it. If a slot was
         # released more than a slot late, the client could not keep up (one
         # connection, 20 requests at 100 rps: the schedule says 0.2 s, the sends
@@ -716,7 +727,7 @@ class RateLimiter:
         # the shortfall `--fail-on-rate` has to see (#475). A few milliseconds of
         # scheduling jitter on a busy runner does not qualify.
         if self._max_late > self._last_interval:
-            return (last - first) + self._last_interval
+            return (last - (self._start_time if self._shard_index else first)) + closing
         return scheduled
 
     async def _sleep(
@@ -777,18 +788,18 @@ class RateLimiter:
         if deadline is not None and now >= deadline:
             return False
         flat = self._is_flat()
-        first = self._start_time is None
-        if first:
+        # Requests that must accrue before the next slot: one, except for the
+        # first slot of a later node, which follows those of the nodes before it.
+        need = 1.0
+        if self._start_time is None:
             self._start_time = now
             self._last_time = now
             # The first request of a flat run goes out at once. A shaped run
             # does too, unless its curve is at 0 right now: then it takes its
             # slot like any other, so a profile that starts at 0 sends nothing
             # at t=0.
-            if flat and self._phase and self.start_rate > 0:
-                # Shard i starts i cluster slots later. Reserve its first slot
-                # below, before sleeping, just like any subsequent slot.
-                self._start_time = self._last_time = now + self._phase / self.start_rate
+            if self._shard_index:
+                need = self._shard_index / self._shard_count
             elif flat or self._current_rate(now) > 0:
                 self._note_release()
                 return True
@@ -801,7 +812,7 @@ class RateLimiter:
                 self._note_release()
                 return True
             interval = 1.0 / rate
-            target = self._last_time if first else self._last_time + interval
+            target = self._last_time + need * interval
             if deadline is not None and target >= deadline:
                 self.exhausted = True
                 return False
@@ -811,14 +822,14 @@ class RateLimiter:
             # curve and not at the rate that happens to hold when we ask. Booking
             # 1/rate(now) ahead made N connections reserve the next N seconds at
             # the starting rate, so a ramp was never followed (#475).
-            found = self._advance_one_slot(self._last_time, deadline)
+            found = self._advance_one_slot(self._last_time, deadline, need)
             # None: the curve gives no further slot before the deadline or the
             # end of the run (a zero tail). Refuse without reserving.
             if found is None or (deadline is not None and found >= deadline):
                 self.exhausted = True
                 return False
             target = found
-            interval = max(target - self._last_time, 0.0)
+            interval = max(target - self._last_time, 0.0) / need
         # Reserve our slot immediately so the next caller gets the slot after
         # ours -- there is no await between the read and the write. The schedule
         # follows the curve, so a caller that woke a little late leaves the
@@ -863,11 +874,13 @@ class RateLimiter:
             nxt = None
         return None if nxt is None else start + nxt
 
-    def _advance_one_slot(self, t0: float, deadline: float | None = None) -> float | None:
-        """Time at which one more request has accrued after *t0*, along the curve.
+    def _advance_one_slot(
+        self, t0: float, deadline: float | None = None, need: float = 1.0
+    ) -> float | None:
+        """Time at which *need* more requests have accrued after *t0*, along the curve.
 
         Integrates the rate segment by segment until the accumulated tokens reach
-        1. A segment ends at the next breakpoint of the profile, so a zero phase
+        *need*. A segment ends at the next breakpoint of the profile, so a zero phase
         ends and a short spike starts at the right time. A stretch at zero accrues
         nothing and is crossed with growing steps (a custom profile that reports
         no breakpoints is bisected back to where the rate returned).
@@ -894,7 +907,6 @@ class RateLimiter:
         blind = profile is not None and (
             type(profile).next_breakpoint is TrafficProfile.next_breakpoint
         )
-        need = 1.0
         t = t0
         h = step
         zero_run = False  # the last step was skipped as zero without a breakpoint

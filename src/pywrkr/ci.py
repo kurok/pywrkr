@@ -37,7 +37,12 @@ from pywrkr.compare import (
 )
 from pywrkr.config import Threshold
 from pywrkr.markdown import code_span, inline_text
-from pywrkr.reporting import compare_threshold
+from pywrkr.reporting import (
+    CUT_OFF_LEGEND,
+    STALLED_LEGEND,
+    compare_threshold,
+    unanswered_note,
+)
 
 __all__ = [
     "COMMENT_MARKER",
@@ -369,6 +374,7 @@ def _autofind_lines(results: dict) -> list[str]:
         "| Users | req/s | p50 | p95 | p99 | Error rate | Step |",
         "| ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
+    notes = ""
     for step in steps:
         users = step.get("users")
         if step.get("interrupted"):
@@ -377,6 +383,8 @@ def _autofind_lines(results: dict) -> list[str]:
             verdict = "not measured"
         else:
             verdict = "pass" if step.get("passed") else "**fail**"
+        note = unanswered_note(step.get("cut_off"), step.get("stalled"))
+        notes += note
         # A step with no latency samples carries placeholder zeros, not
         # measurements: show a dash rather than "0.00us".
         measured = step.get("measured") is not False
@@ -392,11 +400,16 @@ def _autofind_lines(results: dict) -> list[str]:
                 p95=_latency("p95"),
                 p99=_latency("p99"),
                 err=format_value(step.get("error_rate"), _PERCENT),
-                verdict=verdict,
+                verdict=verdict + note,
             )
         )
     sustainable = results.get("max_sustainable_users")
     lines.append("")
+    legend = [CUT_OFF_LEGEND] if "cut off" in notes else []
+    if "stalled" in notes:
+        legend.append(STALLED_LEGEND)
+    if legend:
+        lines += [f"_{' '.join(legend)}_", ""]
     if results.get("interrupted"):
         lines.append("**Max sustainable users:** inconclusive — the ramp was interrupted.")
     elif isinstance(sustainable, int):

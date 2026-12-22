@@ -98,6 +98,13 @@ variable "rate" {
   description = "Target requests per second (0 = unlimited)"
   type        = number
   default     = 0
+
+  # The master command adds --rate only for a positive value, so a negative one
+  # would run without any limit.
+  validation {
+    condition     = var.rate >= 0
+    error_message = "rate must be 0 (unlimited) or a positive number of requests per second."
+  }
 }
 
 variable "thresholds" {
@@ -128,6 +135,17 @@ variable "prom_remote_write" {
   description = "Prometheus Pushgateway endpoint URL (optional)"
   type        = string
   default     = ""
+}
+
+variable "run_id" {
+  description = "Identifier of this run. The master prints it in its log after the results, so a pipeline can tell its own run from an earlier one. The Jenkins pipelines set a new one for each build."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]*$", var.run_id))
+    error_message = "run_id may hold only letters, digits, '_' and '-'."
+  }
 }
 
 variable "deny_private_targets" {

@@ -102,13 +102,15 @@ class _StepLike(Protocol):
     passed: bool
     export_errors: list[dict[str, str]]
     interrupted: bool
+    cut_off: int
 
 
 def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
     """Return the exit code of an ``--autofind`` run from its step results.
 
     * 1 when every request in every step failed (connection errors or HTTP 4xx/5xx).
-      A step with no requests is not counted as all-failed.
+      A request that was cut off got no answer either. A step with no requests is
+      not counted as all-failed.
     * 0 when some step passed the ``--max-p95``/``--max-error-rate`` gate.
     * 2 when the target responded but no step passed (no sustainable load).
     * 4 combined in (via :func:`combine_exit_codes`) when any step's metrics
@@ -122,7 +124,7 @@ def autofind_exit_code(steps: Iterable[_StepLike]) -> int:
     interrupted = EXIT_INTERRUPTED if any(s.interrupted for s in all_items) else EXIT_OK
     items = [s for s in all_items if not s.interrupted]
     all_failed = bool(items) and all(
-        s.total_errors > 0 and s.total_errors >= s.total_requests for s in items
+        s.total_errors + s.cut_off > 0 and s.total_errors >= s.total_requests for s in items
     )
     if all_failed:
         base = EXIT_FAILED
