@@ -6,15 +6,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 import pywrkr
-from pywrkr import api
 
 
 @pytest.mark.parametrize("prebuilt", [False, True])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_rejects_empty_scenario(monkeypatch, prebuilt, asynchronous):
     # Avoid entering the busy loop on an implementation that lacks validation.
-    monkeypatch.setattr(api, "run_user_simulation", AsyncMock(side_effect=AssertionError))
-    monkeypatch.setattr(api, "run_benchmark", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr("pywrkr.api.run_user_simulation", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr("pywrkr.api.run_benchmark", AsyncMock(side_effect=AssertionError))
     url = "http://127.0.0.1:1"
     options = {"scenario": pywrkr.Scenario(), "connections": 1, "duration": 0.05}
     if prebuilt:
