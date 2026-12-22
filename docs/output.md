@@ -333,6 +333,7 @@ comparable.
 |-----|---------|
 | `mode` | `duration`, `requests` or `users`; prefixed `scenario:` for scenario runs |
 | `connections`, `users`, `duration`, `num_requests`, `rate`, `fail_on_rate` | The values asked for; `null` when not used |
+| `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. Only with `-u` |
 | `url_host` | `host[:port]` of the target |
 | `url` | The target, [redacted](#redaction-of-urls) |
 | `keep_alive` | Whether keep-alive was on |

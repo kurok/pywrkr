@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Sequence, TextIO
 
+from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
-from pywrkr.exit_codes import EXIT_USAGE
 from pywrkr.markdown import code_span, inline_text
 
 logger = logging.getLogger(__name__)
@@ -769,6 +769,7 @@ _CONFIG_FIELDS = (
     "mode",
     "connections",
     "users",
+    "pool_size",
     "duration",
     "num_requests",
     "rate",
@@ -896,6 +897,7 @@ class ComparisonReport:
     #: Names what was compared in the heading (one endpoint of a ``--url-file``
     #: run). Empty for a single run, whose output is unchanged.
     label: str = ""
+    strict_config: bool = False
 
     @property
     def regressed(self) -> bool:
@@ -908,6 +910,9 @@ class ComparisonReport:
 
     @property
     def exit_code(self) -> int:
+        # A strict mismatch takes precedence even when a rule also fired.
+        if self.strict_config and self.config_warnings:
+            return EXIT_FAILED
         return EXIT_REGRESSION if self.regressed else 0
 
 
@@ -994,6 +999,8 @@ def compare_results(
     current: dict,
     rules: "Sequence[FailOn] | None" = None,
     baseline_sources: "Sequence[str] | None" = None,
+    *,
+    strict_config: bool = False,
 ) -> ComparisonReport:
     """Diff two result docs and evaluate the regression rules against it."""
     names = list(dict.fromkeys(known_metrics(baseline) + known_metrics(current)))
@@ -1001,6 +1008,7 @@ def compare_results(
     report = ComparisonReport(
         metrics=[_build_delta(baseline, current, name) for name in names],
         config_warnings=config_differences(baseline, current),
+        strict_config=strict_config,
         baseline_notes=(
             [
                 "steps averaged over fewer baseline runs than the "
