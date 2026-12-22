@@ -426,7 +426,7 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `url` | `""` | Target URL, starting with `http://`, `https://`, `ws://` or `wss://`. Omit only when `args` supplies the target |
 | `args` | `""` | Other pywrkr options, for example `-c 50 -d 30 --rate 200`. Split with shell-like quoting, never run by a shell |
 | `thresholds` | `""` | Thresholds, one per line |
-| `baseline` | `""` | Results file or glob to compare with. It must not name or match `save-baseline` or `results-file` |
+| `baseline` | `""` | Results file or glob to compare with. It must not name or match a file that this run writes |
 | `fail-on` | `""` | Regression rules, one per line. Used only with `baseline` |
 | `save-baseline` | `""` | Also write this run's results here. Skipped under the [save rules](#when-the-save-is-skipped) |
 | `version` | `latest` | pywrkr version to install (for example `6.0.0`), `latest`, or `local` for the checked-out tree |
@@ -439,6 +439,10 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `summary-file` | `pywrkr-report.md` | Where the markdown report goes |
 | `title` | `pywrkr performance report` | Report heading |
 | `job-summary` | `true` | Append the report to the job summary |
+
+`results-file`, `summary-file`, `html-report`, `save-baseline`, `baseline`, and the same files in
+`args`, must be different files. The step checks this before the benchmark and fails when two are
+the same, also through a symlink or a hard link.
 
 The `version` input picks the pywrkr release, independently of the `uses:` tag. Pin it for
 reproducible runs.

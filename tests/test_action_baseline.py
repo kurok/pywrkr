@@ -217,5 +217,111 @@ class TestActionUsesTheGuard(unittest.TestCase):
             self.assertEqual(step["env"][name], value)
 
 
+INPUTS = {
+    "RESULTS_FILE": "results-file",
+    "BASELINE": "baseline",
+    "SAVE_BASELINE": "save-baseline",
+    "HTML_REPORT": "html-report",
+}
+
+
+class TestSummaryDestination(unittest.TestCase):
+    """The Markdown report must not replace another file of the run (#670)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.kept = self.root / "kept.json"
+        self.kept.write_text('{"total_requests": 1}', encoding="utf-8")
+        (self.root / "soft.md").symlink_to(self.kept)
+        os.link(self.kept, self.root / "hard.md")
+
+    def _run(self, **env: str) -> subprocess.CompletedProcess[str]:
+        blank = dict.fromkeys([*INPUTS, "SUMMARY_FILE", "PYWRKR_ARGS"], "")
+        return subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.root,
+            env={**os.environ, **blank, **env},
+            capture_output=True,
+            text=True,
+        )
+
+    def _refused(self, label: str, **env: str) -> str:
+        proc = self._run(**env)
+        self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
+        self.assertTrue(proc.stdout.startswith("::error::"), proc.stdout)
+        self.assertIn(label, proc.stdout)
+        self.assertEqual(self.kept.read_text(encoding="utf-8"), '{"total_requests": 1}')
+        return proc.stdout
+
+    def _allowed(self, **env: str) -> None:
+        proc = self._run(**env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_every_input_is_compared_through_every_alias(self) -> None:
+        for variable, label in INPUTS.items():
+            for alias in ("kept.json", "./kept.json", str(self.kept), "soft.md", "hard.md"):
+                with self.subTest(input=label, alias=alias):
+                    message = self._refused(label, SUMMARY_FILE=alias, **{variable: "kept.json"})
+                    self.assertIn("summary-file", message)
+
+    def test_a_file_that_does_not_exist_yet(self) -> None:
+        self._refused("results-file", SUMMARY_FILE="new/../run.json", RESULTS_FILE="run.json")
+
+    def test_options_in_args_are_compared_too(self) -> None:
+        for args in (
+            "--baseline kept.json",
+            "--baseline 'k*.json'",
+            "--save-baseline=kept.json",
+            "--csv kept.json",
+            "--cs=kept.json",
+            "-e kept.json",
+            "-ekept.json",
+            "--html-report kept.json",
+            "--html-r=kept.json",
+        ):
+            with self.subTest(args=args):
+                self._refused("summary-file", SUMMARY_FILE="kept.json", PYWRKR_ARGS=args)
+        # The Action stages the results, so pywrkr cannot see these collisions.
+        for args in ("--csv kept.json", "--html-report kept.json"):
+            with self.subTest(args=args):
+                self._refused("results-file", RESULTS_FILE="kept.json", PYWRKR_ARGS=args)
+
+    def test_a_baseline_glob_must_not_match_a_report(self) -> None:
+        for variable in ("SUMMARY_FILE", "HTML_REPORT"):
+            with self.subTest(variable=variable):
+                message = self._refused("a report", BASELINE="k*", **{variable: "keep.out"})
+                self.assertNotIn("compared with itself", message)
+
+    def test_valid_runs_pass(self) -> None:
+        names = {
+            "SUMMARY_FILE": "report.md",
+            "RESULTS_FILE": "run.json",
+            "BASELINE": "k*.json",
+            "SAVE_BASELINE": "next.json",
+            "HTML_REPORT": "report.html",
+        }
+        self._allowed(**names, PYWRKR_ARGS="-c 1 --csv run.csv --html -- --csv report.md")
+        self._allowed(**{**names, "PYWRKR_ARGS": "--html-report report.md"})  # the input wins
+
+    def test_reports_may_share_a_device(self) -> None:
+        self._allowed(SUMMARY_FILE=os.devnull, HTML_REPORT=os.devnull, RESULTS_FILE="run.json")
+
+    def test_a_failed_summary_writes_only_the_checked_file(self) -> None:
+        """The fallback report goes to the same input that the guard has checked."""
+        steps = yaml.safe_load((REPO_ROOT / "action.yml").read_text(encoding="utf-8"))["runs"][
+            "steps"
+        ]
+        run, render = (next(s for s in steps if s.get("id") == name) for name in ("run", "summary"))
+        self.assertEqual(run["env"]["SUMMARY_FILE"], "${{ inputs.summary-file }}")
+        self.assertEqual(render["env"]["SUMMARY_FILE"], run["env"]["SUMMARY_FILE"])
+        self.assertEqual(run["env"]["HTML_REPORT"], "${{ inputs.html-report }}")
+        self.assertIn('} > "$SUMMARY_FILE"', render["run"])
+        # A refused run fails its step, so the summary step does not start.
+        self.assertNotIn("if", render)
+        self.assertNotIn("continue-on-error", run)
+
+
 if __name__ == "__main__":
     unittest.main()
