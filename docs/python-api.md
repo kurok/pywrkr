@@ -67,9 +67,9 @@ any logging setup Python writes them to stderr.
 | `users` | `None` | Virtual users. Setting it selects user simulation |
 | `ramp_up` | `0.0` | Seconds to start all users |
 | `think_time`, `think_time_jitter` | `0.0`, `0.5` | Pause between requests per user |
-| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end |
-| `fail_on_rate` | `None` | Minimum percentage of `rate` |
-| `traffic_profile` | `None` | A traffic profile object |
+| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end. A ramp needs `rate` and `duration` |
+| `fail_on_rate` | `None` | Minimum percentage of `rate`, above 0 and up to 100. Needs `rate` |
+| `traffic_profile` | `None` | A traffic profile object. Needs `rate` and `duration`, and excludes `rate_ramp` |
 | `scenario` | `None` | A `Scenario`, see [scenarios.md](scenarios.md) |
 | `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
 | `tags` | `{}` | Metadata added to results |
@@ -91,7 +91,8 @@ Notes:
 - Virtual users run for a duration. Combining `users` with `num_requests` raises `ValueError`
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
-  before the run, by the same rules as on the command line.
+  before the run, by the same rules as on the command line. So does an option without the one it
+  needs, such as `rate_ramp` or `fail_on_rate` without `rate`.
 
 Scenarios need a `Config` or the `scenario` keyword:
 

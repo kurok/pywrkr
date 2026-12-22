@@ -353,8 +353,23 @@ def _check_load_options(config: BenchmarkConfig) -> None:
         value = getattr(config, name)
         if not 0 <= value < math.inf:
             raise ValueError(f"{name} must be finite and >= 0, got {value}")
-    if config.fail_on_rate is not None and not math.isfinite(config.fail_on_rate):
-        raise ValueError(f"fail_on_rate must be finite, got {config.fail_on_rate}")
+    if config.fail_on_rate is not None:
+        if config.rate is None:
+            raise ValueError("fail_on_rate requires rate")
+        if not 0 < config.fail_on_rate <= 100:
+            raise ValueError(f"fail_on_rate must be in (0, 100], got {config.fail_on_rate}")
+    if config.rate_ramp is not None:
+        if config.rate is None:
+            raise ValueError("rate_ramp requires rate")
+        if config.duration is None:
+            raise ValueError("rate_ramp requires duration")
+    if config.traffic_profile is not None:
+        if config.rate is None:
+            raise ValueError("traffic_profile requires rate")
+        if config.duration is None:
+            raise ValueError("traffic_profile requires duration")
+        if config.rate_ramp is not None:
+            raise ValueError("traffic_profile cannot be combined with rate_ramp")
     if not 0.0 <= config.think_time_jitter <= 1.0:
         raise ValueError(
             f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
