@@ -322,7 +322,7 @@ The first build registers the parameters, so the parameter form appears from the
 | `TEST_DURATION` | string | `60` | Seconds |
 | `USERS` | string | `0` | Virtual users per worker. 0 selects connection mode |
 | `CONNECTIONS` | string | `10` | Connections per worker. Raised to `USERS` when that is larger |
-| `RATE` | string | `0` | Total requests per second. 0 is unlimited |
+| `RATE` | string | `0` | Total requests per second. 0 is unlimited, a negative value is refused |
 | `WORKER_COUNT` | string | `2` | Number of worker tasks |
 | `THRESHOLDS` | string | empty | Comma-separated, for example `p95 < 500ms,error_rate < 1%` |
 | `SCENARIO_FILE` | string | empty | Scenario path inside the container |
@@ -383,7 +383,7 @@ text. It always sets `enable_nat_gateway = false`.
 | `test_duration` | number | `300` | Seconds |
 | `connections` | number | `100` | Connections per worker |
 | `users` | number | `0` | Virtual users per worker (0 = connection mode) |
-| `rate` | number | `0` | Total requests per second (0 = unlimited) |
+| `rate` | number | `0` | Total requests per second (0 = unlimited; a negative value is refused) |
 | `thresholds` | list(string) | `[]` | Threshold expressions |
 | `scenario_file` | string | `""` | Scenario path inside the container |
 | `tags` | map(string) | `{}` | pywrkr `--tag` values (not AWS tags) |

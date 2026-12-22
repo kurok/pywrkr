@@ -137,6 +137,13 @@ variable "rate" {
   description = "Total requests per second per region, shared by workers (0 = unlimited)"
   type        = number
   default     = 0
+
+  # The master command adds --rate only for a positive value, so a negative one
+  # would run without any limit.
+  validation {
+    condition     = var.rate >= 0
+    error_message = "rate must be 0 (unlimited) or a positive number of requests per second."
+  }
 }
 
 variable "thresholds" {

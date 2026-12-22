@@ -8,6 +8,7 @@ import importlib.util
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -182,3 +183,40 @@ def test_multi_region_unknown_exit_code_is_not_a_pass():
     text = _MULTI.read_text()
     assert "extract_results.py" in text
     assert "text: '0'" not in text and "echo '0'" not in text
+
+
+_RATE_ROOTS = [
+    _INFRA / "terraform" / "variables.tf",
+    _INFRA / "multi-region" / "terraform" / "variables.tf",
+]
+
+
+@pytest.mark.parametrize("path", _RATE_ROOTS, ids=["single", "multi"])
+def test_terraform_refuses_a_negative_rate(path, tmp_path):
+    block = re.search(r'^variable "rate" \{\n.*?^\}\n', path.read_text(), re.S | re.M).group(0)
+    assert re.search(r"condition\s*=\s*var\.rate >= 0\n", block)
+    terraform = shutil.which("terraform")
+    if terraform is None:
+        return  # the condition above is all that can be checked here
+    # The variable alone needs no provider and no network.
+    (tmp_path / "main.tf").write_text(block + 'output "rate" {\n  value = var.rate\n}\n')
+    for rate, ok in (("-1", False), ("-0.5", False), ("0", True), ("90", True)):
+        plan = subprocess.run(
+            [terraform, "plan", "-input=false", "-lock=false", f"-var=rate={rate}"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert (plan.returncode == 0) is ok, plan.stdout + plan.stderr
+        if not ok:
+            assert "rate must be 0 (unlimited)" in plan.stderr
+
+
+def test_single_region_pipeline_refuses_a_negative_rate_before_terraform():
+    text = _SINGLE.read_text()
+    check = re.search(r"params\.RATE \?: '0'\) ==~ /(.+?)/\)\) \{\s*error\(", text)
+    assert check, "RATE is not checked"
+    assert check.start() < text.index("stage('Prepare Terraform Vars')")
+    for value, ok in (("-1", False), ("0", True), ("90", True), ("", False), ("1.5", False)):
+        assert bool(re.fullmatch(check.group(1), value)) is ok
