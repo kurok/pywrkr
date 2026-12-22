@@ -39,7 +39,7 @@ def main() -> int:
         )
     except Exception as exc:  # noqa: BLE001 - a failed comment must not fail the run
         if isinstance(exc, urllib.error.HTTPError):
-            with suppress(OSError):
+            with suppress(Exception):
                 exc.close()
         print(f"pr_comment: could not post the report: {exc}", file=sys.stderr)
         return 0

@@ -54,8 +54,16 @@ def _comment(cid, login, body=None):
     }
 
 
-def _forbidden():
-    return urllib.error.HTTPError("https://x/user", 403, "Forbidden", {}, io.BytesIO(b""))
+class _ResponseWithCloseError(io.BytesIO):
+    def close(self):
+        if not self.closed:
+            super().close()
+            raise RuntimeError("response close failed")
+
+
+@pytest.fixture(params=[io.BytesIO, _ResponseWithCloseError], ids=["close-ok", "close-error"])
+def response_body(request):
+    return request.param()
 
 
 # -- F24: the author check ------------------------------------------------
@@ -106,8 +114,9 @@ def test_author_comes_from_the_token_owner():
     assert patch[1].endswith("/issues/comments/1")
 
 
-def test_author_falls_back_to_the_actions_bot():
-    with _forbidden() as error:
+def test_author_falls_back_to_the_actions_bot(response_body):
+    error = urllib.error.HTTPError("https://x/user", 403, "Forbidden", {}, response_body)
+    with error:
         api = Api([_comment(1, BOT), _comment(2, "mallory")], user=error)
         assert ci.upsert_pr_comment("o/r", 5, "## r", token="t", request=api) == "updated"
         assert error.fp.closed
@@ -137,9 +146,9 @@ def test_resolve_author_returns_the_login():
 
 
 @pytest.mark.parametrize("status", [403, 404, 410])
-def test_refused_patch_falls_back_to_post(status, capsys):
+def test_refused_patch_falls_back_to_post(status, capsys, response_body):
     error = urllib.error.HTTPError(
-        "https://api.github.com/repos/o/r/issues/comments/1", status, "refused", {}, io.BytesIO()
+        "https://api.github.com/repos/o/r/issues/comments/1", status, "refused", {}, response_body
     )
     with error:
         api = Api([_comment(1, BOT)], patch_error=error)
@@ -211,8 +220,9 @@ def _run_shim(monkeypatch, tmp_path, env, data=b"line1\rline2\n", *, error=None)
     return seen
 
 
-def test_pr_comment_closes_the_http_error_it_reports(monkeypatch, tmp_path, capsys):
-    with _forbidden() as error:
+def test_pr_comment_closes_the_http_error_it_reports(monkeypatch, tmp_path, capsys, response_body):
+    error = urllib.error.HTTPError("https://x/user", 403, "Forbidden", {}, response_body)
+    with error:
         _run_shim(monkeypatch, tmp_path, {}, error=error)
         assert error.fp.closed
     assert "could not post the report: HTTP Error 403: Forbidden" in capsys.readouterr().err
