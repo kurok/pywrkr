@@ -679,7 +679,14 @@ class RateLimiter:
         the longest span of the nodes is the span of the cluster.
         """
         first, last = self._first_release, self._last_release
-        if first is None or last is None or self._last_interval <= 0:
+        if first is None or last is None:
+            return None
+        if self._last_interval <= 0:
+            # Only the immediate first request went out, so no gap was booked. At
+            # a fixed rate it still fills one slot; without this a node with a
+            # single request left the rate of the whole cluster unknown (#659).
+            if self._is_flat() and self.start_rate > 0:
+                return 1.0 / self.start_rate / self._shard_count
             return None
         if self._start_time is None:  # pragma: no cover - set with the first release
             return None

@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestServer as Server
 
 from pywrkr import Config
 from pywrkr import traffic_profiles as tp
+from pywrkr.config import WorkerStats, merge_stats
 from pywrkr.distributed import (
     _deserialize_config,
     _serialize_config,
@@ -63,6 +64,24 @@ class TestClusterSlots(IsolatedAsyncioTestCase):
         self.assertEqual(len(arrivals), 5)
         self.assertEqual(report["rate_verdict"]["window_sec"], 0.5)
         self.assertEqual(report["rate_achieved"], 10)
+        self.assertEqual(code, 0)
+
+    async def test_single_request_worker_keeps_the_rate_floor(self):
+        for delay, code, passed in ((0.2, 1, False), (0, 0, True)):
+            with self.subTest(delay=delay):
+                arrivals, got, report = await self.cluster(
+                    2, delay, duration=None, num_requests=3, rate=100, fail_on_rate=95
+                )
+                self.assertEqual(len(arrivals), 3)
+                self.assertEqual(report["rate_verdict"]["passed"], passed)
+                self.assertEqual(report["rate_verdict"]["floor_failed"], not passed)
+                self.assertEqual(got, code)
+
+    async def test_worker_without_a_request_keeps_the_rate_floor(self):
+        _, code, report = await self.cluster(
+            3, 0.2, duration=None, num_requests=2, rate=100, fail_on_rate=95
+        )
+        self.assertTrue(report["rate_verdict"]["passed"])
         self.assertEqual(code, 0)
 
 
@@ -123,3 +142,11 @@ def test_malformed_shard_is_refused(shard):
     data = _serialize_config(Config(url="http://127.0.0.1/", rate=4.0))
     with pytest.raises(ValueError, match="rate_shard"):
         _deserialize_config({**data, "rate_shard": shard})
+
+
+def test_node_that_reports_no_span_leaves_the_cluster_unknown():
+    def node(requests, span):
+        return WorkerStats(total_requests=requests, rate_span=span)
+
+    assert merge_stats([node(2, 0.3), node(1, None)]).rate_span is None
+    assert merge_stats([node(2, 0.3), node(0, None)]).rate_span == 0.3

@@ -685,12 +685,18 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
         # interval after it.
         self.assertAlmostEqual(limiter.send_span(), 0.105, delta=0.003)
 
-    async def test_a_single_slot_has_no_span(self):
+    async def test_a_single_slot_fills_one_interval(self):
+        # One request of a shard used to leave the whole cluster without a
+        # verdict (#659). At a fixed rate its slot is known.
         from pywrkr.traffic_profiles import RateLimiter
 
         limiter = RateLimiter(rate=100.0)
-        await limiter.acquire()
         self.assertIsNone(limiter.send_span())
+        await limiter.acquire()
+        self.assertAlmostEqual(limiter.send_span(), 0.01)
+        shaped = RateLimiter(rate=100.0, end_rate=200.0, ramp_duration=10.0)
+        await shaped.acquire()
+        self.assertIsNone(shaped.send_span())
 
     async def _run(self, url_query, *, connections, rate, n, floor=90):
         import asyncio
@@ -786,6 +792,7 @@ class TestRateSpanOnTheWire(unittest.TestCase):
 
         def with_span(span):
             ws = WorkerStats()
+            ws.total_requests = 1
             ws.rate_span = span
             return ws
 
