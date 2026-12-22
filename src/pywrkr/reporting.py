@@ -661,9 +661,8 @@ def _get_step_metric_value(
     Nothing is computed here. The step's block is built by :func:`step_block`
     (through :func:`build_step_stats`) and read by the same
     :func:`pywrkr.compare.step_metric_value` that evaluates a results file, so
-    the live gate and ``pywrkr summary`` agree by construction, rounding
-    included. *step_stats* lets a caller evaluating several thresholds build the
-    blocks once.
+    the live gate and ``pywrkr summary`` agree by construction. *step_stats*
+    lets a caller evaluating several thresholds build the blocks once.
     """
     if step_stats is None:
         step_stats = build_step_stats(stats, duration)
@@ -684,7 +683,7 @@ def _get_metric_value(
         if not stats.latencies:
             return None
         if metric == "avg_latency":
-            return sum(stats.latencies) / len(stats.latencies)
+            return statistics.mean(stats.latencies)
         return max(stats.latencies) if metric == "max_latency" else min(stats.latencies)
     if metric == "error_rate":
         # A rate over no requests is undefined, not zero.
@@ -708,13 +707,12 @@ def _get_metric_value(
         # The results file stores round(duration, 3); gate on the same number.
         return round(duration, 3)
     if metric == "median_latency":
-        median = pct_map.get(50)
-        return None if median is None else round(median, 6)
+        return pct_map.get(50)
     if metric == "stdev_latency":
         finite = [x for x in stats.latencies if math.isfinite(x)]
         if not finite:
             return None
-        return round(statistics.stdev(finite), 6) if len(finite) > 1 else 0.0
+        return statistics.stdev(finite) if len(finite) > 1 else 0.0
     return None
 
 
@@ -948,27 +946,27 @@ def step_block(samples: Sequence[float], errors: int, attempts: int, duration: f
     Latency fields come from the finite samples only and are left out when there
     are none (the step then reports "not measured" for a latency rule, not 0).
     Every percentile the vocabulary knows is written, with p99.9 and p99.99 only
-    when the sample count resolves them. Rounding happens here and nowhere else,
-    so a live threshold and one read back from the results file see one number.
+    when the sample count resolves them. Keep full precision for both live
+    and saved thresholds. Round only when displaying the metrics.
     """
     block: dict = {
         "count": attempts,
         "errors": errors,
-        "requests_per_sec": round(attempts / duration, 2) if duration > 0 else 0.0,
-        "error_rate": round(errors / attempts * 100, 8) if attempts > 0 else 0.0,
+        "requests_per_sec": attempts / duration if duration > 0 else 0.0,
+        "error_rate": errors * 100 / attempts if attempts > 0 else 0.0,
     }
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:
         return block
     pct_map = dict(compute_percentiles(finite))
-    block["min"] = round(min(finite), 6)
-    block["max"] = round(max(finite), 6)
-    block["mean"] = round(statistics.mean(finite), 6)
-    block["median"] = round(pct_map.get(50, statistics.median(finite)), 6)
+    block["min"] = min(finite)
+    block["max"] = max(finite)
+    block["mean"] = statistics.mean(finite)
+    block["median"] = pct_map.get(50, statistics.median(finite))
     for pct, value in pct_map.items():
-        block[f"p{pct:g}"] = round(value, 6)
+        block[f"p{pct:g}"] = value
     if len(finite) > 1:
-        block["stdev"] = round(statistics.stdev(finite), 6)
+        block["stdev"] = statistics.stdev(finite)
     return block
 
 
@@ -1150,7 +1148,7 @@ def build_results_dict(
         "total_requests": stats.total_requests,
         "total_errors": stats.errors,
         "successful_requests": successful,
-        "requests_per_sec": round(rps, 2),
+        "requests_per_sec": rps,
         "successful_requests_per_sec": round(successful / duration if duration > 0 else 0, 2),
         "transfer_per_sec_bytes": round(transfer_rate, 2),
         "total_bytes": stats.total_bytes,
@@ -1263,15 +1261,13 @@ def build_results_dict(
         # also use nearest-rank).
         median = pct_map.get(50, statistics.median(finite_latencies))
         result["latency"] = {
-            "min": round(min(finite_latencies), 6),
-            "max": round(max(finite_latencies), 6),
-            "mean": round(statistics.mean(finite_latencies), 6),
-            "median": round(median, 6),
-            "stdev": (
-                round(statistics.stdev(finite_latencies), 6) if len(finite_latencies) > 1 else 0
-            ),
+            "min": min(finite_latencies),
+            "max": max(finite_latencies),
+            "mean": statistics.mean(finite_latencies),
+            "median": median,
+            "stdev": statistics.stdev(finite_latencies) if len(finite_latencies) > 1 else 0,
         }
-        result["percentiles"] = {f"p{p}": round(v, 6) for p, v in pct_pairs}
+        result["percentiles"] = {f"p{p}": v for p, v in pct_pairs}
     # Per-step latency stats for scenario mode
     step_stats = build_step_stats(stats, duration)
     if step_stats:
