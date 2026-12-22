@@ -52,7 +52,79 @@ class TestCheckBaseline(unittest.TestCase):
         self.assertIsNone(self._check("perf/run-?.json", save="perf/run-10.json"))
 
     def test_no_baseline_is_allowed(self) -> None:
-        self.assertIsNone(self._check("", save="res.json"))
+        self.assertIsNone(self._check("", save="other.json"))
+
+    def test_results_file_cannot_alias_save_baseline(self) -> None:
+        self.assertIn("results-file", self._check("", save="res.json"))
+        os.link(self.root / "perf/run-1.json", self.root / "hard.json")
+        self.assertIn("results-file", self._check("", save="hard.json", results="perf/run-1.json"))
+
+    def test_script_rejects_destination_aliases_passed_via_args(self) -> None:
+        for args in [
+            "--baseline perf/run-1.json",
+            "--save-baseline=perf/run-1.json",
+            "--save-b perf/run-1.json",
+        ]:
+            with self.subTest(args=args):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT)],
+                    cwd=self.root,
+                    env={
+                        **os.environ,
+                        "BASELINE": "",
+                        "SAVE_BASELINE": "",
+                        "RESULTS_FILE": "perf/run-1.json",
+                        "PYWRKR_ARGS": args,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
+                self.assertIn("results-file", proc.stdout)
+
+    def test_script_allows_an_args_baseline_glob_that_matches_an_output(self) -> None:
+        glob_args = "--baseline 'perf/*.json' --fail-on 'p95 > +10%'"
+        for args, baseline, save, results, expected in [
+            (glob_args, "", "perf/new.json", "res.json", 0),
+            (glob_args + " --save-baseline perf/new.json", "", "", "res.json", 0),
+            (glob_args, "", "", "perf/new.json", 0),
+            (glob_args, "", "", "perf/run-1.json", 0),
+            # `summary` reads the baseline input after the run: still refused.
+            ("", "perf/*.json", "perf/new.json", "res.json", 64),
+            ("", "perf/*.json", "", "perf/new.json", 64),
+        ]:
+            with self.subTest(args=args, baseline=baseline, save=save, results=results):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT)],
+                    cwd=self.root,
+                    env={
+                        **os.environ,
+                        "BASELINE": baseline,
+                        "SAVE_BASELINE": save,
+                        "RESULTS_FILE": results,
+                        "PYWRKR_ARGS": args,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+
+    def test_script_rejects_a_nonregular_results_destination(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.root,
+            env={
+                **os.environ,
+                "BASELINE": "",
+                "SAVE_BASELINE": "",
+                "RESULTS_FILE": "perf",
+                "PYWRKR_ARGS": "",
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
+        self.assertIn("regular file", proc.stdout)
 
     def test_glob_matching_an_existing_file(self) -> None:
         self._refused("save-baseline", "perf/*.json", save="perf/run-1.json")

@@ -77,11 +77,12 @@ scenario runs.
 
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
-- A step keeps the method, path and query, body and chosen headers. JSON object and array bodies are
-  written as JSON. Steps are named `Step N: METHOD /path`.
-- The pause on a step is the time between the end of the previous kept request and the start of this
-  one, times the multiplier, limited to 30 seconds and rounded to 0.01. Without timestamps, the
-  previous request's duration is used. A zero pause is not written.
+- A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
+  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+- The pause on a step runs after its request. It is the time between the end of this request and the
+  start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
+  Without timestamps, this request's duration is used. A zero pause is not written, and the last
+  step has none.
 
 ### URL-file output
 
@@ -93,15 +94,17 @@ dropped.
 
 A HAR from a logged-in session contains its secrets. They can end up in the output:
 
-- query strings are always copied into step paths and URL lines;
+- query strings and path parameters (such as `;jsessionid=...`) are always copied into step paths and
+  URL lines;
 - request bodies (such as a login password) are copied in scenario format;
 - `--preserve-headers` keeps `Cookie`, `Authorization`, `X-API-Key` and similar;
 - `user:password@` in a recorded URL stays in `base_url` (or the URL lines).
 
 pywrkr keeps these values because a scenario is usually replayed against the same system. It warns
-when a header, query parameter or body field has a credential-like name, or a body's text mentions a
-password, secret, token, API key or credential. The warning names fields, not values; a name that
-looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss things.
+when a header, path parameter, query parameter or body field has a credential-like name, or a body's
+text mentions a password, secret, token, API key or credential. The warning names fields, not values;
+a name that looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss
+things.
 Read the file before you commit it. Replace secrets with `${...}` placeholders and supply them with
 a [data set](scenarios.md#data-sets) or an [`extract`](scenarios.md#extraction-and-correlation) step.
 
@@ -163,6 +166,14 @@ pywrkr does not invent data such as ids.
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
   A required property with no usable type becomes `${name}`; an optional one is left out.
+- A step with a body gets the `Content-Type` the spec declares, such as `application/merge-patch+json`.
+  A range such as `application/*+json` becomes `application/json`.
+- For `application/json` and `+json` types, a number, boolean or string example is sent as JSON, so
+  `hello` goes out as `"hello"`. A string that is itself JSON text is sent as written when the
+  schema's type is not `string`. For other types, such as `application/x-ndjson`, a string is always
+  sent as written.
+- A body example or default that is null or empty is sent as `null` only when the schema allows null.
+  Otherwise it counts as not given.
 - `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
   every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in

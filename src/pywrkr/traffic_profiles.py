@@ -89,6 +89,12 @@ def _on_off_time(window: float, period: float, on_dur: float) -> float:
     return whole * on_dur + min(window - whole * period, on_dur)
 
 
+def _check_finite(**parameters: float) -> None:
+    for name, value in parameters.items():
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be finite, got {value}")
+
+
 class SineProfile(TrafficProfile):
     """Sinusoidal oscillation between *min_factor* and 1.0 of base_rate.
 
@@ -100,6 +106,7 @@ class SineProfile(TrafficProfile):
     name = "sine"
 
     def __init__(self, cycles: float = 2.0, min_factor: float = 0.1):
+        _check_finite(cycles=cycles)
         if not (0 <= min_factor <= 1):
             raise ValueError(f"SineProfile min_factor must be between 0 and 1, got {min_factor}")
         self.cycles = cycles
@@ -134,6 +141,8 @@ class StepProfile(TrafficProfile):
         if not levels:
             raise ValueError("step profile requires at least one level")
         for i, level in enumerate(levels):
+            if not math.isfinite(level):
+                raise ValueError(f"StepProfile level at index {i} must be finite, got {level}")
             if level < 0:
                 raise ValueError(
                     f"StepProfile levels must be non-negative, got {level} at index {i}"
@@ -169,6 +178,7 @@ class SawtoothProfile(TrafficProfile):
     piecewise_linear = True
 
     def __init__(self, cycles: float = 3.0, min_factor: float = 0.1):
+        _check_finite(cycles=cycles)
         if not (0 <= min_factor <= 1):
             raise ValueError(
                 f"SawtoothProfile min_factor must be between 0 and 1, got {min_factor}"
@@ -204,6 +214,7 @@ class SquareProfile(TrafficProfile):
     piecewise_linear = True
 
     def __init__(self, cycles: float = 3.0, low_factor: float = 0.2):
+        _check_finite(cycles=cycles)
         if not (0 <= low_factor <= 1):
             raise ValueError(f"SquareProfile low_factor must be between 0 and 1, got {low_factor}")
         self.cycles = cycles
@@ -252,6 +263,9 @@ class SpikeProfile(TrafficProfile):
         multiplier: float = 5.0,
         baseline: float = 0.2,
     ):
+        _check_finite(
+            interval=interval, spike_dur=spike_dur, multiplier=multiplier, baseline=baseline
+        )
         if interval <= 0:
             raise ValueError(f"SpikeProfile interval must be greater than 0, got {interval}")
         if spike_dur <= 0:

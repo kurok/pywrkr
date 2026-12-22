@@ -287,6 +287,17 @@ class _Parser(argparse.ArgumentParser):
         self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 
 
+def _finite_float(raw: str) -> float:
+    """Parse a load parameter before any mode can start a runner."""
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be finite, got {raw!r}")
+    return value
+
+
 def _add_core_options(parser: argparse.ArgumentParser) -> None:
     """Add core HTTP and connection options to the parser."""
     parser.add_argument("url", nargs="?", default=None, help="Target URL to benchmark")
@@ -300,7 +311,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-d",
         "--duration",
-        type=float,
+        type=_finite_float,
         default=None,
         help="Duration of test in seconds (default: 10; mutually exclusive with -n)",
     )
@@ -423,7 +434,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_TIMEOUT,
         help=f"Request timeout in seconds (default: {DEFAULT_TIMEOUT})",
     )
@@ -566,7 +577,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--export-interval",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Stream metric snapshots to the configured OTel/Prometheus endpoint every "
@@ -595,19 +606,19 @@ def _add_user_simulation_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--ramp-up",
-        type=float,
+        type=_finite_float,
         default=0,
         help="Ramp-up period in seconds to start all users (default: 0)",
     )
     parser.add_argument(
         "--think-time",
-        type=float,
+        type=_finite_float,
         default=1.0,
         help="Mean think time in seconds between requests per user (default: 1.0)",
     )
     parser.add_argument(
         "--think-jitter",
-        type=float,
+        type=_finite_float,
         default=0.5,
         help="Think time jitter factor 0-1 (default: 0.5, e.g. 1s +/-50%%)",
     )
@@ -616,11 +627,14 @@ def _add_user_simulation_options(parser: argparse.ArgumentParser) -> None:
 def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     """Add rate limiting and traffic shaping options to the parser."""
     parser.add_argument(
-        "--rate", type=float, default=None, help="Target requests per second (constant rate mode)"
+        "--rate",
+        type=_finite_float,
+        default=None,
+        help="Target requests per second (constant rate mode)",
     )
     parser.add_argument(
         "--fail-on-rate",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="PERCENT",
         help=(
@@ -632,7 +646,7 @@ def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--rate-ramp",
-        type=float,
+        type=_finite_float,
         default=None,
         help="Linearly ramp rate from --rate to this value over the duration",
     )
@@ -683,19 +697,19 @@ def _add_autofind_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--max-error-rate",
-        type=float,
+        type=_finite_float,
         default=1.0,
         help="Autofind: stop when error rate exceeds this percent (default: 1.0)",
     )
     parser.add_argument(
         "--max-p95",
-        type=float,
+        type=_finite_float,
         default=5.0,
         help="Autofind: stop when p95 latency exceeds this in seconds (default: 5.0)",
     )
     parser.add_argument(
         "--step-duration",
-        type=float,
+        type=_finite_float,
         default=30.0,
         help="Autofind: duration of each step test in seconds (default: 30)",
     )
@@ -713,7 +727,7 @@ def _add_autofind_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--step-multiplier",
-        type=float,
+        type=_finite_float,
         default=2.0,
         help="Autofind: multiply users by this each step (default: 2.0)",
     )
@@ -768,7 +782,7 @@ def _add_distributed_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--worker-wait-timeout",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help=(
@@ -998,7 +1012,7 @@ def _run_compare(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
-    report = compare_results(baseline, current, rules, sources)
+    report = compare_results(baseline, current, rules, sources, strict_config=args.strict_config)
     render_report(report, args.format)
 
     if report.config_warnings and args.strict_config:
@@ -1007,7 +1021,6 @@ def _run_compare(args: argparse.Namespace) -> None:
             "Error: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        sys.exit(EXIT_FAILED)
     sys.exit(report.exit_code)
 
 
@@ -1131,8 +1144,16 @@ def _run_summary(args: argparse.Namespace) -> None:
     # a full single-run document; gate on it and report per endpoint.
     endpoint_rows = None
     if results.get("mode") == "multi_url":
-        endpoint_rows = ci.endpoint_outcomes(results, thresholds)
-        outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
+        try:
+            endpoint_rows = ci.endpoint_outcomes(results, thresholds)
+        except ValueError as e:
+            print(f"Error: {args.results}: {e}", file=sys.stderr)
+            sys.exit(EXIT_USAGE)
+        if endpoint_rows:
+            outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
+        else:
+            # No endpoint produced a measurement, even for a count threshold.
+            outcomes = ci.evaluate_from_results({}, thresholds)
     else:
         outcomes = ci.evaluate_from_results(results, thresholds)
     markdown = ci.render_markdown(
@@ -1192,7 +1213,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-message-interval",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_MESSAGE_INTERVAL,
         metavar="SECONDS",
         help=f"Seconds between sends on one socket (default: {DEFAULT_WS_MESSAGE_INTERVAL}); "
@@ -1206,7 +1227,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-reply-timeout",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Seconds to wait for a reply (default: --timeout)",
@@ -1221,7 +1242,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-ping-interval",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Send a ping every SECONDS to keep idle sockets alive",
@@ -1235,7 +1256,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-close-timeout",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_CLOSE_TIMEOUT,
         metavar="SECONDS",
         help=f"Seconds to wait for the peer's close frame (default: {DEFAULT_WS_CLOSE_TIMEOUT})",
@@ -1247,7 +1268,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-reconnect-delay",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_RECONNECT_DELAY,
         metavar="SECONDS",
         help=f"Pause before every reconnect (default: {DEFAULT_WS_RECONNECT_DELAY})",
@@ -1823,6 +1844,8 @@ def _validate_url_and_mode(
             w_port = int(port_str)
         except ValueError:
             parser.error(f"Invalid port in --worker: {port_str}")
+        if not 1 <= w_port <= 65535:
+            parser.error(f"--worker port must be between 1 and 65535, got {port_str}")
         host = normalize_host(host)
         worker_secret = _resolve_worker_secret(args)
         try:
@@ -1876,6 +1899,8 @@ def _validate_url_and_mode(
             parser.error("--master requires --expect-workers N (N >= 1)")
         if args.url is None:
             parser.error("--master requires a target URL")
+        if not 1 <= args.port <= 65535:
+            parser.error(f"--port must be between 1 and 65535, got {args.port}")
         args.worker_wait_timeout = _resolve_worker_wait_timeout(parser, args)
 
     # URL is required for all remaining modes

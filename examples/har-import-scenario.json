@@ -6,13 +6,14 @@
     {
       "name": "GET /users",
       "path": "/users",
-      "method": "GET"
+      "method": "GET",
+      "think_time": 0.08
     },
     {
       "name": "GET /users/42",
       "path": "/users/42",
       "method": "GET",
-      "think_time": 0.08
+      "think_time": 0.21
     },
     {
       "name": "POST /users",
@@ -25,7 +26,7 @@
         "name": "Alice",
         "email": "alice@example.com"
       },
-      "think_time": 0.21
+      "think_time": 1.35
     },
     {
       "name": "PUT /users/42",
@@ -37,13 +38,12 @@
       "body": {
         "name": "Alice Updated"
       },
-      "think_time": 1.35
+      "think_time": 0.3
     },
     {
       "name": "DELETE /users/42",
       "path": "/users/42",
-      "method": "DELETE",
-      "think_time": 0.3
+      "method": "DELETE"
     }
   ]
 }

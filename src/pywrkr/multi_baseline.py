@@ -239,10 +239,10 @@ def compare_multi_results(
             if strict:
                 codes[index - 1] = EXIT_FAILED
             continue
-        report = compare_results(base, endpoint, rules, result.sources)
+        report = compare_results(base, endpoint, rules, result.sources, strict_config=strict)
         interrupted = bool(endpoint.get("interrupted"))
         report.label = f"#{index} {key}" + (" (interrupted, partial)" if interrupted else "")
-        gate = EXIT_FAILED if strict and report.config_warnings else report.exit_code
+        gate = report.exit_code
         method, url = _split_key(key)
         result.endpoints.append(EndpointComparison(index, method, url, report, gate, interrupted))
         codes[index - 1] = gate
