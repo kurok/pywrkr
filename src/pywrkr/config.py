@@ -1322,6 +1322,9 @@ class BenchmarkConfig:
     #: Nodes whose absolute traffic-profile levels add up to the cluster rate;
     #: set by a distributed master on its report config, 1 for a single run.
     rate_nodes: int = 1
+    #: Index and count of the nodes that share the rate schedule; set by a
+    #: distributed master on each node's config, (0, 1) for a single run.
+    rate_shard: tuple[int, int] = (0, 1)
     # Scenario mode
     scenario: "Scenario | None" = None
     # Latency breakdown mode
