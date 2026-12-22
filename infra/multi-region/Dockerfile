@@ -43,6 +43,22 @@ RUN pip install --no-cache-dir --root-user-action=ignore --require-hashes --only
     && pip check \
     && rm /tmp/*.whl /tmp/requirements-image.txt
 
-COPY infra/multi-region/scenarios/ /scenarios/
+# The mode is set here so that the runtime user can read the scenarios even
+# when the build agent checked them out under a restrictive umask.
+COPY --chmod=0755 infra/multi-region/scenarios/ /scenarios/
+
+# As in the root image: a load generator has no reason to be uid 0. The master
+# task writes only /tmp/results.json and the workers write nothing.
+RUN adduser -D -u 10001 pywrkr
+USER pywrkr
+
+# A directory the runtime user can write to, so a relative --json path works.
+WORKDIR /home/pywrkr
+
+# As in the root image: no network target, only that the entrypoint is
+# installed and importable. ECS does not read this; the master task has its own
+# healthCheck in Terraform.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD pywrkr --help > /dev/null 2>&1 || exit 1
 
 ENTRYPOINT ["pywrkr"]

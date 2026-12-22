@@ -530,3 +530,70 @@ def test_the_jenkins_pipeline_builds_the_multi_region_image_with_buildkit():
     assert builds
     for line in builds:
         assert "DOCKER_BUILDKIT=1 docker build" in line, line
+
+
+# --- Non-root runtime and HEALTHCHECK (#537) --------------------------------
+
+RUNTIME_UID = "10001"
+
+
+def _final_stage(dockerfile: Path) -> list[str]:
+    """The instructions of the last stage: what the image that ships is made of."""
+    lines = _logical_lines(dockerfile.read_text())
+    starts = [i for i, line in enumerate(lines) if line.split(None, 1)[0].upper() == "FROM"]
+    return lines[starts[-1] :]
+
+
+def _instructions(lines: list[str], keyword: str) -> list[str]:
+    """The arguments of every *keyword* instruction in *lines*, in order."""
+    found = []
+    for line in lines:
+        parts = line.split(None, 1)
+        if parts[0].upper() == keyword and len(parts) == 2:
+            found.append(parts[1].strip())
+    return found
+
+
+@EVERY_DOCKERFILE
+def test_every_dockerfile_ends_as_a_non_root_user(dockerfile):
+    users = _instructions(_final_stage(dockerfile), "USER")
+    assert users, "the final stage has no USER, so the container runs as root"
+    user = users[-1].split(":", 1)[0]
+    assert user != "root" and not re.fullmatch(r"0+", user), f"the container runs as {users[-1]}"
+
+
+@EVERY_DOCKERFILE
+def test_every_dockerfile_has_a_healthcheck(dockerfile):
+    checks = _instructions(_final_stage(dockerfile), "HEALTHCHECK")
+    assert checks, "the final stage has no HEALTHCHECK"
+    assert checks[-1].upper() != "NONE", "the HEALTHCHECK is disabled"
+
+
+@EVERY_DOCKERFILE
+def test_every_dockerfile_uses_the_same_user_and_healthcheck(dockerfile):
+    """A fixed uid, and a healthcheck with no network target, as in the root image."""
+    stage, root_stage = _final_stage(dockerfile), _final_stage(DOCKERFILE)
+    created = [c for c in _commands(_runtime_run_lines(dockerfile)) if c.startswith("adduser ")]
+    assert created == [f"adduser -D -u {RUNTIME_UID} pywrkr"]
+    for keyword in ("USER", "WORKDIR", "HEALTHCHECK"):
+        assert _instructions(stage, keyword) == _instructions(root_stage, keyword), keyword
+
+
+def test_the_multi_region_scenarios_are_readable_by_the_runtime_user():
+    """The mode is set in the image, not taken from the build agent's umask."""
+    copies = [
+        c
+        for c in _instructions(_final_stage(ROOT / MULTI_REGION_DOCKERFILE), "COPY")
+        if c.endswith(" /scenarios/")
+    ]
+    assert copies == ["--chmod=0755 infra/multi-region/scenarios/ /scenarios/"]
+
+
+def test_the_multi_region_smoke_test_checks_the_user_and_the_healthcheck():
+    workflow = yaml.safe_load(MULTI_REGION_WORKFLOW.read_text())
+    (job,) = workflow["jobs"].values()
+    script = next(s for s in job["steps"] if s.get("name") == "Check the image")["run"]
+    assert 'uid=$(docker run --rm --entrypoint id "$image" -u)' in script
+    assert 'test "$uid" -ne 0' in script
+    assert ".Config.Healthcheck.Test" in script
+    assert 'docker run --rm --entrypoint sh "$image" -c "$healthcheck"' in script
