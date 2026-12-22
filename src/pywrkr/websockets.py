@@ -138,40 +138,78 @@ def _build_ssl_context(config: BenchmarkConfig) -> "ssl.SSLContext | None":
     return ssl_context_from(config.ssl_config)
 
 
+#: How long a message in flight when the run stops may still wait for its reply.
+#: An HTTP request gets the same second after the deadline (_calc_effective_timeout).
+_STOP_REPLY_SECONDS = 1.0
+
+
+class _ReplyWaiter:
+    """Bounded reads on one socket, cut short when the run stops.
+
+    The read runs in the caller's task, because a task for each reply costs half
+    the message rate of a fast server.
+    """
+
+    def __init__(self, ws: "aiohttp.ClientWebSocketResponse[Any]", stop: asyncio.Event) -> None:
+        self._ws = ws
+        self._stop = stop
+        self._limit: "asyncio.Timeout | None" = None
+        self._grace = 0.0
+
+    async def receive(self, timeout: float, grace: float = 0.0) -> "aiohttp.WSMessage | None":
+        """Read one frame, or return None after *timeout*.
+
+        Once the run stops, the wait lasts at most *grace* seconds more.
+        """
+        self._grace = grace
+        if self._stop.is_set():
+            timeout = min(timeout, grace)
+        try:
+            async with asyncio.timeout(timeout) as self._limit:
+                return await self._ws.receive()
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self._limit = None
+
+    async def watch_stop(self) -> None:
+        """Shorten the read in progress when the run stops."""
+        await self._stop.wait()
+        limit = self._limit
+        if limit is None or limit.expired():
+            return
+        end = asyncio.get_running_loop().time() + self._grace
+        when = limit.when()
+        if when is None or end < when:
+            limit.reschedule(end)
+
+
 async def _drain_reply(
-    ws: "aiohttp.ClientWebSocketResponse[Any]",
+    replies: _ReplyWaiter,
     stats: WorkerStats,
     ws_stats: WsStats,
-    ws_config: "WebSocketConfig",
-    stop: asyncio.Event,
+    timeout: float,
 ) -> "float | None":
-    """Time one reply, keeping at most one message outstanding even after timeout."""
+    """Wait for the reply to the message just sent.
+
+    Returns the seconds it took, or None when there was none in time. The message
+    is then counted as one error, and the late reply gets one more *timeout* to
+    arrive, so that it is not taken for the reply to the next message. After that
+    the reply is treated as lost.
+    """
     started = time.monotonic()
-    reader = asyncio.create_task(ws.receive())
-    try:
-        done, _ = await asyncio.wait({reader}, timeout=ws_config.reply_timeout)
-        if not done:
-            ws_stats.reply_timeouts += 1
-            stats.errors += 1
-            stats.error_types["ws_reply_timeout"] += 1
-            # This message still owns the next reply. Wait for it before
-            # sending again, but never include the late frame in RTT samples.
-            await _first_of(stop.wait(), reader)
-            if reader.done() and _account_message(
-                reader.result(), stats, ws_stats, already_counted=True
-            ):
-                ws_stats.unexpected_replies += 1
-            return None
+    msg = await replies.receive(timeout, _STOP_REPLY_SECONDS)
+    if msg is not None:
         elapsed = time.monotonic() - started
-        if not _account_message(reader.result(), stats, ws_stats):
-            return None
-        return elapsed
-    finally:
-        if not reader.done():
-            # Cancelling receive() stamps even a clean close as abnormal.
-            # Wake the reader with a close frame on stop or cancellation.
-            await _close_socket(ws, ws_stats, ws_config.close_timeout)
-            await _drain_reader(reader, ws_config.close_timeout)
+        return elapsed if _account_message(msg, stats, ws_stats) else None
+
+    ws_stats.reply_timeouts += 1
+    stats.errors += 1
+    stats.error_types["ws_reply_timeout"] += 1
+    late = await replies.receive(timeout)
+    if late is not None and _account_message(late, stats, ws_stats, already_counted=True):
+        ws_stats.unexpected_replies += 1
+    return None
 
 
 #: How long to look for an already-buffered close frame after a send failure.
@@ -492,35 +530,49 @@ async def _send_loop(
     """
     if run_start is None:
         run_start = time.monotonic()
+    replies = _ReplyWaiter(ws, stop)
+    watcher = asyncio.create_task(replies.watch_stop())
     index = 0
-    while not stop.is_set():
-        payload = ws_config.messages[index % len(ws_config.messages)]
-        index += 1
-        try:
-            await ws.send_str(payload)
-        except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as exc:
-            return exc
-        ws_stats.messages_sent += 1
-        ws_stats.bytes_sent += len(payload.encode())
-        stats.total_requests += 1
-        _count_second(stats.rps_per_second, time.monotonic(), run_start)
+    reply_lost = False
+    try:
+        while not stop.is_set():
+            # A frame that came after its message was given up, and before the
+            # next one is sent, cannot answer the next one.
+            while reply_lost and (overdue := await replies.receive(0)) is not None:
+                if not _account_message(overdue, stats, ws_stats):
+                    return None
+                ws_stats.unexpected_replies += 1
 
-        if ws_config.expect_reply:
-            rtt = await _drain_reply(ws, stats, ws_stats, ws_config, stop)
-            if rtt is not None:
-                ws_stats.rtt_latencies.append(rtt)
-                _record_latency(stats, rtt)
-            elif ws.closed or stop.is_set():
-                return None
+            payload = ws_config.messages[index % len(ws_config.messages)]
+            index += 1
+            try:
+                await ws.send_str(payload)
+            except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as exc:
+                return exc
+            ws_stats.messages_sent += 1
+            ws_stats.bytes_sent += len(payload.encode())
+            stats.total_requests += 1
+            _count_second(stats.rps_per_second, time.monotonic(), run_start)
 
-        if ws_config.message_interval <= 0:
-            # Flat-out send loop: yield so the receive path and the stop event
-            # get a turn instead of starving inside a tight coroutine.
-            await asyncio.sleep(0)
-            continue
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=ws_config.message_interval)
-    return None
+            if ws_config.expect_reply:
+                rtt = await _drain_reply(replies, stats, ws_stats, ws_config.reply_timeout)
+                reply_lost = rtt is None
+                if rtt is not None:
+                    ws_stats.rtt_latencies.append(rtt)
+                    _record_latency(stats, rtt)
+                elif ws.closed:
+                    return None
+
+            if ws_config.message_interval <= 0:
+                # Flat-out send loop: yield so the receive path and the stop event
+                # get a turn instead of starving inside a tight coroutine.
+                await asyncio.sleep(0)
+                continue
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=ws_config.message_interval)
+        return None
+    finally:
+        watcher.cancel()
 
 
 async def _receive_loop(
