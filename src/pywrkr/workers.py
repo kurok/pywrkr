@@ -843,14 +843,14 @@ def _calc_effective_timeout(
     :func:`_run_deadline`); without it the deadline is derived from
     ``config.duration`` and *start_time*.
 
-    Returns at least 0.1s to avoid zero/negative timeouts when the
-    benchmark has overrun its duration window.
+    Floor the remaining budget at 0.1s on overrun, but never increase
+    the configured request timeout.
     """
     if deadline is None and config.duration is not None:
         deadline = start_time + config.duration
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        return max(0.1, min(config.timeout_sec, remaining + 1))
+        return min(config.timeout_sec, max(0.1, remaining + 1))
     return config.timeout_sec
 
 
