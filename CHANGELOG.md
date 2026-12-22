@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--verify-length` in a distributed run: each worker compared responses only with its own first one, so a difference between workers was not counted. The workers now send the lengths they saw, and the master counts every response against one reference per target. (#661)
 - `--latency-breakdown`: the DNS lookup was also part of TCP Connect, so a slow resolver looked like a slow connection and the total was too high. TCP Connect no longer includes the lookup. (#663)
 - `--export-interval`: a request that timed out or lost its connection counted as a request and an error of the interval, but its latency was missing there. Interval latency looked better during failures. It now includes those requests, as the end-of-run numbers do. (#664)
+- `--http2`: with `-C`, the cookies that the server set were never sent, and the `-C` cookies were lost at a redirect. With `--no-session-cookies`, a redirect still sent the cookie that the response before it had set. All three now work as with HTTP/1.1. (#666)
 
 ## [6.0.0] - 2026-12-22
 

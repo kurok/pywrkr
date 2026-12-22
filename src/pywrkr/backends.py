@@ -29,6 +29,7 @@ import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
@@ -39,9 +40,11 @@ from pywrkr.config import LatencyBreakdown, WorkerStats
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 from pywrkr.redirects import (
     HTTPX_CHAIN,
+    HTTPX_COOKIE,
     RedirectChain,
     aiohttp_redirect_middleware,
     guard_redirects,
+    httpx_cookie_hook,
     httpx_redirect_hook,
 )
 
@@ -919,7 +922,7 @@ class HttpxSession(BackendSession):
     buffering the whole body up front.
     """
 
-    __slots__ = ("_client", "_httpx", "_stats", "_collect_phases", "_drop_cookies", "_backend")
+    __slots__ = ("_client", "_httpx", "_stats", "_collect_phases", "_backend")
 
     def __init__(
         self,
@@ -927,7 +930,6 @@ class HttpxSession(BackendSession):
         httpx_mod,
         stats: WorkerStats,
         collect_phases: bool,
-        drop_cookies: bool,
         backend: "HttpxBackend | None" = None,
     ) -> None:
         self._backend = backend
@@ -935,7 +937,6 @@ class HttpxSession(BackendSession):
         self._httpx = httpx_mod
         self._stats = stats
         self._collect_phases = collect_phases
-        self._drop_cookies = drop_cookies
 
     async def __aenter__(self) -> "HttpxSession":
         await self._client.__aenter__()
@@ -1002,15 +1003,22 @@ class HttpxSession(BackendSession):
             generation = self._backend.generation if self._backend is not None else 0
             try:
                 # Redirected requests carry the extensions, and so the chain, over.
-                extensions = (
+                extensions: dict = (
                     {HTTPX_CHAIN: RedirectChain(headers, self._stats)}
                     if self._client.follow_redirects
                     else {}
                 )
+                cookies = [v for name, v in headers.items() if name.lower() == "cookie"]
+                if cookies:
+                    # Added by httpx_cookie_hook. httpx takes only ASCII headers.
+                    extensions[HTTPX_COOKIE] = "; ".join(cookies)
+                    extensions[HTTPX_COOKIE].encode("ascii")
                 request = self._client.build_request(
                     method,
                     url,
-                    headers=headers,
+                    headers={n: v for n, v in headers.items() if n.lower() != "cookie"}
+                    if cookies
+                    else headers,
                     content=body,
                     extensions=extensions,
                     timeout=self._httpx.Timeout(
@@ -1072,9 +1080,6 @@ class HttpxSession(BackendSession):
                     await asyncio.shield(self._backend.evict_connections(generation, close=close))
                 raise
             else:
-                if self._drop_cookies:
-                    # No DummyCookieJar equivalent in httpx, so emulate one.
-                    self._client.cookies.clear()
                 return response
         raise AssertionError("unreachable: the second attempt returns or raises")
 
@@ -1206,15 +1211,19 @@ class HttpxBackend(Backend):
             transport=self._transport,
             follow_redirects=self._config.follow_redirects,
             timeout=self._httpx.Timeout(self._config.timeout_sec),
+            # A jar that accepts no domain is httpx's DummyCookieJar: also a
+            # redirect must not get a cookie that the hop before it set.
+            cookies=None
+            if self._config.session_cookies
+            else CookieJar(DefaultCookiePolicy(allowed_domains=[])),
         )
-        if self._config.follow_redirects:
-            client.event_hooks = {"request": [httpx_redirect_hook(client.headers)]}
+        hooks = [httpx_redirect_hook(client.headers)] if self._config.follow_redirects else []
+        client.event_hooks = {"request": [*hooks, httpx_cookie_hook]}
         return HttpxSession(
             client,
             self._httpx,
             stats,
             collect_phases=self._config.latency_breakdown,
-            drop_cookies=not self._config.session_cookies,
             backend=self,
         )
 
