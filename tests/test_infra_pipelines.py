@@ -129,6 +129,16 @@ def test_single_region_pipeline_checks_the_verdict_and_always_stops_the_load():
     assert text.index("env.TF_APPLIED = 'true'") < text.index("terraform apply")
 
 
+def test_single_region_cleanup_reuses_the_pipeline_executor():
+    pipeline = _SINGLE.read_text()
+    assert re.search(r"pipeline\s*\{\s*agent\s+any\b", pipeline)
+    post = pipeline.split("\n    post {", 1)[1].split("\n    }", 1)[0]
+    always = post.split("always {", 1)[1].split("\n        }", 1)[0]
+    assert not re.search(r"\bnode\s*[({]", always)
+    assert always.count("cleanWs()") == 1
+    assert always.index("scaleToZero()") < always.index("cleanWs()")
+
+
 def test_single_region_pipeline_uses_the_chosen_region():
     text = _SINGLE.read_text()
     assert "AWS_DEFAULT_REGION = \"${params.AWS_REGION ?: 'us-east-1'}\"" in text
