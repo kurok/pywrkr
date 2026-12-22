@@ -149,7 +149,7 @@ async def check_http(cli: CLI, target: Target) -> None:
         rows = Path("out.csv").read_text().splitlines()
         assert rows[0] == "Percentage,Time (ms)" and rows[-1].startswith("100,")
         data = result()
-        assert data["status_codes"] == {"200": 2} and data["content_length_errors"] == 0
+        assert data["status_codes"] == {"200": 2} and data["content_length_errors"] == 1
         assert data["tags"]["suite"] == "cli" and data["latency_breakdown"]
         assert data["config"]["keep_alive"] and data["config"]["threads"] == 1
         assert data["config"]["timeout_sec"] == 3
@@ -176,6 +176,9 @@ async def check_http(cli: CLI, target: Target) -> None:
 
     target.requests.clear()
     await cli(target.https, "-A", "a:b", "-n", "1", code=64)
+    assert not target.requests
+    _, err = await cli(target.https, "--ssl-verify", "-n", "1", code=1)
+    assert "certificate" in err.lower(), err
     assert not target.requests
     _, warning = await cli(target.https, "-A", "a:b", "--allow-insecure-credentials", "-n", "1")
     assert "WARNING" in warning and target.requests[-1][0].headers["Authorization"] == "Basic YTpi"

@@ -46,6 +46,8 @@ class Target:
         if request.path == "/v1/metrics" or request.path.startswith("/metrics/job/"):
             return web.Response()
         response = web.Response(text="payload")
+        if request.path == "/record" and len(self.requests) == 2:
+            response = web.Response(text="payload-longer")
         response.set_cookie("session", "from-server")
         return response
 

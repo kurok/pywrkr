@@ -125,6 +125,8 @@ async def _check_openapi(cli, http, https):
             "paths": paths,
         },
     )
+    _, err = await cli("openapi-import", f"{https}/openapi.json", "--ssl-verify", code=1)
+    assert "certificate" in err.lower(), err
     out, err = await cli(
         "openapi-import",
         f"{https}/openapi.json",
