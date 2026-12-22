@@ -876,12 +876,16 @@ def _build_step(
     """One step, or None (with a reason in *skipped*) when the spec holds a template."""
     mark = len(placeholders)
     value, exact = _body_value(operation, spec)
+    has_body = value is not None or exact
+    content_type = operation.body_content_type if has_body else None
     location = "path" if "${" in operation.path else None
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
         path, query, headers = _render_parameters(operation, spec, placeholders)
         location = _spec_template_location(operation.path, headers, value)
+        if location is None and content_type and "${" in content_type:
+            location = "header"
     if location is not None:
         del placeholders[mark:]
         # A path key is spec text, so it is named by method or operationId only.
@@ -894,11 +898,15 @@ def _build_step(
     step: dict = {"name": operation.name, "path": path + query, "method": operation.method}
 
     merged = {**auth_headers, **headers}
+    if content_type:
+        merged = {name: val for name, val in merged.items() if name.lower() != "content-type"}
+        merged["Content-Type"] = content_type
     if merged:
         step["headers"] = merged
 
-    if value is not None:
-        step["body"] = value
+    if has_body:
+        # The scenario runner sends strings verbatim and JSON-encodes containers.
+        step["body"] = value if isinstance(value, (dict, list)) else json.dumps(value)
         for unresolved in _find_placeholders(value):
             placeholders.append(
                 Placeholder(operation.name, "body", unresolved, "no example in the schema")
