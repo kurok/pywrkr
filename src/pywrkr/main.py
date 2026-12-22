@@ -1130,8 +1130,16 @@ def _run_summary(args: argparse.Namespace) -> None:
     # a full single-run document; gate on it and report per endpoint.
     endpoint_rows = None
     if results.get("mode") == "multi_url":
-        endpoint_rows = ci.endpoint_outcomes(results, thresholds)
-        outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
+        try:
+            endpoint_rows = ci.endpoint_outcomes(results, thresholds)
+        except ValueError as e:
+            print(f"Error: {args.results}: {e}", file=sys.stderr)
+            sys.exit(EXIT_USAGE)
+        if endpoint_rows:
+            outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
+        else:
+            # No endpoint produced a measurement, even for a count threshold.
+            outcomes = ci.evaluate_from_results({}, thresholds)
     else:
         outcomes = ci.evaluate_from_results(results, thresholds)
     markdown = ci.render_markdown(
