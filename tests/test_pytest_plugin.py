@@ -81,7 +81,7 @@ class TestResolveTarget(unittest.TestCase):
 class TestJsonFilename(unittest.TestCase):
     def test_a_node_id_becomes_a_safe_filename(self):
         self.assertEqual(
-            json_filename("tests/test_perf.py::test_health"), "tests-test_perf.py-test_health.json"
+            json_filename("tests/test_perf.py::test_health").startswith("tests-test_perf.py-test_health-"), True
         )
 
     def test_parametrised_ids_stay_distinct(self):
@@ -95,7 +95,9 @@ class TestJsonFilename(unittest.TestCase):
         self.assertNotIn("\\", name)
 
     def test_an_empty_id_still_produces_a_name(self):
-        self.assertEqual(json_filename("///"), "benchmark.json")
+        self.assertTrue(json_filename("///").startswith("benchmark-"))
+        self.assertNotEqual(json_filename("t::x[a/b]"), json_filename("t::x[a-b]"))
+        self.assertLessEqual(len(json_filename("x" * 300)), 196)
 
 
 class TestFormatSummary(unittest.TestCase):
