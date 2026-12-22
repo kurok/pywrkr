@@ -64,6 +64,7 @@ from pywrkr.exit_codes import (
 from pywrkr.netguard import socket_factory_for_env
 from pywrkr.redirects import aiohttp_redirect_middleware, guard_redirects
 from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, see __all__
+from pywrkr.status_keys import status_code_key, status_label
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pywrkr.config import WebSocketConfig
@@ -266,8 +267,8 @@ def _record_handshake_failure(exc: BaseException, stats: WorkerStats, ws_stats: 
     if isinstance(exc, aiohttp.WSServerHandshakeError):
         # An auth failure or a wrong path shows up as the HTTP status the
         # server refused the upgrade with, which is what makes it diagnosable.
-        stats.status_codes[exc.status] += 1
-        stats.error_types[f"ws_handshake_{exc.status}"] += 1
+        stats.status_codes[status_code_key(exc.status)] += 1
+        stats.error_types[f"ws_handshake_{status_label(exc.status)}"] += 1
     elif isinstance(exc, asyncio.TimeoutError):
         stats.error_types["ws_handshake_timeout"] += 1
     else:
@@ -818,7 +819,7 @@ async def execute_ws_step(
 
 def _error_name(exc: BaseException) -> str:
     if isinstance(exc, aiohttp.WSServerHandshakeError):
-        return f"WSHandshake {exc.status}"
+        return f"WSHandshake {status_label(exc.status)}"
     if isinstance(exc, asyncio.TimeoutError):
         return "WSTimeout"
     return type(exc).__name__

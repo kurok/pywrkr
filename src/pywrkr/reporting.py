@@ -59,6 +59,7 @@ from pywrkr.config import (
     loggable_url,
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
+from pywrkr.status_keys import status_code_name
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import RateLimiter
@@ -1514,11 +1515,10 @@ def generate_gatling_html_report(
             rps_values.append(round(time_buckets[b] / span, 1))
 
     # -- Status code pie --
-    sc_labels = [str(c) for c in sorted(status_codes.keys())]
-    sc_values = [status_codes[int(c)] for c in sc_labels]
+    codes = sorted(int(c) for c in status_codes)
+    sc_values = [status_codes[c] for c in codes]
     sc_colors = []
-    for c in sc_labels:
-        code = int(c)
+    for code in codes:
         if 200 <= code < 300:
             sc_colors.append(STATUS_COLOR_2XX)
         elif 300 <= code < 400:
@@ -1589,7 +1589,9 @@ def generate_gatling_html_report(
         height=320,
         max_labels=20,
     )
-    sc_svg = donut_chart(sc_labels, [float(v) for v in sc_values], sc_colors)
+    sc_svg = donut_chart(
+        [status_code_name(c) for c in codes], [float(v) for v in sc_values], sc_colors
+    )
     # Pre-compute conditional CSS classes and display values
     errors_class = "red" if stats.errors else "green"
     p95_class = "yellow" if percentiles.get("p95", 0) > 1 else ""
@@ -3286,7 +3288,7 @@ def _print_console_results(
         for code in sorted(stats.status_codes):
             count = stats.status_codes[code]
             pct = count / stats.total_requests * 100 if stats.total_requests else 0
-            print(f"    {code}: {count:>10,} ({pct:5.1f}%)", file=out)
+            print(f"    {status_code_name(code)}: {count:>10,} ({pct:5.1f}%)", file=out)
 
     # Errors
     if stats.error_types:

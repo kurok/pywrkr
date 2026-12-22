@@ -75,6 +75,7 @@ from pywrkr.reporting import (
     run_observability_exports,
     started_at_now,
 )
+from pywrkr.status_keys import status_code_key, status_code_name, status_label
 from pywrkr.streaming import Snapshot, StreamingExporter
 from pywrkr.templating import (
     HeaderInjectionError,
@@ -394,7 +395,7 @@ class LiveDashboard:
 
         if status_codes:
             codes_str = "  ".join(
-                f"{code}: {count}" for code, count in sorted(status_codes.items())
+                f"{status_code_name(code)}: {count}" for code, count in sorted(status_codes.items())
             )
             table.add_row("Status Codes:", codes_str)
 
@@ -622,7 +623,7 @@ async def _execute_request(
         stats.latencies.append(latency)
         if stats.window_latencies is not None:
             stats.window_latencies.append(latency)
-        stats.status_codes[resp.status] += 1
+        stats.status_codes[status_code_key(resp.status)] += 1
         stats.http_versions[resp.http_version] += 1
         if step_name:
             _record_step_request(stats, step_name)
@@ -675,7 +676,7 @@ async def _execute_request(
 
         if not assertion_failed and resp.status >= 400:
             stats.errors += 1
-            stats.error_types[f"HTTP {resp.status}"] += 1
+            stats.error_types[f"HTTP {status_label(resp.status)}"] += 1
             result.counted_error = True
             if step_name:
                 _record_step_error(stats, step_name)
