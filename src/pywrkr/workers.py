@@ -1414,7 +1414,16 @@ async def scenario_worker(
                             stats.total_requests += 1
                             _record_step_request(stats, step_name)
                             _record_step_error(stats, step_name)
-                            stats.error_types[outcome.error or "WsError"] += 1
+                            if not outcome.hold_failed:
+                                stats.error_types[outcome.error or "WsError"] += 1
+                            elif step.extract:
+                                # The reader recorded the cause. Retain extraction
+                                # diagnostics for the reply received before the hold.
+                                _, failures = apply_extractors(step.extract, outcome.body, {})
+                                if failures:
+                                    _record_extract_failures(
+                                        stats, failures, step_name, user_id, already_counted=True
+                                    )
                             # A handshake failure is already counted in
                             # stats.errors by the ws layer; charge the
                             # attempt once, not twice.
