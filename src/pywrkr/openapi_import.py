@@ -121,7 +121,7 @@ class OpenApiImportConfig:
     tags: list[str] = field(default_factory=list)
     base_url: "str | None" = None
     assert_status: bool = False
-    think_time: float = 0.0
+    think_time: float | None = None
 
 
 @dataclass
@@ -813,7 +813,7 @@ def openapi_to_scenario(
         if prefix:
             for step in steps:
                 step["path"] = f"{prefix}{step['path']}"
-    if config.think_time:
+    if config.think_time is not None:
         scenario["think_time"] = config.think_time
 
     return ImportReport(

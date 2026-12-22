@@ -1338,7 +1338,7 @@ invented.
     parser.add_argument(
         "--think-time",
         type=float,
-        default=0.0,
+        default=None,
         metavar="SECONDS",
         help="Scenario-wide think time between steps",
     )

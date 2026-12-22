@@ -674,7 +674,9 @@ async def _execute_request(
                         safe_text("; ".join(f.message for f in failures)),
                     )
 
-        if not assertion_failed and resp.status >= 400:
+        # A status that assert_status names is what the step is for.
+        expected = assertions is not None and assertions.status == resp.status
+        if not assertion_failed and not expected and resp.status >= 400:
             stats.errors += 1
             stats.error_types[f"HTTP {status_label(resp.status)}"] += 1
             result.counted_error = True
@@ -1015,7 +1017,7 @@ def _prepare_step_body(step_body, headers: dict) -> bytes | None:
     if step_body is None:
         return None
     if isinstance(step_body, (dict, list)):
-        if "Content-Type" not in headers:
+        if not any(name.lower() == "content-type" for name in headers):
             headers["Content-Type"] = "application/json"
         return _encode_body(json.dumps(step_body))
     if isinstance(step_body, str):
@@ -1317,8 +1319,9 @@ async def scenario_worker(
                         client_timeout = _calc_effective_timeout(config, start_time, deadline)
 
                     step_name = step.name or default_step_name(step.method, step.path)
+                    # 0 is a value and means no pause; only None is "not set".
                     think = step.think_time if step.think_time is not None else scenario.think_time
-                    if think <= 0 and config.think_time > 0:
+                    if think is None:
                         think = config.think_time
                     pace = think
 

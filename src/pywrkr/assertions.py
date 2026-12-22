@@ -21,7 +21,13 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from pywrkr.status_keys import status_label
-from pywrkr.templating import ExtractError, parse_json_path, resolve_json_path, stringify
+from pywrkr.templating import (
+    ExtractError,
+    find_header,
+    parse_json_path,
+    resolve_json_path,
+    stringify,
+)
 from pywrkr.user_regex import (
     SCAN_MAX,
     Undecided,
@@ -352,7 +358,7 @@ def evaluate_assertions(
         )
 
     for header_rule in rules.header_rules:
-        value = headers.get(header_rule.name) if headers is not None else None
+        value = None if headers is None else find_header(headers, header_rule.name)
         if value is None:
             failures.append(AssertionFailure(f"AssertHeader: {header_rule.name} missing"))
             continue

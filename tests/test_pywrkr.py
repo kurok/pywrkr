@@ -2118,7 +2118,7 @@ class TestScenarioLoading(unittest.TestCase):
         try:
             scenario = pywrkr.load_scenario(path)
             self.assertEqual(scenario.name, "Unnamed Scenario")
-            self.assertEqual(scenario.think_time, 0.0)
+            self.assertIsNone(scenario.think_time)
             self.assertEqual(len(scenario.steps), 1)
             self.assertEqual(scenario.steps[0].method, "GET")
         finally:
@@ -7004,9 +7004,8 @@ class TestLiveDashboardStopEvent(unittest.TestCase):
 class TestScenarioThinkTimeFallback(AioHTTPTestCase):
     """Verify the think_time fallback chain in scenario_worker.
 
-    workers.py:887-889: step.think_time → scenario.think_time → config.think_time
-    The fallback to config.think_time (when both step and scenario think_time are
-    0) was previously untested.
+    step.think_time → scenario.think_time → config.think_time. The fallback to
+    config.think_time applies when neither the step nor the scenario sets one.
     """
 
     async def get_application(self):
@@ -7018,11 +7017,10 @@ class TestScenarioThinkTimeFallback(AioHTTPTestCase):
         return f"http://localhost:{self.server.port}/"
 
     async def test_scenario_think_time_falls_back_to_config(self):
-        """When step.think_time is None and scenario.think_time is 0,
+        """When neither step.think_time nor scenario.think_time is set,
         the worker should use config.think_time."""
         scenario_data = {
             "name": "Fallback Think",
-            "think_time": 0.0,  # scenario-level think_time = 0
             "steps": [
                 {"method": "GET", "path": "/"},  # no step-level think_time
             ],
