@@ -86,7 +86,8 @@ whatever these say. Use `compare_results` or `pywrkr compare` for baselines. `al
 Notes:
 
 - `duration` defaults to 10 seconds even with `num_requests`. The run stops at whichever limit comes
-  first. Pass `duration=None` to run exactly `num_requests` requests.
+  first. Pass `duration=None` to run exactly `num_requests` requests. When the request cap
+  ends a flat-rate run early, the rate floor uses the measured send span, capped at the duration.
 - Virtual users run for a duration. Combining `users` with `num_requests` raises `ValueError`
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
