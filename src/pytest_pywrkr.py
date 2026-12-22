@@ -111,7 +111,7 @@ def resolve_target(url: str, base_url: "str | None") -> str:
 
 
 def json_filename(nodeid: str) -> str:
-    """Turn a pytest node id into a safe, unique-ish JSON filename."""
+    """Turn a pytest node id into a safe, unique JSON filename."""
     stem = _UNSAFE_IN_FILENAME.sub("-", nodeid).strip("-")
     import hashlib
 
