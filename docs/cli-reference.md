@@ -197,7 +197,7 @@ See [Distributed mode](distributed.md).
 
 | Option | Default | Allowed values and notes |
 |---|---|---|
-| `--master` | off | Coordinate workers. Needs `URL` (or a scenario `base_url`) and `--expect-workers` |
+| `--master` | off | Coordinate workers. Needs `--expect-workers` and `URL`, also when the scenario has a `base_url` |
 | `--expect-workers` | none | Integer >= 1 |
 | `--bind` | `0.0.0.0` | Master listen address. A non-loopback address needs a secret |
 | `--port` | `9220` | Master listen port |

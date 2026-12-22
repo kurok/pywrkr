@@ -320,23 +320,13 @@ See [load modes](../../docs/load-modes.md).
 
 ### Scenarios
 
-Put the scenario file in `infra/multi-region/scenarios/`, rebuild the image and set
-`scenario_file = "/scenarios/<file>"`.
+**Scenario mode does not work at the moment**
+([#574](https://github.com/kurok/pywrkr/issues/574)). When `scenario_file` is set, the stack does
+not pass `target_url` to pywrkr. A master always needs the URL argument, even when the scenario has
+a `base_url`, so the master task stops with `--master requires a target URL`. Leave `scenario_file`
+empty, or run the scenario with your own [master and workers](../../docs/distributed.md).
 
-**The file must set `base_url`.** In scenario mode the stack does not pass `target_url` to pywrkr,
-and pywrkr stops with `--scenario requires a target base URL`. The three files shipped in that
-directory have no `base_url`, so add one before you use them:
-
-```json
-{
-  "name": "Health check",
-  "base_url": "https://api.example.com",
-  "steps": [{ "name": "health", "path": "/health" }]
-}
-```
-
-The pipeline's URL checks and production confirmation look at `TARGET_URL`, not at `base_url`.
-Review `base_url` yourself. The runtime guard still applies to it.
+The image contains the files from `infra/multi-region/scenarios/` in `/scenarios/`.
 
 To make a scenario from a browser recording, use
 `pywrkr har-import recording.har -o scenario.json`. See [importing](../../docs/importing.md) and
