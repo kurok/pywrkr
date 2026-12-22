@@ -344,9 +344,10 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             ``ws`` step names a different path, a path has a bad scheme or a
             whitespace or control character, or a literal HTTP step path does
             not start with ``/``, ``?`` or ``#`` (it would change the target
-            host). Also: a ``think_time`` that
-            is not a number >= 0, assertions on a ``ws`` step, or a placeholder
-            that can never be filled (see :func:`validate_scenario_templates`).
+            host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
+            not a finite number >= 0, assertions on a ``ws`` step, or a
+            placeholder that can never be filled (see
+            :func:`validate_scenario_templates`).
     """
     if config.scenario is None:
         return
@@ -357,6 +358,12 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
         check_think_time(step.think_time, f"Scenario step {i}{context}")
+        # A scenario file cannot hold these; a step built in Python can.
+        for key, value in (("hold", step.hold), ("max_latency", step.assertions.max_latency)):
+            if value is not None and not 0 <= value <= sys.float_info.max:
+                raise ValueError(
+                    f"Scenario step {i}{context} '{key}' must be finite and >= 0, got {value!r}"
+                )
         if step.ws is not None:
             if step.assertions.any:
                 raise ValueError(
@@ -1756,17 +1763,12 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
         )
 
     hold = step_data.get("hold")
-    if hold is not None and isinstance(hold, str):
+    # Numeric zero disables the hold. All other durations use the same
+    # finite, positive bounds as assert_max_latency.
+    if hold is not None and (isinstance(hold, bool) or hold != 0):
         from pywrkr.assertions import parse_duration
 
-        try:
-            hold = parse_duration(hold, f"Step {index} 'hold'")
-        except ValueError as e:
-            raise ValueError(str(e)) from None
-    if hold is not None and (isinstance(hold, bool) or not isinstance(hold, (int, float))):
-        raise ValueError(f"Step {index} 'hold' must be a duration, got {type(hold).__name__}")
-    if hold is not None and hold < 0:
-        raise ValueError(f"Step {index} 'hold' must be >= 0")
+        hold = parse_duration(hold, f"Step {index} 'hold'")
 
     normalized = dict(step_data)
     normalized["path"] = ws_url

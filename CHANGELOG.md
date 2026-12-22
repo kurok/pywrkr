@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Above 100,000 requests, the minimum and maximum latency and the connection counts of `--latency-breakdown` came from a random sample, so a `max_latency` threshold passed or failed by chance. They now cover every request, as do the mean and the standard deviation. **Behaviour change:** histogram counts are scaled to all requests and labelled as estimates, and the counts in `latency_breakdown` and `websocket` are real totals. (#697)
 - A `square` traffic profile no longer hangs the whole process when a phase boundary rounds to the current clock value. The run then ignored its duration and Ctrl-C. (#646)
 - `pywrkr.run()`, `pywrkr.arun()` and a distributed worker raise `ValueError` for a `Scenario` without steps. The run never ended, because the empty iteration repeated without a pause. (#652)
+- `hold` and `assert_max_latency` of a scenario step must be finite. With `hold: .inf` a `-n` run never ended, and `assert_max_latency: .nan` or `.inf` could never fail. Such a file is refused at load with exit code 64, and a step built in Python raises `ValueError`. (#657)
 
 ## [6.0.0] - 2026-12-22
 
