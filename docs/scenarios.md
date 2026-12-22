@@ -413,6 +413,8 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
   needs `expect_message_contains`, and `header` rules always fail.
 - The step latency covers the handshake, the send and the wait for the expected message. `hold` is
   not included.
+- If the server closes the socket during `hold`, the step fails with `ws_closed_by_peer`, also when it
+  closes with a normal code such as 1000.
 - A failed `ws:` step ends the iteration. Error keys include `WSHandshake 404` with
   `ws_handshake_404`, `WSTimeout` and `WsExpect: no message containing '...'`.
 - `ws:` steps do not work with `--http2`.
