@@ -2393,13 +2393,19 @@ def _refuse_otel_redirects(exporter: object) -> list[int]:
     receives the status of every redirect answer.
 
     Raises:
-        AttributeError: The exporter has no ``requests`` session to guard, so
+        RuntimeError: The exporter has no ``requests`` session to guard, so
             the export fails rather than run unguarded.
     """
     # Up to 1.44 the session is on the exporter, from 1.45 on its transport.
     session = getattr(exporter, "_session", None)
     if session is None:
-        session = exporter._client._transport._session  # type: ignore[attr-defined]
+        try:
+            session = exporter._client._transport._session  # type: ignore[attr-defined]
+        except AttributeError:
+            raise RuntimeError(
+                "this opentelemetry-exporter-otlp-proto-http release cannot be guarded "
+                "against redirects; install a supported version (not 1.45.0)"
+            ) from None
     redirects: list[int] = []
     send = session.request
 
@@ -2502,7 +2508,11 @@ def export_to_otel(
 
     if redirects:
         reason = f"the collector answered HTTP {redirects[0]}; redirects are not followed"
-        _logger.error("OTel export failed (endpoint=%s): %s", loggable_url(signal_endpoint), reason)
+        _logger.error(
+            "OTel export failed (endpoint=%s): %s",
+            safe_text(loggable_url(signal_endpoint)),
+            reason,
+        )
         if error_sink is not None:
             error_sink.append(reason)
         return False

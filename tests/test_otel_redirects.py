@@ -103,3 +103,33 @@ def test_accepted_export_still_succeeds(exporter):
     with _Server(200) as collector:
         assert reporting.export_to_otel(RESULTS, collector.url, {}) is True
     assert collector.seen
+
+
+class _UnguardableExporter(_SessionExporter):
+    """A layout the guard does not know: no ``_session`` and no ``_client``."""
+
+    def __init__(self, endpoint: str) -> None:
+        super().__init__(endpoint)
+        self._renamed = self._session
+        del self._session
+
+    def export(self, metrics_data, timeout_millis=10_000, **kwargs):
+        self._renamed.post(url=self._endpoint, data=b"metrics", timeout=5)
+        return MetricExportResult.SUCCESS
+
+
+def test_unguardable_exporter_fails_closed_with_a_clear_reason(caplog):
+    errors: list[str] = []
+    with (
+        patch.object(reporting, "OTLPMetricExporter", _UnguardableExporter),
+        _Server(200) as collector,
+    ):
+        ok = reporting.export_to_otel(RESULTS, collector.url, {}, error_sink=errors)
+
+    assert ok is False
+    assert collector.seen == []
+    assert errors == [
+        "this opentelemetry-exporter-otlp-proto-http release cannot be guarded against "
+        "redirects; install a supported version (not 1.45.0)"
+    ]
+    assert not any(record.exc_info for record in caplog.records)
