@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.error
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Sequence
 
@@ -708,6 +709,10 @@ def resolve_comment_author(
     """
     try:
         answer = request("GET", f"{api_url.rstrip('/')}/user", token, None)
+    except urllib.error.HTTPError as exc:
+        with suppress(OSError):
+            exc.close()
+        return ACTIONS_BOT_LOGIN
     except Exception:  # noqa: BLE001 - any failure means "use the Actions bot"
         return ACTIONS_BOT_LOGIN
     if isinstance(answer, dict):
@@ -786,6 +791,8 @@ def upsert_pr_comment(
             # A refused edit must not drop the report: post a new comment.
             if exc.code not in _EDIT_REFUSED:
                 raise
+            with suppress(OSError):
+                exc.close()
             print(
                 f"pr_comment: edit refused ({exc.code}), posting a new comment",
                 file=sys.stderr,

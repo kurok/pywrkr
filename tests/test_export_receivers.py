@@ -43,7 +43,8 @@ def _post(url: str) -> int:
         with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310 - local fixture
             return resp.status
     except urllib.error.HTTPError as exc:
-        return exc.code
+        with exc:
+            return exc.code
 
 
 def test_receiver_serves_only_the_signal_paths(receiver):

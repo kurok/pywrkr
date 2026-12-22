@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.error
+from contextlib import suppress
 
 from pywrkr.ci import upsert_pr_comment
 
@@ -36,6 +38,9 @@ def main() -> int:
             author=os.environ.get("COMMENT_AUTHOR", "").strip() or None,
         )
     except Exception as exc:  # noqa: BLE001 - a failed comment must not fail the run
+        if isinstance(exc, urllib.error.HTTPError):
+            with suppress(OSError):
+                exc.close()
         print(f"pr_comment: could not post the report: {exc}", file=sys.stderr)
         return 0
     print(f"pr_comment: {action} the performance report on #{number}")

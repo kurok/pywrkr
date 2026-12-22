@@ -21,11 +21,10 @@ MARKER = ci.COMMENT_MARKER
 class Api:
     """Records calls; answers GETs from a list and ``/user`` from *user*."""
 
-    def __init__(self, comments=None, user=None, refuse_patch=False, patch_status=403):
+    def __init__(self, comments=None, user=None, patch_error=None):
         self.comments = comments if comments is not None else []
         self.user = user
-        self.refuse_patch = refuse_patch
-        self.patch_status = patch_status
+        self.patch_error = patch_error
         self.calls: list[tuple[str, str, object]] = []
 
     def __call__(self, method, url, token, payload=None):
@@ -36,8 +35,8 @@ class Api:
             return self.user
         if method == "GET":
             return self.comments if "page=1" in url else []
-        if method == "PATCH" and self.refuse_patch:
-            raise urllib.error.HTTPError(url, self.patch_status, "refused", {}, io.BytesIO(b""))
+        if method == "PATCH" and self.patch_error is not None:
+            raise self.patch_error
         return {"id": 42}
 
     def methods(self):
@@ -108,8 +107,10 @@ def test_author_comes_from_the_token_owner():
 
 
 def test_author_falls_back_to_the_actions_bot():
-    api = Api([_comment(1, BOT), _comment(2, "mallory")], user=_forbidden())
-    assert ci.upsert_pr_comment("o/r", 5, "## r", token="t", request=api) == "updated"
+    with _forbidden() as error:
+        api = Api([_comment(1, BOT), _comment(2, "mallory")], user=error)
+        assert ci.upsert_pr_comment("o/r", 5, "## r", token="t", request=api) == "updated"
+        assert error.fp.closed
     patch = [c for c in api.calls if c[0] == "PATCH"][0]
     assert patch[1].endswith("/issues/comments/1")
 
@@ -137,17 +138,33 @@ def test_resolve_author_returns_the_login():
 
 @pytest.mark.parametrize("status", [403, 404, 410])
 def test_refused_patch_falls_back_to_post(status, capsys):
-    api = Api([_comment(1, BOT)], refuse_patch=True, patch_status=status)
-    result = ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
+    error = urllib.error.HTTPError(
+        "https://api.github.com/repos/o/r/issues/comments/1", status, "refused", {}, io.BytesIO()
+    )
+    with error:
+        api = Api([_comment(1, BOT)], patch_error=error)
+        result = ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
+        assert error.fp.closed
     assert result == "created"
     assert api.methods()[-2:] == ["PATCH", "POST"]
     assert f"edit refused ({status})" in capsys.readouterr().err
 
 
 def test_server_error_on_patch_is_not_swallowed():
-    api = Api([_comment(1, BOT)], refuse_patch=True, patch_status=500)
-    with pytest.raises(urllib.error.HTTPError):
-        ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
+    error = urllib.error.HTTPError(
+        "https://api.github.com/repos/o/r/issues/comments/1",
+        500,
+        "refused",
+        {},
+        io.BytesIO(b"patch response"),
+    )
+    api = Api([_comment(1, BOT)], patch_error=error)
+    with error:
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            ci.upsert_pr_comment("o/r", 5, "## r", token="t", author=BOT, request=api)
+        assert caught.value is error
+        assert error.code == 500
+        assert error.read() == b"patch response"
     assert "POST" not in api.methods()
 
 
@@ -166,13 +183,15 @@ def test_inline_code_of_nothing_is_n_a(value):
 # -- the action shim --------------------------------------------------------
 
 
-def _run_shim(monkeypatch, tmp_path, env, data=b"line1\rline2\n"):
+def _run_shim(monkeypatch, tmp_path, env, data=b"line1\rline2\n", *, error=None):
     summary = tmp_path / "s.md"
     summary.write_bytes(data)
     seen: dict = {}
 
     def fake(repo, number, body, **kwargs):
         seen.update(body=body, kwargs=kwargs)
+        if error is not None:
+            raise error
         return "created"
 
     monkeypatch.setattr(ci, "upsert_pr_comment", fake)
@@ -190,6 +209,13 @@ def _run_shim(monkeypatch, tmp_path, env, data=b"line1\rline2\n"):
     module = runpy.run_path(str(REPO_ROOT / "action" / "pr_comment.py"))
     assert module["main"]() == 0
     return seen
+
+
+def test_pr_comment_closes_the_http_error_it_reports(monkeypatch, tmp_path, capsys):
+    with _forbidden() as error:
+        _run_shim(monkeypatch, tmp_path, {}, error=error)
+        assert error.fp.closed
+    assert "could not post the report: HTTP Error 403: Forbidden" in capsys.readouterr().err
 
 
 def test_pr_comment_drops_a_trailing_newline_from_the_token(monkeypatch, tmp_path):

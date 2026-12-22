@@ -108,8 +108,9 @@ def test_a_redirect_to_another_host_is_not_followed(servers, method, status):
 
     assert second.seen == []
     assert first.seen == [(method, "/start", f"Bearer {TOKEN}")]
-    assert caught.value.code == status
-    text = _chain_text(caught.value)
+    with caught.value as error:
+        assert error.code == status
+        text = _chain_text(error)
     assert "redirect" in text
     assert TOKEN not in text
     assert "localhost" not in text and "landed" not in text
@@ -123,7 +124,8 @@ def test_a_same_host_redirect_is_not_followed_either(servers, status):
     with pytest.raises(urllib.error.HTTPError) as caught:
         ci._github_request("GET", f"https://127.0.0.1:{first.port}/start", TOKEN)
 
-    assert caught.value.code == status
+    with caught.value as error:
+        assert error.code == status
     assert [path for _, path, _ in first.seen] == ["/start"]
 
 
@@ -134,7 +136,8 @@ def test_a_redirect_to_an_unsupported_scheme_does_not_name_the_location(servers)
     with pytest.raises(urllib.error.HTTPError) as caught:
         ci._github_request("GET", f"https://127.0.0.1:{first.port}/start", TOKEN)
 
-    assert "secret-location" not in _chain_text(caught.value)
+    with caught.value as error:
+        assert "secret-location" not in _chain_text(error)
 
 
 @pytest.mark.parametrize("bad", ["\n", "\r\nX-Injected: 1", "\x00", "\u2019"])
