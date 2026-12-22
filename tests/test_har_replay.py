@@ -59,7 +59,12 @@ class TestHarReplay(unittest.IsolatedAsyncioTestCase):
                 path.write_text(json.dumps(generated))
                 scenario = load_scenario(str(path))
             config = BenchmarkConfig(
-                url=base_url, scenario=scenario, num_requests=2, connections=1, _quiet=True
+                url=base_url,
+                scenario=scenario,
+                num_requests=2,
+                connections=1,
+                think_time_jitter=0,
+                _quiet=True,
             )
             stats, _ = await run_benchmark(config)
         assert stats.total_requests == 2
