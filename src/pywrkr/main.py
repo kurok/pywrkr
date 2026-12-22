@@ -287,6 +287,17 @@ class _Parser(argparse.ArgumentParser):
         self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 
 
+def _finite_float(raw: str) -> float:
+    """Parse a load parameter before any mode can start a runner."""
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be finite, got {raw!r}")
+    return value
+
+
 def _add_core_options(parser: argparse.ArgumentParser) -> None:
     """Add core HTTP and connection options to the parser."""
     parser.add_argument("url", nargs="?", default=None, help="Target URL to benchmark")
@@ -300,7 +311,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-d",
         "--duration",
-        type=float,
+        type=_finite_float,
         default=None,
         help="Duration of test in seconds (default: 10; mutually exclusive with -n)",
     )
@@ -423,7 +434,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_TIMEOUT,
         help=f"Request timeout in seconds (default: {DEFAULT_TIMEOUT})",
     )
@@ -566,7 +577,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--export-interval",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Stream metric snapshots to the configured OTel/Prometheus endpoint every "
@@ -595,19 +606,19 @@ def _add_user_simulation_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--ramp-up",
-        type=float,
+        type=_finite_float,
         default=0,
         help="Ramp-up period in seconds to start all users (default: 0)",
     )
     parser.add_argument(
         "--think-time",
-        type=float,
+        type=_finite_float,
         default=1.0,
         help="Mean think time in seconds between requests per user (default: 1.0)",
     )
     parser.add_argument(
         "--think-jitter",
-        type=float,
+        type=_finite_float,
         default=0.5,
         help="Think time jitter factor 0-1 (default: 0.5, e.g. 1s +/-50%%)",
     )
@@ -616,11 +627,14 @@ def _add_user_simulation_options(parser: argparse.ArgumentParser) -> None:
 def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     """Add rate limiting and traffic shaping options to the parser."""
     parser.add_argument(
-        "--rate", type=float, default=None, help="Target requests per second (constant rate mode)"
+        "--rate",
+        type=_finite_float,
+        default=None,
+        help="Target requests per second (constant rate mode)",
     )
     parser.add_argument(
         "--fail-on-rate",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="PERCENT",
         help=(
@@ -632,7 +646,7 @@ def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--rate-ramp",
-        type=float,
+        type=_finite_float,
         default=None,
         help="Linearly ramp rate from --rate to this value over the duration",
     )
@@ -683,19 +697,19 @@ def _add_autofind_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--max-error-rate",
-        type=float,
+        type=_finite_float,
         default=1.0,
         help="Autofind: stop when error rate exceeds this percent (default: 1.0)",
     )
     parser.add_argument(
         "--max-p95",
-        type=float,
+        type=_finite_float,
         default=5.0,
         help="Autofind: stop when p95 latency exceeds this in seconds (default: 5.0)",
     )
     parser.add_argument(
         "--step-duration",
-        type=float,
+        type=_finite_float,
         default=30.0,
         help="Autofind: duration of each step test in seconds (default: 30)",
     )
@@ -713,7 +727,7 @@ def _add_autofind_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--step-multiplier",
-        type=float,
+        type=_finite_float,
         default=2.0,
         help="Autofind: multiply users by this each step (default: 2.0)",
     )
@@ -768,7 +782,7 @@ def _add_distributed_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--worker-wait-timeout",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help=(
@@ -1199,7 +1213,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-message-interval",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_MESSAGE_INTERVAL,
         metavar="SECONDS",
         help=f"Seconds between sends on one socket (default: {DEFAULT_WS_MESSAGE_INTERVAL}); "
@@ -1213,7 +1227,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-reply-timeout",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Seconds to wait for a reply (default: --timeout)",
@@ -1228,7 +1242,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-ping-interval",
-        type=float,
+        type=_finite_float,
         default=None,
         metavar="SECONDS",
         help="Send a ping every SECONDS to keep idle sockets alive",
@@ -1242,7 +1256,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-close-timeout",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_CLOSE_TIMEOUT,
         metavar="SECONDS",
         help=f"Seconds to wait for the peer's close frame (default: {DEFAULT_WS_CLOSE_TIMEOUT})",
@@ -1254,7 +1268,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--ws-reconnect-delay",
-        type=float,
+        type=_finite_float,
         default=DEFAULT_WS_RECONNECT_DELAY,
         metavar="SECONDS",
         help=f"Pause before every reconnect (default: {DEFAULT_WS_RECONNECT_DELAY})",
