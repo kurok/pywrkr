@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `square` traffic profile no longer hangs the whole process when a phase boundary rounds to the current clock value. The run then ignored its duration and Ctrl-C. (#646)
 - `pywrkr.run()`, `pywrkr.arun()` and a distributed worker raise `ValueError` for a `Scenario` without steps. The run never ended, because the empty iteration repeated without a pause. (#652)
 - `hold` and `assert_max_latency` of a scenario step must be finite. With `hold: .inf` a `-n` run never ended, and `assert_max_latency: .nan` or `.inf` could never fail. Such a file is refused at load with exit code 64, and a step built in Python raises `ValueError`. (#657)
+- With `--http2`, `-c` limits the requests in flight across all virtual users, as documented. It limited only the TCP connections, so four users with `-c 1` sent four requests at once. **Behaviour change:** a `-u` run with more users than `-c` can send less load than before; raise `-c` for more. The wait for a free slot counts in the latency and in `--timeout`. (#649)
 
 ## [6.0.0] - 2026-12-22
 

@@ -957,6 +957,27 @@ class HttpxSession(BackendSession):
         # skip. Documented rather than silently different.
         deadline = time.monotonic() + timeout_sec
         collect = self._collect_phases and trace_ctx is not None
+        if self._backend is None:
+            return await self._send_request(method, url, headers, body, deadline, collect)
+
+        # Waiting for a stream uses the same budget as sending the request.
+        # A queue timeout has no connection to evict.
+        async with asyncio.timeout(timeout_sec):
+            await self._backend.request_slots.acquire()
+        try:
+            return await self._send_request(method, url, headers, body, deadline, collect)
+        finally:
+            self._backend.request_slots.release()
+
+    async def _send_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None,
+        deadline: float,
+        collect: bool,
+    ) -> BackendResponse:
         # httpx.Timeout caps each phase (connect, write, read, pool) separately,
         # so a body that trickles in with small gaps never trips it. The total
         # deadline is enforced by _send_with_deadline, by shrinking the read
@@ -1144,6 +1165,8 @@ class HttpxBackend(Backend):
             H2ConnectionError,
             UnsendableRequestError,
         )
+        # httpx limits TCP connections, not concurrent HTTP/2 streams.
+        self.request_slots = asyncio.Semaphore(max(1, pool_limit))
         self._limits = self._httpx.Limits(
             max_connections=max(1, pool_limit),
             max_keepalive_connections=0 if not config.keepalive else max(1, pool_limit),
