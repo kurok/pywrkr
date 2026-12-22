@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -82,7 +83,10 @@ def parse_duration(raw: object, where: str) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
         raise ValueError(f"{where} must be a duration like '500ms', got {type(raw).__name__}")
     if isinstance(raw, (int, float)):
-        value, unit = float(raw), "s"
+        try:
+            value, unit = float(raw), "s"
+        except OverflowError:
+            raise ValueError(f"{where} must be finite") from None
     else:
         match = _DURATION_PATTERN.match(raw)
         if not match:
@@ -90,6 +94,8 @@ def parse_duration(raw: object, where: str) -> float:
                 f"{where} must be a duration like '500ms', '1.5s' or '250us', got {raw!r}"
             )
         value, unit = float(match.group(1)), (match.group(2) or "s")
+    if not math.isfinite(value):
+        raise ValueError(f"{where} must be finite")
     if value <= 0:
         raise ValueError(f"{where} must be greater than zero, got {raw!r}")
     if unit == "ms":
