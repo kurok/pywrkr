@@ -398,8 +398,8 @@ class TestHarToScenario(unittest.TestCase):
         ]
         config = HarImportConfig()
         scenario = har_to_scenario(entries, config)
-        self.assertNotIn("think_time", scenario["steps"][0])
-        self.assertEqual(scenario["steps"][1]["think_time"], 0.3)
+        self.assertEqual(scenario["steps"][0]["think_time"], 0.3)
+        self.assertNotIn("think_time", scenario["steps"][1])
 
     def test_think_times_fallback_without_timestamps(self):
         # Without timestamps, falls back to using previous entry duration
@@ -409,9 +409,9 @@ class TestHarToScenario(unittest.TestCase):
         ]
         config = HarImportConfig()
         scenario = har_to_scenario(entries, config)
-        self.assertNotIn("think_time", scenario["steps"][0])
+        self.assertNotIn("think_time", scenario["steps"][1])
         # Fallback: uses previous entry duration (200ms = 0.2s)
-        self.assertEqual(scenario["steps"][1]["think_time"], 0.2)
+        self.assertEqual(scenario["steps"][0]["think_time"], 0.2)
 
     def test_no_think_time(self):
         entries = [
@@ -441,7 +441,7 @@ class TestHarToScenario(unittest.TestCase):
         ]
         config = HarImportConfig(think_time_multiplier=0.5)
         scenario = har_to_scenario(entries, config)
-        self.assertEqual(scenario["steps"][1]["think_time"], 0.5)
+        self.assertEqual(scenario["steps"][0]["think_time"], 0.5)
 
     def test_think_time_multiplier_fallback(self):
         # Without timestamps: fallback uses duration 1000ms * 0.5 = 0.5s
@@ -451,7 +451,7 @@ class TestHarToScenario(unittest.TestCase):
         ]
         config = HarImportConfig(think_time_multiplier=0.5)
         scenario = har_to_scenario(entries, config)
-        self.assertEqual(scenario["steps"][1]["think_time"], 0.5)
+        self.assertEqual(scenario["steps"][0]["think_time"], 0.5)
 
     def test_empty_entries_raises(self):
         config = HarImportConfig()
