@@ -887,9 +887,6 @@ class TestTlsOptions(unittest.TestCase):
                         stats,
                         "feed",
                         0,
-                        {},
-                        False,
-                        None,
                         None,
                         asyncio.Event(),
                     )
@@ -932,9 +929,6 @@ class TestTlsOptions(unittest.TestCase):
                         stats,
                         "feed",
                         0,
-                        {},
-                        False,
-                        None,
                         None,
                         asyncio.Event(),
                     )
@@ -1242,9 +1236,6 @@ class TestScenarioWsStep(WsServerCase):
             WorkerStats(),
             "step",
             0,
-            {},
-            False,
-            None,
             None,
             asyncio.Event(),
         )
