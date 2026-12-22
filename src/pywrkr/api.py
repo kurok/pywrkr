@@ -50,6 +50,7 @@ from pywrkr.exit_codes import (
     EXIT_THRESHOLD,
     combine_exit_codes,
 )
+from pywrkr.feeders import validate_unique_capacity
 from pywrkr.reporting import (
     build_results_dict,
     evaluate_thresholds,
@@ -428,6 +429,13 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
     _check_load_options(config)
+    if config.scenario is not None and config.scenario.data:
+        validate_unique_capacity(
+            config.scenario.data,
+            config.users or config.connections,
+            config.num_requests,
+            len(config.scenario.steps),
+        )
     check_ca_bundle(config.ssl_config, [config.url], config.scenario)
     check_credentials_over_tls(config, [config.url])
     if config.ssl_config.allow_insecure_credentials and credentials_in_use(config, [config.url]):
