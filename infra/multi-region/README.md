@@ -291,6 +291,10 @@ image is pinned: the base is `python:3.13-alpine` by digest, and every Python pa
 the same commit gives the same dependencies. A pull request that changes the Dockerfile, those files,
 `src/` or `pyproject.toml` builds the image in the `multi-region-image` workflow.
 
+The container runs as the unprivileged user `pywrkr` (uid 10001), as the root image does; `/tmp` and
+`/home/pywrkr` are writable and `/scenarios/` is readable. The image's `HEALTHCHECK` runs
+`pywrkr --help`. ECS ignores a Dockerfile `HEALTHCHECK`, so the master task keeps its own port check.
+
 **3. Wait for ECR replication** (usually under 60 seconds):
 
 ```bash

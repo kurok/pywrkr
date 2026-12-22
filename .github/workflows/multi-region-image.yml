@@ -70,3 +70,11 @@ jobs:
           docker run --rm --entrypoint sh "$image" -c \
             'pywrkr http://127.0.0.1:1/ -n 1 --json /tmp/r.json >/dev/null; test -s /tmp/r.json'
           docker run --rm --entrypoint ls "$image" /scenarios
+          # Not root, and the scenarios are readable by that user (#537).
+          uid=$(docker run --rm --entrypoint id "$image" -u)
+          test "$uid" -ne 0
+          docker run --rm --entrypoint sh "$image" -c \
+            'set -e; for f in /scenarios/*; do test -r "$f"; done'
+          # The image's own HEALTHCHECK command, run as that user.
+          healthcheck=$(docker inspect --format '{{index .Config.Healthcheck.Test 1}}' "$image")
+          docker run --rm --entrypoint sh "$image" -c "$healthcheck"
