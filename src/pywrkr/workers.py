@@ -698,9 +698,7 @@ async def _execute_request(
                     pass
                 else:
                     stats.wire_bytes_responses += 1
-        stats.latencies.append(latency)
-        if stats.window_latencies is not None:
-            stats.window_latencies.append(latency)
+        stats.record_latency(latency)
         stats.status_codes[status_code_key(resp.status)] += 1
         stats.http_versions[resp.http_version] += 1
         if step_name:
@@ -778,7 +776,7 @@ async def _execute_request(
         result.cancelled = True
         if tail is not None and tail.over:
             waited = time.monotonic() - req_start
-            stats.latencies.append(waited)
+            stats.record_latency(waited)
             if waited < timeout:
                 tail.cut_waits.append(waited)
             else:
@@ -797,7 +795,7 @@ async def _execute_request(
         stats.total_requests += 1
         stats.errors += 1
         stats.error_types[error_name] += 1
-        stats.latencies.append(latency)
+        stats.record_latency(latency)
         if step_name:
             _record_step_request(stats, step_name)
             _record_step_error(stats, step_name)
@@ -1553,9 +1551,7 @@ async def scenario_worker(
                         record_throughput()
                         _record_step_request(stats, step_name)
                         _record_step_latency(stats, step_name, outcome.latency)
-                        stats.latencies.append(outcome.latency)
-                        if stats.window_latencies is not None:
-                            stats.window_latencies.append(outcome.latency)
+                        stats.record_latency(outcome.latency)
                         if step.extract:
                             values, failures = apply_extractors(step.extract, outcome.body, {})
                             variables.update(values)

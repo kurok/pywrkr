@@ -1316,6 +1316,12 @@ class WorkerStats:
     # metrics through the same WorkerStats it already handles.
     ws: "WsStats | None" = None
 
+    def record_latency(self, latency: float) -> None:
+        """Add one latency to the run and, when a streaming export runs, to its interval."""
+        self.latencies.append(latency)
+        if self.window_latencies is not None:
+            self.window_latencies.append(latency)
+
 
 @dataclass
 class BenchmarkConfig:
