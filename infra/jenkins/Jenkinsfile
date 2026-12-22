@@ -114,6 +114,12 @@ pipeline {
         stage('Validate Parameters') {
             steps {
                 script {
+                    // Only 0 means no limit. The master command leaves out --rate
+                    // for a negative value, so it would run unlimited too.
+                    if (!((params.RATE ?: '0') ==~ /[0-9]+/)) {
+                        error("RATE must be 0 (unlimited) or a positive whole number, got: ${params.RATE}")
+                    }
+
                     // SSRF protection: block anything that is not a public
                     // address. An operator with Jenkins build access could
                     // otherwise aim the Fargate task at the instance metadata
