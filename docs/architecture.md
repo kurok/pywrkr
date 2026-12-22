@@ -98,7 +98,16 @@ All paths are under `src/pywrkr/`.
 6. `combine_exit_codes` picks one exit code from all the verdicts.
 
 Latency values are kept in a `ReservoirSampler`, a uniform random sample of up to 100,000 values
-for each worker. Memory therefore stays bounded in long runs.
+for each connection or user, and of up to 10,000 values for each scenario step. The merged result
+has up to 100,000 values for the run. Its steps share 80,000 values, with at least 10,000 for each
+step. The size of a result therefore does not depend on the number of requests.
+
+A sample is good for percentiles only. `LatencySampler` and `BreakdownSampler` also count each value
+that they drop. Their `totals()` adds the values that they hold, and so covers every request: the
+minimum, the maximum, the sums for the mean and the standard deviation, and the number of new
+connections. `merge_reservoirs` weights each source by the requests it has seen and merges the
+totals too. Reports read them through `LatencySummary`. Do not call `min()`, `max()` or `len()` on a
+sampler for a report.
 
 ## Rules to keep
 

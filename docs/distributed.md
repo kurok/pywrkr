@@ -104,7 +104,8 @@ Whatever the secret, a worker refuses a configuration when:
 
 A refusal is sent to the master, which logs it. The worker exits 1. Optional packages that the
 master's own options need, such as `pywrkr[http2]`, must be installed on the master too. A protocol
-message larger than 256 MiB is rejected.
+message larger than 256 MiB is rejected. The length of a run cannot make a result that large,
+because a result holds a limited number of samples (see [architecture.md](architecture.md)).
 
 A link-local or cloud metadata host (such as `169.254.169.254`) is allowed but logged as a warning.
 To refuse non-public targets, set `PYWRKR_DENY_PRIVATE_TARGETS` on the worker. See
@@ -112,10 +113,11 @@ To refuse non-public targets, set `PYWRKR_DENY_PRIVATE_TARGETS` on the worker. S
 
 ## Results
 
-The master pools the latency samples of all workers and computes percentiles from them. The duration
-is the longest duration that a worker measured, and requests per second is total requests divided by
-it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`, `--csv` and `--html-report`
-apply to the merged result on the master.
+The master pools the latency samples of all workers, weighted by the requests of each worker, and
+computes percentiles from them. Min, max, mean, stdev and connection counts cover every request. The
+duration is the longest duration that a worker measured, and requests per second is total requests
+divided by it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`, `--csv` and
+`--html-report` apply to the merged result on the master.
 
 ```text
   Duration:          2.00s
@@ -137,6 +139,12 @@ Workers evaluate every `assert_*` rule of a scenario. A worker from an older ver
 `assert_json`, `assert_header`, `assert_body_regex` and `assert_max_latency`. If the scenario uses
 one of these, the master discards that worker's result with an error, and the run is a
 [partial run](#partial-runs).
+
+A worker of version 6.0.0 or earlier sends samples only. Above 100,000 requests the master then logs
+a warning, and takes the min, max, mean, stdev and connection counts of that worker from its sample.
+Such a worker also still sends every step latency, so a long scenario run can exceed the message
+limit. An older master accepts the result of a newer worker, but reports the min and max of the
+samples. Use the same version on all nodes.
 
 ### Throughput timeline
 

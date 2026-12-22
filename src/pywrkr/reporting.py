@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
+from functools import cached_property
+from itertools import accumulate
 from string import Template
 from typing import (
     TYPE_CHECKING,
@@ -52,12 +54,17 @@ from pywrkr.compare import (
     step_metric_value,
 )
 from pywrkr.config import (
+    LATENCY_PHASES,
     BenchmarkConfig,
+    BreakdownSampler,
     LatencyBreakdown,
+    LatencySampler,
+    LatencyTotals,
     StepResult,
     Threshold,
     WorkerStats,
     _query_name_is_safe,
+    breakdown_phase_values,
     loggable_url,
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
@@ -106,6 +113,71 @@ STATUS_COLOR_4XX = "rgba(255, 152, 0, 0.85)"
 STATUS_COLOR_5XX = "rgba(244, 67, 54, 0.85)"
 
 # ---------------------------------------------------------------------------
+# Values that a reservoir keeps beside its sample
+# ---------------------------------------------------------------------------
+
+
+def _seen(samples: Sequence) -> int:
+    """How many values *samples* stands for: a full reservoir saw more than it kept."""
+    return max(getattr(samples, "total_seen", 0), len(samples))
+
+
+def _is_sampled(samples: Sequence) -> bool:
+    """Whether *samples* holds only a part of the values it stands for."""
+    return _seen(samples) > len(samples)
+
+
+class LatencySummary:
+    """The statistics of latencies that a sample alone cannot give reliably.
+
+    Up to the size of the reservoir they are computed from the values. Above it
+    they come from the totals of the :class:`~pywrkr.config.LatencySampler`, which
+    cover every request (#697): one request of 1.5 s among 400,000 of 2 ms
+    is otherwise not in the sample at all, or stands for four such requests.
+
+    Attributes:
+        finite: The finite values in the sample. Percentiles come from these.
+        count: Latencies that the statistics cover; 0 when there is none, and
+            the other statistics then do not exist.
+    """
+
+    def __init__(self, samples: Sequence[float]) -> None:
+        self.finite = [x for x in samples if math.isfinite(x)]
+        self.sampled = bool(self.finite) and _is_sampled(samples)
+        self.count = _seen(samples) if self.sampled else len(self.finite)
+        self._samples = samples
+
+    @cached_property
+    def _totals(self) -> LatencyTotals | None:
+        if self.sampled and isinstance(self._samples, LatencySampler):
+            return self._samples.totals()
+        return None
+
+    @cached_property
+    def min(self) -> float:
+        return min(self.finite) if self._totals is None else self._totals.low
+
+    @cached_property
+    def max(self) -> float:
+        return max(self.finite) if self._totals is None else self._totals.high
+
+    @cached_property
+    def mean(self) -> float:
+        if self._totals is None or not math.isfinite(self._totals.total):
+            return statistics.mean(self.finite)
+        # Rounding must not push the mean of equal values past them.
+        return min(max(self._totals.total / self.count, self.min), self.max)
+
+    @cached_property
+    def stdev(self) -> float:
+        """The sample standard deviation, 0.0 for a single latency."""
+        if self._totals is None or not math.isfinite(self._totals.squares):
+            return statistics.stdev(self.finite) if len(self.finite) > 1 else 0.0
+        total, squares = self._totals.total, self._totals.squares
+        return math.sqrt(max(squares - total * total / self.count, 0.0) / (self.count - 1))
+
+
+# ---------------------------------------------------------------------------
 # Latency breakdown aggregation
 # ---------------------------------------------------------------------------
 
@@ -116,9 +188,19 @@ def aggregate_breakdowns(breakdowns: list[LatencyBreakdown]) -> dict:
     Returns a dict with keys: dns, connect, tls, ttfb, transfer, total.
     Each has: avg, min, max, p50, p95, count.
     Also includes: new_connections, reused_connections.
+
+    The averages and percentiles of a full reservoir are estimates. The counts
+    and the extremes come from its totals and cover every request.
     """
     if not breakdowns:
         return {}
+    seen = _seen(breakdowns)
+    columns = list(zip(*(breakdown_phase_values(b) for b in breakdowns)))
+    if isinstance(breakdowns, BreakdownSampler) and _is_sampled(breakdowns):
+        new_connections, lows, highs = breakdowns.totals()
+    else:
+        new_connections = sum(1 for b in breakdowns if not b.is_reused)
+        lows, highs = [min(c) for c in columns], [max(c) for c in columns]
 
     # Only report phases every sample actually measured. The httpx backend has
     # no hooks for DNS/TCP/TLS, and averaging in zeros for those would invent a
@@ -128,35 +210,29 @@ def aggregate_breakdowns(breakdowns: list[LatencyBreakdown]) -> dict:
         measurable &= set(getattr(b, "available", None) or ())
 
     phases = {
-        "dns": [b.dns for b in breakdowns],
-        "connect": [b.connect for b in breakdowns],
-        "tls": [b.tls for b in breakdowns],
-        "ttfb": [b.ttfb for b in breakdowns],
-        "transfer": [b.transfer for b in breakdowns],
-        "total": [b.dns + b.connect + b.tls + b.ttfb + b.transfer for b in breakdowns],
+        name: (values, low, high)
+        for name, values, low, high in zip(LATENCY_PHASES, columns, lows, highs)
+        if name in measurable
     }
-    phases = {name: values for name, values in phases.items() if name in measurable}
 
     result: dict = {}
     # Connection reuse is only knowable from the connection-level hooks. Under
     # HTTP/2 in particular, "200 new connections" would be flatly wrong: that is
     # one connection carrying 200 streams.
     if "connect" in measurable:
-        result["new_connections"] = sum(1 for b in breakdowns if not b.is_reused)
-        result["reused_connections"] = sum(1 for b in breakdowns if b.is_reused)
+        result["new_connections"] = new_connections
+        result["reused_connections"] = seen - new_connections
 
-    for name, values in phases.items():
-        if not values:
-            continue
+    for name, (values, low, high) in phases.items():
         sorted_vals = sorted(values)
         n = len(sorted_vals)
         result[name] = {
             "avg": statistics.mean(values),
-            "min": min(values),
-            "max": max(values),
+            "min": low,
+            "max": high,
             "p50": sorted_vals[_nearest_rank_idx(50, n)],
             "p95": sorted_vals[_nearest_rank_idx(95, n)],
-            "count": n,
+            "count": seen,
         }
 
     return result
@@ -362,35 +438,58 @@ def _format_content_encodings(stats: WorkerStats) -> str:
 # ---------------------------------------------------------------------------
 
 
+def latency_histogram(
+    summary: LatencySummary, buckets: int
+) -> tuple[float, float, list[int]] | None:
+    """``(low, bucket width, requests per bucket)``, or None without a finite sample.
+
+    A single bucket of width 0 means that every latency is the same. The counts
+    add up to the number of requests: those of a sampled run are scaled up, with
+    the fastest and the slowest request, which are known, in the outer buckets.
+    """
+    if not summary.count:
+        return None
+    low, high = summary.min, summary.max
+    if low == high:
+        return low, 0.0, [summary.count]
+    width = (high - low) / buckets
+    if not math.isfinite(width) or width <= 0:
+        return None
+    counts = [0] * buckets
+    for x in summary.finite:
+        counts[min(int((x - low) / width), buckets - 1)] += 1
+    if summary.sampled:
+        # Rounding the running sum keeps the sum of the counts exact.
+        scale = (summary.count - 2) / len(summary.finite)
+        edges = [round(kept * scale) for kept in accumulate(counts, initial=0)]
+        counts = [hi - lo for lo, hi in zip(edges, edges[1:])]
+        counts[0] += 1
+        counts[-1] += 1
+    return low, width, counts
+
+
 def print_latency_histogram(
     latencies: list[float], buckets: int = 20, file: TextIO = sys.stdout
 ) -> None:
     """Print an ASCII histogram of latency distribution."""
-    # Drop non-finite samples (inf/NaN) so width math and int() bucketing
-    # cannot crash or silently corrupt the histogram.
-    latencies = [x for x in latencies if math.isfinite(x)]
-    if not latencies:
+    summary = LatencySummary(latencies)
+    histogram = latency_histogram(summary, buckets)
+    if histogram is None:
         return
-    mn, mx = min(latencies), max(latencies)
-    if mn == mx:
+    mn, width, counts = histogram
+    if width == 0:
         print(f"  All requests: {format_duration(mn)}", file=file)
         return
-    width = (mx - mn) / buckets
-    if not math.isfinite(width) or width <= 0:
-        return
-    counts = [0] * buckets
-    for lat in latencies:
-        idx = min(int((lat - mn) / width), buckets - 1)
-        counts[idx] += 1
     max_count = max(counts)
     bar_max = 40
-    print("  Latency Distribution (histogram):", file=file)
+    note = f", estimated from {len(summary.finite):,} samples" if summary.sampled else ""
+    print(f"  Latency Distribution (histogram{note}):", file=file)
     for i, count in enumerate(counts):
         lo = mn + i * width
         hi = lo + width
         bar_len = int(count / max_count * bar_max) if max_count else 0
         bar = "#" * bar_len
-        pct = count / len(latencies) * 100
+        pct = count / summary.count * 100
         print(
             f"    {format_duration(lo):>10} - {format_duration(hi):>10} "
             f"| {bar:<{bar_max}} | {count:>6} ({pct:5.1f}%)",
@@ -623,10 +722,8 @@ def evaluate_thresholds(
     does have ``error_rate == 0.0`` and keeps passing ``error_rate < 1%``.
     """
     # Pre-compute percentiles from latencies
-    pct_map: dict[float, float] = {}
-    if stats.latencies:
-        for p, v in compute_percentiles(stats.latencies):
-            pct_map[p] = v
+    summary = LatencySummary(stats.latencies)
+    pct_map = dict(compute_percentiles(summary.finite))
 
     results: list[tuple[Threshold, "float | None", bool]] = []
     step_stats: "dict | None" = None
@@ -636,7 +733,7 @@ def evaluate_thresholds(
                 step_stats = build_step_stats(stats, duration)
             actual = _get_step_metric_value(th, stats, duration, step_stats)
         else:
-            actual = _get_metric_value(th.metric, stats, duration, pct_map)
+            actual = _get_metric_value(th.metric, stats, duration, pct_map, summary)
         if actual is not None and not math.isfinite(actual):
             # A NaN/inf latency is not a measurement; it must not satisfy a
             # threshold (NaN compares false, -inf < x compares true).
@@ -669,22 +766,28 @@ def _get_step_metric_value(
     return step_metric_value({"step_stats": step_stats}, threshold.step or "", threshold.metric)
 
 
+#: Threshold metric to the :class:`LatencySummary` field that holds it.
+_SUMMARY_METRICS = {
+    "min_latency": "min",
+    "max_latency": "max",
+    "avg_latency": "mean",
+    "stdev_latency": "stdev",
+}
+
+
 def _get_metric_value(
     metric: str,
     stats: "WorkerStats",
     duration: float,
     pct_map: dict[float, float],
+    summary: LatencySummary,
 ) -> "float | None":
     """Extract the actual metric value from stats, or None if unmeasurable."""
     if metric in _PERCENTILE_MAP:
         # Absent rather than zero: no samples means no percentile exists.
         return pct_map.get(_PERCENTILE_MAP[metric])
-    if metric in ("avg_latency", "max_latency", "min_latency"):
-        if not stats.latencies:
-            return None
-        if metric == "avg_latency":
-            return statistics.mean(stats.latencies)
-        return max(stats.latencies) if metric == "max_latency" else min(stats.latencies)
+    if metric in _SUMMARY_METRICS:
+        return getattr(summary, _SUMMARY_METRICS[metric]) if summary.count else None
     if metric == "error_rate":
         # A rate over no requests is undefined, not zero.
         if stats.total_requests == 0:
@@ -708,11 +811,6 @@ def _get_metric_value(
         return round(duration, 3)
     if metric == "median_latency":
         return pct_map.get(50)
-    if metric == "stdev_latency":
-        finite = [x for x in stats.latencies if math.isfinite(x)]
-        if not finite:
-            return None
-        return statistics.stdev(finite) if len(finite) > 1 else 0.0
     return None
 
 
@@ -953,18 +1051,18 @@ def step_block(samples: Sequence[float], errors: int, attempts: int, duration: f
         "requests_per_sec": attempts / duration if duration > 0 else 0.0,
         "error_rate": errors * 100 / attempts if attempts > 0 else 0.0,
     }
-    finite = [x for x in samples if math.isfinite(x)]
-    if not finite:
+    summary = LatencySummary(samples)
+    if not summary.count:
         return block
-    pct_map = dict(compute_percentiles(finite))
-    block["min"] = min(finite)
-    block["max"] = max(finite)
-    block["mean"] = statistics.mean(finite)
-    block["median"] = pct_map.get(50, statistics.median(finite))
+    pct_map = dict(compute_percentiles(summary.finite))
+    block["min"] = summary.min
+    block["max"] = summary.max
+    block["mean"] = summary.mean
+    block["median"] = pct_map[50]
     for pct, value in pct_map.items():
         block[f"p{pct:g}"] = value
-    if len(finite) > 1:
-        block["stdev"] = statistics.stdev(finite)
+    if summary.count > 1:
+        block["stdev"] = summary.stdev
     return block
 
 
@@ -983,7 +1081,7 @@ def build_step_stats(stats: WorkerStats, duration: float) -> dict:
     for step_name in names:
         samples = stats.step_latencies.get(step_name) or []
         errors = int(stats.step_errors.get(step_name, 0))
-        attempts = max(int(stats.step_requests.get(step_name, 0)), len(samples), errors)
+        attempts = max(int(stats.step_requests.get(step_name, 0)), _seen(samples), errors)
         if attempts <= 0:
             continue
         step_stats[step_name] = step_block(samples, errors, attempts, duration)
@@ -1254,20 +1352,17 @@ def build_results_dict(
         ]
     if stats.ws is not None:
         result["websocket"] = ws_results_section(stats.ws, duration)
-    finite_latencies = [x for x in stats.latencies if math.isfinite(x)]
-    if finite_latencies:
-        pct_pairs = compute_percentiles(finite_latencies)
-        pct_map = dict(pct_pairs)
-        # Use the nearest-rank p50 as the median so latency.median and
-        # percentiles.p50 agree (the ab-style table and print_percentiles
-        # also use nearest-rank).
-        median = pct_map.get(50, statistics.median(finite_latencies))
+    summary = LatencySummary(stats.latencies)
+    if summary.count:
+        pct_pairs = compute_percentiles(summary.finite)
         result["latency"] = {
-            "min": min(finite_latencies),
-            "max": max(finite_latencies),
-            "mean": statistics.mean(finite_latencies),
-            "median": median,
-            "stdev": statistics.stdev(finite_latencies) if len(finite_latencies) > 1 else 0,
+            "min": summary.min,
+            "max": summary.max,
+            "mean": summary.mean,
+            # The nearest-rank p50, so latency.median and percentiles.p50 agree
+            # (the ab-style table and print_percentiles also use nearest-rank).
+            "median": dict(pct_pairs)[50],
+            "stdev": summary.stdev,
         }
         result["percentiles"] = {f"p{p}": v for p, v in pct_pairs}
     # Per-step latency stats for scenario mode
@@ -1346,9 +1441,12 @@ def write_csv_output(path: str, stats: WorkerStats) -> None:
     millisecond timings produces a column no spreadsheet or plotting tool
     reads back as a number.
     """
-    sorted_lat = sorted(x for x in stats.latencies if math.isfinite(x))
-    if not sorted_lat:
+    summary = LatencySummary(stats.latencies)
+    if not summary.count:
         return
+    sorted_lat = sorted(summary.finite)
+    # The 100% row is the slowest request, which may not be in the sample.
+    sorted_lat[-1] = summary.max
     n = len(sorted_lat)
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -1463,47 +1561,24 @@ def generate_gatling_html_report(
     hist_labels: list[str] = []
     hist_counts: list[int] = []
     hist_colors: list[str] = []
-    # Filtered for the same reason build_results_dict, compute_percentiles and
-    # print_latency_histogram filter: a single inf makes step inf, (inf - lo) /
-    # inf is NaN, and int(NaN) raises -- so --html-report aborted after the run
-    # had already finished and its results were otherwise fine. A NaN is worse
-    # than a crash: hi > lo is False, so every request collapses into one bar
-    # and the chart quietly lies.
-    finite_lat = [x for x in stats.latencies if math.isfinite(x)]
-    if finite_lat:
-        sorted_lat = sorted(finite_lat)
-        lo, hi = sorted_lat[0], sorted_lat[-1]
-        if hi > lo:
-            # Create ~20 buckets
-            n_buckets = min(30, max(10, len(sorted_lat) // 50))
-            step = (hi - lo) / n_buckets
-            buckets_hist: list[int] = [0] * n_buckets
-            for lat in sorted_lat:
-                idx = min(int((lat - lo) / step), n_buckets - 1)
-                buckets_hist[idx] += 1
-            p50 = percentiles.get("p50", 0)
-            p95 = percentiles.get("p95", 0)
-            for i in range(n_buckets):
-                edge_ms = (lo + i * step) * 1000
-                hist_labels.append(f"{edge_ms:.0f}")
-                hist_counts.append(buckets_hist[i])
-                # Color by latency: green < p50, yellow < p95, red >= p95
-                edge_s = lo + i * step
-                if edge_s < p50:
-                    hist_colors.append(COLOR_GREEN)
-                elif edge_s < p95:
-                    hist_colors.append(COLOR_YELLOW)
-                else:
-                    hist_colors.append(COLOR_RED)
-        else:
-            # Degenerate distribution: every observed latency is the same
-            # value. Falling through to the bucket loop with hi == lo would
-            # produce a step of 1 second and stretch the histogram across
-            # an arbitrary range with all bars red. Render a single green
-            # bar at the actual value instead.
-            hist_labels.append(f"{lo * 1000:.0f}")
-            hist_counts.append(len(sorted_lat))
-            hist_colors.append(COLOR_GREEN)
+    summary = LatencySummary(stats.latencies)
+    # About 20 bars.
+    histogram = latency_histogram(summary, min(30, max(10, len(summary.finite) // 50)))
+    if histogram is not None:
+        lo, step, hist_counts = histogram
+        p50 = percentiles.get("p50", 0)
+        p95 = percentiles.get("p95", 0)
+        for i in range(len(hist_counts)):
+            # Color by latency: green < p50, yellow < p95, red >= p95. A single
+            # bar (every latency the same, step 0) is green.
+            edge_s = lo + i * step
+            hist_labels.append(f"{edge_s * 1000:.0f}")
+            if step == 0 or edge_s < p50:
+                hist_colors.append(COLOR_GREEN)
+            elif edge_s < p95:
+                hist_colors.append(COLOR_YELLOW)
+            else:
+                hist_colors.append(COLOR_RED)
 
     # -- Percentile curve --
     pct_labels = [k for k in _PERCENTILE_KEYS if k in percentiles]
@@ -1562,7 +1637,11 @@ def generate_gatling_html_report(
         [] if all_failed else [float(c) for c in hist_counts],
         [] if all_failed else hist_colors,
         x_title="Response Time (ms)",
-        y_title="Count",
+        y_title=(
+            f"Count (estimated from {len(summary.finite):,} samples)"
+            if summary.sampled
+            else "Count"
+        ),
         unit=" requests",
         empty_text=(
             "Every request failed, so there is no response-time distribution."
@@ -1687,7 +1766,7 @@ def generate_gatling_html_report(
             stats, results.get("export_errors", []), bool(results.get("interrupted"))
         ),
         "run_details_html": _run_details_html(
-            stats, results, config, connections, all_failed, len(finite_lat) > 1
+            stats, results, config, connections, all_failed, summary.count > 1
         ),
         "thresholds_html": _thresholds_html(
             results.get("thresholds") or [],
@@ -3013,15 +3092,15 @@ def run_observability_exports(
 
 def _latency_summary(samples: "Sequence[float]") -> dict:
     """Min/mean/max plus percentiles for one WebSocket latency family."""
-    finite = [x for x in samples if math.isfinite(x)]
-    if not finite:
+    summary = LatencySummary(samples)
+    if not summary.count:
         return {}
-    pct_pairs = compute_percentiles(finite)
+    pct_pairs = compute_percentiles(summary.finite)
     return {
-        "count": len(finite),
-        "min": round(min(finite), 6),
-        "max": round(max(finite), 6),
-        "mean": round(statistics.mean(finite), 6),
+        "count": summary.count,
+        "min": round(summary.min, 6),
+        "max": round(summary.max, 6),
+        "mean": round(summary.mean, 6),
         "percentiles": {f"p{p}": round(v, 6) for p, v in pct_pairs},
     }
 
@@ -3127,18 +3206,18 @@ def print_websocket_stats(ws: "WsStats", duration: float, file: TextIO | None = 
         print(f"  Close Codes:         {codes}", file=out)
 
     for label, samples in (("Handshake", ws.handshake_latencies), ("Round-trip", ws.rtt_latencies)):
-        finite = [x for x in samples if math.isfinite(x)]
-        if not finite:
+        summary = LatencySummary(samples)
+        if not summary.count:
             continue
-        pct = dict(compute_percentiles(finite))
+        pct = dict(compute_percentiles(summary.finite))
         print(
             f"\n  {label} latency: "
-            f"min {format_duration(min(finite))} · "
-            f"mean {format_duration(statistics.mean(finite))} · "
+            f"min {format_duration(summary.min)} · "
+            f"mean {format_duration(summary.mean)} · "
             f"p50 {format_duration(pct.get(50, 0.0))} · "
             f"p95 {format_duration(pct.get(95, 0.0))} · "
             f"p99 {format_duration(pct.get(99, 0.0))} · "
-            f"max {format_duration(max(finite))}",
+            f"max {format_duration(summary.max)}",
             file=out,
         )
     measured = _WS_LATENCY_DESCRIPTIONS.get(ws.latency_metric, ws.latency_metric)
@@ -3266,29 +3345,26 @@ def _print_console_results(
         print_websocket_stats(stats.ws, duration, file=out)
 
     # Latency stats (computed on finite samples only to avoid NaN/inf poisoning)
-    finite_latencies = [x for x in stats.latencies if math.isfinite(x)]
-    if finite_latencies:
-        pct_map = dict(compute_percentiles(finite_latencies))
+    summary = LatencySummary(stats.latencies)
+    if summary.count:
         # Nearest-rank p50, consistent with the ab-style table / percentiles.
-        median = pct_map.get(50, statistics.median(finite_latencies))
+        median = dict(compute_percentiles(summary.finite))[50]
         print(f"\n{'=' * 70}", file=out)
         print("  LATENCY STATISTICS", file=out)
         print(f"{'=' * 70}", file=out)
-        print(f"    Min:       {format_duration(min(finite_latencies)):>12}", file=out)
-        print(f"    Max:       {format_duration(max(finite_latencies)):>12}", file=out)
-        print(f"    Mean:      {format_duration(statistics.mean(finite_latencies)):>12}", file=out)
+        print(f"    Min:       {format_duration(summary.min):>12}", file=out)
+        print(f"    Max:       {format_duration(summary.max):>12}", file=out)
+        print(f"    Mean:      {format_duration(summary.mean):>12}", file=out)
         print(f"    Median:    {format_duration(median):>12}", file=out)
-        if len(finite_latencies) > 1:
-            print(
-                f"    Stdev:     {format_duration(statistics.stdev(finite_latencies)):>12}",
-                file=out,
-            )
+        if summary.count > 1:
+            print(f"    Stdev:     {format_duration(summary.stdev):>12}", file=out)
 
         print(file=out)
-        print_percentiles(finite_latencies, file=out)
+        print_percentiles(summary.finite, file=out)
 
         # ab-style "percentage of requests served within" table
-        sorted_lat = sorted(finite_latencies)
+        sorted_lat = sorted(summary.finite)
+        sorted_lat[-1] = summary.max
         n = len(sorted_lat)
         print(file=out)
         print("  Percentage of requests served within a certain time:", file=out)
@@ -3299,7 +3375,7 @@ def _print_console_results(
             )
 
         print(file=out)
-        print_latency_histogram(finite_latencies, file=out)
+        print_latency_histogram(stats.latencies, file=out)
 
     # Latency breakdown
     if stats.breakdowns:
