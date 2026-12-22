@@ -12,9 +12,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.parametrize(
-    "args, soft_fail, exit_code", [("--help", "false", 0), ("--no-such-option", "true", 64)]
+    "args, soft_fail, exit_code",
+    [
+        ("--help", "false", 0),
+        ("--no-such-option", "true", 64),
+        ("partial-write", "true", 1),
+        ("non-object", "true", 1),
+        ("non-json-constant", "true", 1),
+        ("threshold-failure", "false", 2),
+    ],
 )
-def test_second_run_without_results_preserves_first_run(tmp_path, args, soft_fail, exit_code):
+def test_second_run_publishes_only_complete_results(tmp_path, args, soft_fail, exit_code):
     action = yaml.safe_load((REPO_ROOT / "action.yml").read_text())
     scripts = {step["name"]: step["run"] for step in action["runs"]["steps"]}
     fake = tmp_path / "pywrkr"
@@ -24,6 +32,18 @@ def test_second_run_without_results_preserves_first_run(tmp_path, args, soft_fai
         "from pathlib import Path\n"
         "if sys.argv[1] == '-n':\n"
         "    Path(sys.argv[sys.argv.index('--json') + 1]).write_text('{\"total_requests\": 1}')\n"
+        "elif sys.argv[1] == 'partial-write':\n"
+        "    Path(sys.argv[sys.argv.index('--json') + 1]).write_text('{')\n"
+        "    sys.exit(1)\n"
+        "elif sys.argv[1] == 'non-object':\n"
+        "    Path(sys.argv[sys.argv.index('--json') + 1]).write_text('[]')\n"
+        "    sys.exit(1)\n"
+        "elif sys.argv[1] == 'non-json-constant':\n"
+        "    Path(sys.argv[sys.argv.index('--json') + 1]).write_text('{\"rps\": NaN}')\n"
+        "    sys.exit(1)\n"
+        "elif sys.argv[1] == 'threshold-failure':\n"
+        "    Path(sys.argv[sys.argv.index('--json') + 1]).write_text('{\"total_requests\": 2}')\n"
+        "    sys.exit(2)\n"
         "else:\n"
         "    os.execv(sys.executable, [sys.executable, '-m', 'pywrkr', *sys.argv[1:]])\n"
     )
@@ -66,8 +86,20 @@ def test_second_run_without_results_preserves_first_run(tmp_path, args, soft_fai
     env["PYWRKR_ARGS"] = args
     second = run_step("Run benchmark")
 
+    if args == "threshold-failure":
+        assert second.returncode == 0, second
+        assert results.read_bytes() == b'{"total_requests": 2}'
+        assert output.read_text().splitlines() == [
+            "results-file=pywrkr-results.json",
+            "run-exit-code=2",
+        ]
+        return
+
     assert second.returncode == 1, second
-    assert f"pywrkr exited {exit_code} without writing results" in second.stdout
+    if exit_code == 1:
+        assert "invalid JSON results" in second.stdout
+    else:
+        assert f"pywrkr exited {exit_code} without writing results" in second.stdout
     assert results.read_bytes() == first_bytes
     assert output.read_text() == ""
     assert run_step("Verdict").returncode == 1

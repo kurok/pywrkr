@@ -224,6 +224,22 @@ runs:
           fi
           exit 1
         fi
+        # A failed write can leave a nonempty, truncated file.
+        if ! "$PYWRKR_PY" - "$RESULTS_FILE" 2>/dev/null <<'PY'
+        import json
+        import sys
+
+        def reject_constant(value):
+            raise ValueError(f"Invalid JSON constant: {value}")
+
+        with open(sys.argv[1], encoding="utf-8") as report:
+            results = json.load(report, parse_constant=reject_constant)
+        sys.exit(not isinstance(results, dict))
+        PY
+        then
+          echo "::error::pywrkr exited $RC with invalid JSON results"
+          exit 1
+        fi
         "$PYWRKR_PY" -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$RESULTS_FILE" "$DESTINATION"
         echo "results-file=$PUBLISHED_RESULTS" >> "$GITHUB_OUTPUT"
         echo "run-exit-code=$RC" >> "$GITHUB_OUTPUT"
