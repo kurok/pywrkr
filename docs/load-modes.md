@@ -46,6 +46,9 @@ At the end of the duration pywrkr stops starting requests:
 
 The reported duration can be a little longer than `-d` because of this drain.
 
+With `--rate`, the next request can be due only after the end of the run. The run then stays idle
+until `-d` is over, so the throughput covers the whole duration.
+
 ## Request-count mode
 
 ```bash

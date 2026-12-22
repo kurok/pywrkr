@@ -1980,6 +1980,11 @@ async def _finalize_run(
         results = await _await_workers(
             tasks, stop_event, config.timeout_sec, force_event, tail, interrupt
         )
+        # Refusing the next slot can leave a timed run idle well before its
+        # deadline. Keep measuring until the deadline or an interrupt. A count
+        # cap ends workers without exhausting the schedule.
+        if deadline_task is not None and rate_limiter is not None and rate_limiter.exhausted:
+            await stop_event.wait()
         # Read here, not from stop_event: the deadline sets that too, and a run
         # that reached its -d is a complete run.
         interrupted = interrupt is not None and interrupt.interrupted.is_set()
