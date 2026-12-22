@@ -42,6 +42,7 @@ from pywrkr.compare import (
     SCHEMA_VERSION,
     TAIL_PERCENTILE_MIN_SAMPLES,
     ResultsError,
+    _parse_metric_amount,
     compare_results,
     load_baseline,
     metric_unit,
@@ -545,15 +546,11 @@ def parse_threshold(expr: str) -> "Threshold":
             f"Invalid operator '==' for {metric!r} in: {expr!r}. "
             "'==' applies to counts and error_rate; use <= or >="
         )
-    value = float(raw_value)
+    value = _parse_metric_amount(raw_value, unit)
     kind = metric_unit(metric)
 
     if kind == _SECONDS:
-        if unit == "ms":
-            value /= 1000.0
-        elif unit == "us":
-            value /= 1_000_000.0
-        elif unit == "%":
+        if unit == "%":
             raise ValueError(f"Invalid unit '%' for latency metric {metric!r} in: {expr!r}")
         elif unit is None:
             # A bare latency number is interpreted as seconds, which silently
@@ -567,7 +564,6 @@ def parse_threshold(expr: str) -> "Threshold":
                 raw_value,
                 raw_value,
             )
-        # else: unit == "s" -> already in seconds, nothing to convert
     elif kind == _PERCENT:
         # '%' is optional; value is always a percentage number
         if unit in ("ms", "s", "us"):
@@ -692,7 +688,7 @@ def _get_metric_value(
         # A rate over no requests is undefined, not zero.
         if stats.total_requests == 0:
             return None
-        return stats.errors / stats.total_requests * 100
+        return stats.errors * 100 / stats.total_requests
     if metric == "rps":
         return stats.total_requests / duration if duration > 0 else None
     if metric == "total_requests":
@@ -730,9 +726,7 @@ def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
     if operator == ">=":
         return actual >= threshold
     if operator == "==":
-        # Absolute tolerance: error_rate is a float ratio (7/25*100 is
-        # 28.000000000000004), while counts are whole numbers and stay exact.
-        return math.isclose(actual, threshold, rel_tol=0.0, abs_tol=1e-9)
+        return actual == threshold
     return False
 
 
