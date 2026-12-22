@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--csv` and `--html-report` could replace the `--baseline` file, the `--save-baseline` or `--json` file, or each other, and the run still exited 0. pywrkr now compares the final names before the run, including the numbered ones that `--url-file` gives each endpoint, and exits 64. `run_multi_url()` raises `ValueError`. (#669)
 - The GitHub Action could write its Markdown report over the JSON results, a baseline or the HTML report and still succeed. The check before the benchmark now covers `summary-file` and `html-report`, and `--csv` and `--html-report` in `args`. Two equal files stop the step with exit 64, before any request. (#670)
 - `pywrkr summary` could print "all checks green" for a results file with a negative error count, without a request count, or with a `schema_version` that this version does not know. It now exits 64 and writes no report and no outputs. `compare` and `--baseline` refuse negative and fractional counters and schema versions below 1 too. (#672)
+- Release workflows: a tag that does not match the version in `pyproject.toml` stopped only the GitHub release. The PyPI upload and the container images went on under the wrong version. Each of the three workflows now makes the same check first, and an alias such as `v2` starts none of them. (#684)
 
 ## [6.0.0] - 2026-12-22
 
