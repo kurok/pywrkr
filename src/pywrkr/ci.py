@@ -146,6 +146,17 @@ def endpoint_outcomes(
         malformed = malformed_result_field(endpoint)
         if malformed is not None:
             raise ValueError(f"endpoint #{index}: has a malformed {malformed!r}")
+        # Like a single-run result, each endpoint needs a request count.
+        # Older reports may omit the other counters and latency blocks.
+        for name in _SUMMED_METRICS:
+            if name != "total_requests" and name not in endpoint:
+                continue
+            count = metric_value(endpoint, name)
+            if count is None or count < 0 or not count.is_integer():
+                raise ValueError(f"endpoint #{index}: expected a non-negative integer for {name}")
+        for name in ("latency", "percentiles"):
+            if name in endpoint and not isinstance(endpoint[name], dict):
+                raise ValueError(f"endpoint #{index}: expected a JSON object for {name}")
         rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 

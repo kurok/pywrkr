@@ -20,7 +20,21 @@ def summary(tmp_path, endpoints, *expressions):
 
 @pytest.mark.parametrize(
     "endpoints",
-    [None, {}, "invalid", [None, 5], [FAST, None], [FAST, {"step_stats": "bad"}]],
+    [
+        None,
+        {},
+        "invalid",
+        [None, 5],
+        [FAST, None],
+        [FAST, {"step_stats": "bad"}],
+        [{"percentiles": {"p95": 0.01}}],
+        [{"total_requests": "bad", "percentiles": {"p95": 0.01}}],
+        [FAST, dict(FAST, total_requests=True)],
+        [dict(FAST, total_requests=-1)],
+        [dict(FAST, total_errors=0.5)],
+        [dict(FAST, total_bytes=None)],
+        [dict(FAST, latency="bad")],
+    ],
 )
 def test_malformed_endpoint_input_is_rejected_before_output(tmp_path, capsys, endpoints):
     with pytest.raises(SystemExit) as exc:
