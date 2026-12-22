@@ -62,6 +62,7 @@ from pywrkr.exit_codes import (
     combine_exit_codes,
 )
 from pywrkr.netguard import socket_factory_for_env
+from pywrkr.redirects import aiohttp_redirect_middleware, guard_redirects
 from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, see __all__
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -348,7 +349,10 @@ async def _run_one_connection(
 
     started = time.monotonic()
     try:
-        ws = await asyncio.wait_for(session.ws_connect(url, **kwargs), timeout=config.timeout_sec)
+        async with guard_redirects(kwargs["headers"] or (), stats):
+            ws = await asyncio.wait_for(
+                session.ws_connect(url, **kwargs), timeout=config.timeout_sec
+            )
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
         _record_handshake_failure(exc, stats, ws_stats)
         return False
@@ -566,6 +570,7 @@ async def run_websocket_benchmark(
     session = aiohttp.ClientSession(
         connector=connector,
         trace_configs=None if config.follow_redirects else [create_redirect_refusal_trace()],
+        middlewares=(aiohttp_redirect_middleware,) if config.follow_redirects else (),
     )
     stop_stamp: list[float] = []
     interrupted = False
@@ -771,7 +776,8 @@ async def execute_ws_step(
         # custom CA, whatever --ssl-verify / --ca-bundle said.
         ws_kwargs["ssl"] = ssl_context
     try:
-        ws = await asyncio.wait_for(session.ws_connect(url, **ws_kwargs), timeout=timeout)
+        async with guard_redirects(ws_kwargs["headers"] or (), stats):
+            ws = await asyncio.wait_for(session.ws_connect(url, **ws_kwargs), timeout=timeout)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
         _record_handshake_failure(exc, stats, ws_stats)
         return WsStepOutcome(ok=False, error=_error_name(exc))

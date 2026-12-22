@@ -730,6 +730,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.total_bytes += ws.total_bytes
         merged.errors += ws.errors
         merged.content_length_errors += ws.content_length_errors
+        merged.redirect_headers_withheld += ws.redirect_headers_withheld
         merged.extract_failures += ws.extract_failures
         merged.template_errors += ws.template_errors
         merged.crashed_workers += ws.crashed_workers
@@ -962,6 +963,9 @@ class WorkerStats:
     # element-wise sum and fitted to ceil(duration) when the run is finalised.
     rps_per_second: list[int] = field(default_factory=list)
     content_length_errors: int = 0
+    # Redirects that left the origin of the request, so the caller's headers,
+    # cookie or credential were not sent there (#536).
+    redirect_headers_withheld: int = 0
     # Scenario correlation counters: extraction rules that produced no value,
     # and ${var} placeholders that referenced an unbound variable.
     extract_failures: int = 0

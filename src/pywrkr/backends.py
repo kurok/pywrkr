@@ -36,6 +36,13 @@ import aiohttp
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
+from pywrkr.redirects import (
+    HTTPX_CHAIN,
+    RedirectChain,
+    aiohttp_redirect_middleware,
+    guard_redirects,
+    httpx_redirect_hook,
+)
 
 if TYPE_CHECKING:
     from pywrkr.config import BenchmarkConfig, Scenario, SSLConfig
@@ -625,6 +632,7 @@ class AiohttpSession(BackendSession):
         "_timeout",
         "_stats",
         "_follow_redirects",
+        "_redirect_stats",
     )
 
     def __init__(
@@ -634,11 +642,13 @@ class AiohttpSession(BackendSession):
         jar,
         stats: "WorkerStats | None" = None,
         follow_redirects: bool = False,
+        redirect_stats: "WorkerStats | None" = None,
     ) -> None:
         self._session = session
         self._ssl = ssl_verify
         self._jar = jar
         self._follow_redirects = follow_redirects
+        self._redirect_stats = redirect_stats
         # Only set when the run asked for a latency breakdown: finalizing one
         # needs the body-read to be over, which is here rather than in a trace
         # hook.
@@ -674,19 +684,28 @@ class AiohttpSession(BackendSession):
         trace_ctx: "dict | None" = None,
         read_body: bool = True,
     ) -> BackendResponse:
-        async with self._session.request(
-            method,
-            url,
-            headers=headers,
-            data=body,
-            ssl=self._ssl,
-            timeout=self._client_timeout(timeout_sec),
-            trace_request_ctx=trace_ctx,
-            # aiohttp's default is to follow up to 10 hops silently: the 3xx
-            # never lands in status_codes, the latency covers the whole chain,
-            # and the target chooses which host the benchmark actually hits.
-            allow_redirects=self._follow_redirects,
-        ) as resp:
+        # A followed redirect may leave the origin these headers are meant for.
+        guard = (
+            guard_redirects(headers, self._redirect_stats)
+            if self._follow_redirects
+            else contextlib.nullcontext()
+        )
+        async with (
+            guard,
+            self._session.request(
+                method,
+                url,
+                headers=headers,
+                data=body,
+                ssl=self._ssl,
+                timeout=self._client_timeout(timeout_sec),
+                trace_request_ctx=trace_ctx,
+                # aiohttp's default is to follow up to 10 hops silently: the 3xx
+                # never lands in status_codes, the latency covers the whole chain,
+                # and the target chooses which host the benchmark actually hits.
+                allow_redirects=self._follow_redirects,
+            ) as resp,
+        ):
             if read_body:
                 data = await resp.read()
             else:
@@ -766,6 +785,8 @@ class AiohttpBackend(Backend):
             traces.append(create_redirect_refusal_trace())
         if traces:
             kwargs["trace_configs"] = traces
+        if self._config.follow_redirects:
+            kwargs["middlewares"] = (aiohttp_redirect_middleware,)
         if jar is not None:
             kwargs["cookie_jar"] = jar
         return AiohttpSession(
@@ -774,6 +795,7 @@ class AiohttpBackend(Backend):
             jar,
             stats if self._config.latency_breakdown else None,
             self._config.follow_redirects,
+            stats,
         )
 
     async def aclose(self) -> None:
@@ -937,11 +959,18 @@ class HttpxSession(BackendSession):
             # Read on every attempt: another request may have evicted since.
             generation = self._backend.generation if self._backend is not None else 0
             try:
+                # Redirected requests carry the extensions, and so the chain, over.
+                extensions = (
+                    {HTTPX_CHAIN: RedirectChain(headers, self._stats)}
+                    if self._client.follow_redirects
+                    else {}
+                )
                 request = self._client.build_request(
                     method,
                     url,
                     headers=headers,
                     content=body,
+                    extensions=extensions,
                     timeout=self._httpx.Timeout(
                         max(deadline - time.monotonic(), _MIN_READ_TIMEOUT)
                     ),
@@ -1138,6 +1167,8 @@ class HttpxBackend(Backend):
             follow_redirects=self._config.follow_redirects,
             timeout=self._httpx.Timeout(self._config.timeout_sec),
         )
+        if self._config.follow_redirects:
+            client.event_hooks = {"request": [httpx_redirect_hook(client.headers)]}
         return HttpxSession(
             client,
             self._httpx,
