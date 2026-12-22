@@ -283,8 +283,12 @@ runs:
         # the run: it may also be the results file or a baseline.
         case "$RC" in 0|2|3|4) WROTE=1 ;; *) WROTE=0 ;; esac
         if [ "$WROTE" = 0 ] || [ ! -s "$SUMMARY_FILE" ]; then
+          # The title is a workflow input: as a code span on one line it cannot
+          # add markup or mentions to the comment (#543).
+          SAFE_TITLE=${TITLE//\`/\'}
+          SAFE_TITLE=${SAFE_TITLE//[[:cntrl:]]/ }
           {
-            echo "## $TITLE"
+            echo "## \`${SAFE_TITLE:-n/a}\`"
             echo
             case "$RC" in
               64)

@@ -33,6 +33,7 @@ from pywrkr.compare import (
 )
 from pywrkr.config import BenchmarkConfig, loggable_url
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_REGRESSION, combine_exit_codes
+from pywrkr.markdown import code_span
 from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import (
     build_multi_url_json,
@@ -260,7 +261,8 @@ def compare_multi_results(
     return result
 
 
-def _closing_line(comparison: MultiComparison) -> str:
+def _closing_line(comparison: MultiComparison, markdown: bool = False) -> str:
+    shown = code_span if markdown else safe_text
     n = len(comparison.endpoints)
     if not n:
         if comparison.rules:
@@ -275,9 +277,7 @@ def _closing_line(comparison: MultiComparison) -> str:
         elif not failed:
             line = f"all {n} compared {noun} passed the gate"
         else:
-            names = ", ".join(
-                f"#{c.index} {safe_text(c.method)} {safe_text(c.url)}" for c in failed
-            )
+            names = ", ".join(shown(f"#{c.index} {c.method} {c.url}") for c in failed)
             line = f"{len(failed)} of {n} compared {noun} failed the gate ({names})"
     unmatched = len(comparison.new) + len(comparison.removed)
     if unmatched:
@@ -326,10 +326,8 @@ def render_multi_report(
     for item in comparison.endpoints:
         render_report(item.report, fmt, out)
 
-    def shown(key: str) -> str:
-        # A raw "<redacted>" would be read as an HTML tag in markdown.
-        return f"`{key}`" if markdown else key
-
+    # A raw "<redacted>" would be read as an HTML tag in markdown.
+    shown = code_span if markdown else safe_text
     new_note = (
         "(no baseline, fails --strict-config)"
         if comparison.strict
@@ -341,15 +339,15 @@ def render_multi_report(
         else ("(in the baseline only)")
     )
     lines = (
-        [("NEW", new_note, safe_text(key)) for _, key in comparison.new]
-        + [("REMOVED", removed_note, safe_text(key)) for key in comparison.removed]
-        + [("NOT RUN", "(interrupted)", safe_text(key)) for _, key in comparison.not_run]
+        [("NEW", new_note, shown(key)) for _, key in comparison.new]
+        + [("REMOVED", removed_note, shown(key)) for key in comparison.removed]
+        + [("NOT RUN", "(interrupted)", shown(key)) for _, key in comparison.not_run]
     )
-    closing = _closing_line(comparison)
+    closing = _closing_line(comparison, markdown)
     print(file=out)
     if markdown:
         for tag, note, key in lines:
-            print(f"- **{tag}** {note}: {shown(key)}", file=out)
+            print(f"- **{tag}** {note}: {key}", file=out)
         print(f"- **BASELINE:** {closing}", file=out)
     else:
         for tag, note, key in lines:
