@@ -14,7 +14,8 @@ from pywrkr.ci import upsert_pr_comment
 
 
 def main() -> int:
-    token = os.environ.get("GITHUB_TOKEN", "")
+    # A secret set from a file can end in a newline; it is not part of the token.
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     number = os.environ.get("PR_NUMBER", "")
     body_file = os.environ.get("SUMMARY_FILE", "")
