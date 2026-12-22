@@ -145,7 +145,8 @@ class _RawServer(socketserver.ThreadingTCPServer):
 
 class _RawHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
-        try:
+        # A client may disconnect before the test server finishes responding.
+        with contextlib.suppress(OSError):
             while True:
                 line = self.rfile.readline()
                 if line in (b"", b"\r\n", b"\n"):
@@ -153,8 +154,6 @@ class _RawHandler(socketserver.StreamRequestHandler):
                         return
                     break
             self.wfile.write(self.server.response)  # type: ignore[attr-defined]
-        except OSError:
-            pass
 
 
 @contextlib.contextmanager

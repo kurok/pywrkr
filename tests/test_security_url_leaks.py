@@ -8,10 +8,9 @@ from unittest import mock
 
 import pytest
 
-import pywrkr
 from pytest_pywrkr import resolve_target
+from pywrkr import arun, workers
 from pywrkr import main as main_mod
-from pywrkr import workers
 from pywrkr.config import default_step_name
 from pywrkr.multi_url import load_url_file
 
@@ -48,9 +47,7 @@ def test_library_request_error_redacts_the_url(caplog):
         server = await asyncio.start_server(handle, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         try:
-            await pywrkr.arun(
-                f"http://127.0.0.1:{port}/x?api_key=SECRET", connections=1, num_requests=1
-            )
+            await arun(f"http://127.0.0.1:{port}/x?api_key=SECRET", connections=1, num_requests=1)
         finally:
             server.close()
             await server.wait_closed()
@@ -70,7 +67,7 @@ def test_worker_crash_log_redacts_the_url(caplog):
 
     async def go():
         with mock.patch.object(workers, "worker", crash):
-            await pywrkr.arun("http://127.0.0.1:1/", connections=1, duration=1)
+            await arun("http://127.0.0.1:1/", connections=1, duration=1)
 
     with caplog.at_level(logging.DEBUG, logger="pywrkr"):
         try:

@@ -232,6 +232,7 @@ class TestNestedTooDeepToWrite(unittest.TestCase):
             json.dumps(json.loads(self.DEEP))
             self.skipTest("this interpreter can write the document back")
         except RecursionError:
+            # Only run the assertions when the round trip hits the recursion limit.
             pass
         except ValueError:
             self.skipTest("this interpreter cannot parse the document")
