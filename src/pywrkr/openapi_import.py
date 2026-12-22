@@ -805,7 +805,14 @@ def openapi_to_scenario(
     }
     base_url = config.base_url or _server_base_url(spec, skipped)
     if base_url:
-        scenario["base_url"] = base_url
+        # A run uses only scheme://host[:port] of base_url, so a path such as /v1
+        # goes into the steps. The step names keep the path the spec declares.
+        server = urlsplit(base_url)
+        scenario["base_url"] = f"{server.scheme}://{server.netloc}"
+        prefix = server.path.rstrip("/")
+        if prefix:
+            for step in steps:
+                step["path"] = f"{prefix}{step['path']}"
     if config.think_time:
         scenario["think_time"] = config.think_time
 
