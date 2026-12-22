@@ -113,7 +113,10 @@ def resolve_target(url: str, base_url: "str | None") -> str:
 def json_filename(nodeid: str) -> str:
     """Turn a pytest node id into a safe, unique-ish JSON filename."""
     stem = _UNSAFE_IN_FILENAME.sub("-", nodeid).strip("-")
-    return f"{stem or 'benchmark'}.json"
+    import hashlib
+
+    digest = hashlib.sha256(nodeid.encode()).hexdigest()[:10]
+    return f"{(stem or 'benchmark')[:180]}-{digest}.json""
 
 
 def format_summary(records: "list[BenchRecord]") -> list[str]:
