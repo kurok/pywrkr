@@ -2399,6 +2399,10 @@ async def run_benchmark(
             interrupt=interrupt,
         )
     finally:
+        # Normal finalization drains the exporter. Cancellation can skip or
+        # interrupt that drain, so always reap any tasks still running.
+        if streaming is not None:
+            await streaming.abort()
         await _cancel_task(deadline_task)
         await _cancel_task(relay_task)
 
@@ -2654,6 +2658,9 @@ async def run_user_simulation(
         await backend.aclose()
         raise
     finally:
+        # Also covers cancellation during ramp-up, before _finalize_run.
+        if streaming is not None:
+            await streaming.abort()
         await _cancel_task(relay_task)
 
 
