@@ -1,4 +1,4 @@
-"""Refuse a ``baseline`` input that would compare a pywrkr Action run with itself.
+"""Check the output paths of a pywrkr Action run before publishing results.
 
 The Action reads ``baseline`` after the benchmark, when ``results-file`` and
 ``save-baseline`` already hold this run. This check runs before any request, so
@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import glob
 import os
+import shlex
 
 
 def _same_file(first: str, second: str) -> bool:
@@ -63,6 +64,11 @@ def validate_baseline_paths(baseline: str, save_baseline: str, results_file: str
         An error message when *baseline* names or matches one of the files this
         run writes, otherwise None.
     """
+    resolved_results = os.path.realpath(results_file) if results_file else ""
+    if os.path.lexists(resolved_results) and not os.path.isfile(resolved_results):
+        return f"results-file {results_file!r} must name a regular file."
+    if save_baseline and results_file and _same_file(save_baseline, results_file):
+        return "save-baseline and results-file name the same file. Use different files."
     if not baseline:
         return None
     for label, target in (("save-baseline", save_baseline), ("results-file", results_file)):
@@ -74,13 +80,36 @@ def validate_baseline_paths(baseline: str, save_baseline: str, results_file: str
     return None
 
 
+def _cli_baseline_paths(raw_args: str) -> tuple[str, str]:
+    """Read the path options the Action's staged --json would hide from pywrkr."""
+    try:
+        tokens = iter(shlex.split(raw_args))
+    except ValueError:
+        # The run step reports tokenization errors.
+        return "", ""
+
+    baseline = save_baseline = ""
+    for token in tokens:
+        if token == "--":
+            break
+        flag, separator, value = token.partition("=")
+        if flag.startswith("--base") and "--baseline".startswith(flag):
+            baseline = value if separator else next(tokens, "")
+        elif flag.startswith("--sa") and "--save-baseline".startswith(flag):
+            save_baseline = value if separator else next(tokens, "")
+    return baseline, save_baseline
+
+
 def main() -> int:
     """Check the inputs in the environment; return 64 (usage error) on an overlap."""
-    error = validate_baseline_paths(
-        os.environ.get("BASELINE", ""),
-        os.environ.get("SAVE_BASELINE", ""),
-        os.environ.get("RESULTS_FILE", ""),
-    )
+    baseline, save_baseline = _cli_baseline_paths(os.environ.get("PYWRKR_ARGS", ""))
+    save_baseline = os.environ.get("SAVE_BASELINE", "") or save_baseline
+    results_file = os.environ.get("RESULTS_FILE", "")
+    error = validate_baseline_paths(os.environ.get("BASELINE", ""), save_baseline, results_file)
+    # pywrkr reads a --baseline from `args` before it writes anything, so a glob
+    # that matches an output is fine there. Only the same file is refused.
+    if error is None and baseline and results_file and _same_file(baseline, results_file):
+        error = "--baseline in args and results-file name the same file. Use different files."
     if error:
         print(f"::error::{error}")
         return 64
