@@ -339,6 +339,7 @@ The `unique` check runs before the test. It needs one row per virtual user: `-u`
 number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows. In a
 distributed run this is counted for each worker's share of `-n` and then added: `-c 1 -n 6` with
 2 steps needs 3 rows on one node, but 4 on two workers, because each worker's 3 requests need 2 rows.
+In Python, `run()` and `arun()` make the same check and raise `ValueError`.
 
 In a distributed run, the master sends the rows to the workers. `sequential` and `unique` rows are
 split into separate slices, one per worker.
