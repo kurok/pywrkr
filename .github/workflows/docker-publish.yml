@@ -21,6 +21,7 @@ on:
       - ".github/scripts/check-image.sh"
   pull_request:
     paths:
+      - "tests/docker_cli/**"
       - "Dockerfile"
       - "requirements-image.txt"
       - "requirements-build.txt"
@@ -90,6 +91,10 @@ jobs:
 
       - name: Check the image (linux/amd64)
         run: .github/scripts/check-image.sh pywrkr:check-amd64
+
+      - name: Exercise every CLI option in the production image
+        timeout-minutes: 5
+        run: tests/docker_cli/run.sh pywrkr:check-amd64
 
       - name: Build Docker image (linux/arm64)
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7

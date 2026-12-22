@@ -72,7 +72,7 @@ async def _check_har(cli, http):
     assert [step["path"] for step in steps] == ["/orders", "/ui.css", "/orders/history"], steps
     assert [step["assert_status"] for step in steps] == [201, 200, 200], steps
     assert steps[0]["headers"] == {"User-Agent": "sample-recorder", "X-Trace": "keep"}, steps
-    assert steps[1]["think_time"] == steps[2]["think_time"] == 0.6, steps
+    assert [s["think_time"] for s in steps if s.get("think_time")] == [0.6, 0.6], steps
 
     out, _ = await cli(
         "har-import",

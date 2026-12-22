@@ -109,6 +109,28 @@ privately, as described in [SECURITY.md](SECURITY.md).
 - In timing-sensitive tests, assert on the total elapsed time, not on single intervals.
 - Coverage of `src/pywrkr` must stay at 85% or more.
 
+### CLI tests
+
+Run the parser tests with `uv run pytest tests/test_cli_option_contract.py -n 0`.
+Each command has its own option inventory, including short names and aliases.
+
+To test the packaged command, use Docker and OpenSSL from the repository root.
+
+```bash
+docker build -t pywrkr:cli-test .
+tests/docker_cli/run.sh pywrkr:cli-test
+```
+
+The runner mounts only the test directory read-only and streams a temporary TLS certificate and
+key into the container. All targets, metrics receivers, and worker processes run on loopback with
+external networking disabled. The suite needs no AWS account or credentials. It checks requests,
+reports and exit codes, then lists the option count for each command. A usage error does not count
+toward option coverage.
+
+When adding a flag, add its expected value to the parser tests and exercise it in
+`tests/docker_cli/run.py` or `tests/docker_cli/subcommands.py`. The Docker pull request job runs the
+suite on the native Linux image.
+
 ## Checks
 
 These are the commands CI runs.
