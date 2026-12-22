@@ -1160,10 +1160,7 @@ async def _run_ws_step(
     stats: WorkerStats,
     step_name: str,
     user_id: int,
-    variables: dict[str, str],
-    keep_literal: bool,
-    rows,
-    functions,
+    send: str | None,
     stop_event: asyncio.Event,
 ):
     """Execute one scenario ``ws:`` step against this user's session."""
@@ -1181,9 +1178,6 @@ async def _run_ws_step(
         # A scenario measures the whole step, not a handshake or a round trip,
         # and its `total_requests` counts steps like every other step type.
         stats.ws = WsStats(latency_metric="step", primary_metric="steps")
-    send = step.send
-    if send is not None:
-        send = substitute(send, variables, keep_literal, rows, functions)
 
     outcome = await execute_ws_step(
         client,
@@ -1336,6 +1330,11 @@ async def scenario_worker(
                             runtime.functions,
                             target_url=config.url,
                         )
+                        send = step.send
+                        if step.is_websocket and send is not None:
+                            send = substitute(
+                                send, variables, keep_literal, rows, runtime.functions
+                            )
                     except TemplateError as exc:
                         # An attempted step that never reached the wire still
                         # counts as a request, so errors <= total_requests.
@@ -1404,10 +1403,7 @@ async def scenario_worker(
                             stats,
                             step_name,
                             user_id,
-                            variables,
-                            keep_literal,
-                            rows,
-                            runtime.functions,
+                            send,
                             stop_event,
                         )
                         if not outcome.ok:
