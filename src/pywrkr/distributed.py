@@ -559,6 +559,9 @@ def _shard_config_load(config_data: dict, index: int, count: int) -> dict:
         value = config_data.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             sharded[key] = value / count
+    # Without this every node sends its first request at once, so four nodes
+    # sent four requests in the first second of --rate 1.
+    sharded["rate_shard"] = [index, count]
     return sharded
 
 
@@ -685,6 +688,7 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
         "random_param": config.random_param,
         "rate": config.rate,
         "rate_ramp": config.rate_ramp,
+        "rate_shard": list(config.rate_shard),
         "fail_on_rate": config.fail_on_rate,
         "traffic_profile": _serialize_traffic_profile(config.traffic_profile),
         "latency_breakdown": config.latency_breakdown,
@@ -718,6 +722,20 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
     }
 
 
+def _deserialize_rate_shard(raw: object) -> tuple[int, int]:
+    """This node's place in the cluster's rate schedule; an older master sends none."""
+    if raw is None:
+        return (0, 1)
+    if not (
+        isinstance(raw, list)
+        and len(raw) == 2
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in raw)
+        and 0 <= raw[0] < raw[1]
+    ):
+        raise ValueError("rate_shard must be a node index and a larger node count")
+    return (raw[0], raw[1])
+
+
 def _deserialize_config(data: dict) -> BenchmarkConfig:
     """Deserialize a dict back into a BenchmarkConfig."""
     body = base64.b64decode(data["body"]) if data.get("body") is not None else None
@@ -743,6 +761,7 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         random_param=data.get("random_param", False),
         rate=data.get("rate"),
         rate_ramp=data.get("rate_ramp"),
+        rate_shard=_deserialize_rate_shard(data.get("rate_shard")),
         fail_on_rate=data.get("fail_on_rate"),
         traffic_profile=_deserialize_traffic_profile(data.get("traffic_profile")),
         latency_breakdown=data.get("latency_breakdown", False),

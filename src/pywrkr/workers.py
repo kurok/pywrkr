@@ -1786,6 +1786,7 @@ def _create_rate_limiter(config: BenchmarkConfig, duration: float | None) -> Rat
         ramp_duration=ramp_duration,
         traffic_profile=config.traffic_profile,
         duration=duration,
+        shard=config.rate_shard,
     )
 
 
