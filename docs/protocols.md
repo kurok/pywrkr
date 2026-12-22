@@ -155,13 +155,15 @@ before `-d`.
 - `-H` headers and `-A` credentials are sent with the handshake. `--timeout` limits the handshake.
   See [Credentials](cli-reference.md#credentials) for keeping them off the command line.
 - These are rejected: `-m`, `-b`, `-p`, `-n`, `-C`, `-u`, `-R`, `-l`, `--rate`, `--rate-ramp`,
-  `--traffic-profile`, `--http2`, `--follow-redirects`, `--latency-breakdown`, `--autofind`,
-  `--url-file`, `--scenario` and `--master`.
-- `--export-interval` and `--live` have no effect. Metrics are exported once, at the end.
-- `-t`, `--think-time`, `--no-keepalive`, `--no-session-cookies` and `--no-read-body` have no effect.
-- A `--ws-*` option on an HTTP target is rejected. The four that have a default value
-  (`--ws-message-interval`, `--ws-max-message-size`, `--ws-close-timeout`,
-  `--ws-reconnect-delay`) are ignored there.
+  `--traffic-profile`, `--http2`, `--latency-breakdown`, `--autofind`, `--url-file`, `--scenario`
+  and `--master`.
+- `--export-interval` and `--live` are rejected. Metrics are exported once, at the end.
+- `-t`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
+  `--no-read-body` have no effect, so a value other than the default is rejected.
+- A `--ws-*` option on an HTTP target is rejected, unless it repeats the default value.
+- `--follow-redirects` follows a redirected handshake. See [Redirects](#redirects). The `Location`
+  must be an `http://` or `https://` URL, or a relative one. A `ws://` or `wss://` `Location` fails
+  as `ws_NonHttpUrlRedirectClientError`.
 
 Ctrl-C or SIGTERM closes the sockets, prints the report marked `interrupted` and exits 130. Sockets
 are closed with a close frame. The time spent closing is not part of the duration.
@@ -231,8 +233,8 @@ nothing was measured. Times are in seconds.
 | `ws_send_<ExceptionName>` | Sending failed. |
 | `ws_transport_error` | A protocol or transport error while receiving, including an oversized message. |
 
-When you send without `--ws-expect-reply` and the server closes a socket, one socket can be counted
-twice: as `ws_closed_by_peer` and as `ws_send_...`. `connections.dropped` then counts it twice too.
+A socket that the server closes is one dropped connection and one error, also when a send fails on
+it. `ws_send_...` is counted only when no close was read.
 
 ### WebSocket steps in scenarios
 

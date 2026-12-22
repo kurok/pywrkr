@@ -196,7 +196,7 @@ With a collector that cannot be reached it reads, for example:
   Streaming export: 0 snapshot(s) exported, 4 never delivered (collector unresponsive)
 ```
 
-`--export-interval` has no effect on `ws://` and `wss://` targets. They export once at the end.
+`--export-interval` is rejected for `ws://` and `wss://` targets. They export once at the end.
 
 ## Distributed runs
 

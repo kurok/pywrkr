@@ -148,7 +148,7 @@ pywrkr http://localhost:8080/ -c 4 -d 2 --live
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-`--live` has no effect on `ws://` targets or with `--autofind`.
+`--live` is rejected for `ws://` targets and with `--autofind`.
 
 ## Verbosity
 

@@ -1540,7 +1540,6 @@ _HTTP_ONLY_IN_WS_MODE = (
     ("post_file", "-p/--post-file", None),
     ("num_requests", "-n/--num-requests", None),
     ("http2", "--http2", False),
-    ("follow_redirects", "--follow-redirects", False),
     ("latency_breakdown", "--latency-breakdown", False),
     ("random_param", "-R/--random-param", False),
     ("verify_length", "-l/--verify-length", False),
@@ -1548,7 +1547,17 @@ _HTTP_ONLY_IN_WS_MODE = (
     ("rate_ramp", "--rate-ramp", None),
     ("traffic_profile", "--traffic-profile", None),
     ("users", "-u/--users", None),
-    ("cookies", "-C/--cookies", None),
+    ("cookies", "-C/--cookie", None),
+)
+
+#: Load and connection flags that the WebSocket runner does not read.
+_NO_EFFECT_IN_WS_MODE = (
+    ("threads", "-t/--threads"),
+    ("think_time", "--think-time"),
+    ("think_jitter", "--think-jitter"),
+    ("keepalive", "--no-keepalive"),
+    ("session_cookies", "--no-session-cookies"),
+    ("no_read_body", "--no-read-body"),
 )
 
 #: Whole modes that are not implemented over WebSockets. Rejected up front
@@ -1586,6 +1595,28 @@ def _validate_websocket_mode(
             f"and {'do' if many else 'does'} not apply to a ws:// or wss:// target"
         )
 
+    ignored = [
+        flag
+        for dest, flag in _NO_EFFECT_IN_WS_MODE
+        if getattr(args, dest) != parser.get_default(dest)
+    ]
+    if ignored:
+        parser.error(f"{', '.join(ignored)}: no effect on a ws:// or wss:// target")
+
+    streaming = [
+        flag
+        for flag, used in (
+            ("--export-interval", args.export_interval is not None),
+            ("--live", args.live),
+        )
+        if used
+    ]
+    if streaming:
+        parser.error(
+            f"{', '.join(streaming)}: not supported for ws:// or wss:// targets. "
+            "Metrics are exported once, at the end of the run"
+        )
+
     if args.ws_message_interval < 0:
         parser.error("--ws-message-interval must be >= 0")
     if args.ws_reply_timeout is not None and args.ws_reply_timeout <= 0:
@@ -1615,6 +1646,14 @@ def _websocket_flags_used(args: argparse.Namespace) -> list[str]:
         used.append("--ws-reply-timeout")
     if args.ws_ping_interval is not None:
         used.append("--ws-ping-interval")
+    if args.ws_message_interval != DEFAULT_WS_MESSAGE_INTERVAL:
+        used.append("--ws-message-interval")
+    if args.ws_max_message_size != DEFAULT_WS_MAX_MESSAGE_SIZE:
+        used.append("--ws-max-message-size")
+    if args.ws_close_timeout != DEFAULT_WS_CLOSE_TIMEOUT:
+        used.append("--ws-close-timeout")
+    if args.ws_reconnect_delay != DEFAULT_WS_RECONNECT_DELAY:
+        used.append("--ws-reconnect-delay")
     return used
 
 
@@ -2010,12 +2049,21 @@ def _validate_load_params(
         parser.error(f"--think-jitter must be between 0 and 1, got {args.think_jitter}")
 
     if args.autofind:
+        if args.start_users < 1:
+            parser.error(f"--start-users must be at least 1, got {args.start_users}")
+        if not 0 < args.step_duration < math.inf:
+            parser.error(f"--step-duration must be greater than 0, got {args.step_duration}")
+        # NaN compares false with everything: it would turn a gate off.
+        if not args.max_p95 > 0:
+            parser.error(f"--max-p95 must be greater than 0, got {args.max_p95}")
+        if not args.max_error_rate >= 0:
+            parser.error(f"--max-error-rate must be >= 0, got {args.max_error_rate}")
         if args.max_users <= args.start_users:
             parser.error(
                 f"--max-users ({args.max_users}) must be greater than "
                 f"--start-users ({args.start_users})"
             )
-        if args.step_multiplier <= 1.0:
+        if not 1.0 < args.step_multiplier < math.inf:
             parser.error(f"--step-multiplier ({args.step_multiplier}) must be greater than 1.0")
         # Autofind capacity-tests a plain GET; request-shaping flags would be
         # silently dropped (AutofindConfig carries none of them), producing

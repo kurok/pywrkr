@@ -228,6 +228,30 @@ def _account_message(
     return False
 
 
+async def _count_send_failure(
+    ws: "aiohttp.ClientWebSocketResponse[Any]",
+    exc: Exception,
+    reader: "asyncio.Task[bool] | None",
+    stats: WorkerStats,
+    ws_stats: WsStats,
+    timeout: float,
+) -> None:
+    """Count a socket whose send failed, unless the read side already counts it.
+
+    A peer that closes is seen by both sides. The read side is asked first,
+    because only it gets the close code.
+    """
+    if reader is None:
+        counted = await _drain_buffered(ws, stats, ws_stats) < 0
+    else:
+        done, _ = await asyncio.wait({reader}, timeout=timeout)
+        counted = bool(done) and reader.result()
+    if not counted:
+        ws_stats.connections_dropped += 1
+        stats.errors += 1
+        stats.error_types[f"ws_send_{type(exc).__name__}"] += 1
+
+
 async def _close_socket(
     ws: "aiohttp.ClientWebSocketResponse[Any]", ws_stats: WsStats, timeout: float
 ) -> None:
@@ -376,21 +400,27 @@ async def _run_one_connection(
     # gets a dedicated reader so incoming frames are counted (and the socket
     # drained) even when nothing is being sent. See _receive_loop for why that
     # reader is never cancelled.
-    reader: "asyncio.Task | None" = None
+    reader: "asyncio.Task[bool] | None" = None
     shutdown = asyncio.Event()
+    send_error: "Exception | None" = None
     try:
         if ws_config.expect_reply:
-            await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
+            send_error = await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
         else:
             reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
             if ws_config.messages:
-                await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
+                send_error = await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
             else:
                 # Wait for the run to end *or* the socket to die. Waiting only
                 # on the stop event would leave a slot parked and idle for the
                 # rest of the run after the peer hung up, and --ws-reconnect
                 # would never fire.
                 await _first_of(stop.wait(), reader)
+        # Before shutdown is set: the peer ended this socket, not this side.
+        if send_error is not None:
+            await _count_send_failure(
+                ws, send_error, reader, stats, ws_stats, ws_config.close_timeout
+            )
     finally:
         shutdown.set()
         await _close_socket(ws, ws_stats, ws_config.close_timeout)
@@ -436,8 +466,11 @@ async def _send_loop(
     ws_stats: WsStats,
     stop: asyncio.Event,
     run_start: float | None = None,
-) -> None:
-    """Send payloads on a schedule, optionally timing each reply."""
+) -> "Exception | None":
+    """Send payloads on a schedule, optionally timing each reply.
+
+    Returns the error of a send that failed, for the caller to count.
+    """
     if run_start is None:
         run_start = time.monotonic()
     index = 0
@@ -450,10 +483,7 @@ async def _send_loop(
         try:
             await ws.send_str(payload)
         except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as exc:
-            ws_stats.connections_dropped += 1
-            stats.errors += 1
-            stats.error_types[f"ws_send_{type(exc).__name__}"] += 1
-            return
+            return exc
         ws_stats.messages_sent += 1
         ws_stats.bytes_sent += len(payload.encode())
         stats.total_requests += 1
@@ -467,7 +497,7 @@ async def _send_loop(
                 # run of ~0ms RTTs into p50/p95 after a single slow response.
                 drained = await _drain_buffered(ws, stats, ws_stats)
                 if drained < 0:
-                    return
+                    return None
                 if drained:
                     ws_stats.unexpected_replies += drained
                     desynced = False
@@ -477,7 +507,7 @@ async def _send_loop(
                 rtt = await _drain_reply(ws, stats, ws_stats, ws_config.reply_timeout)
                 if rtt is None:
                     if ws.closed:
-                        return
+                        return None
                     desynced = True
                 else:
                     ws_stats.rtt_latencies.append(rtt)
@@ -490,6 +520,7 @@ async def _send_loop(
             continue
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=ws_config.message_interval)
+    return None
 
 
 async def _receive_loop(
@@ -497,7 +528,7 @@ async def _receive_loop(
     stats: WorkerStats,
     ws_stats: WsStats,
     shutdown: "asyncio.Event | None" = None,
-) -> None:
+) -> bool:
     """Read until the socket ends, counting everything that arrives.
 
     Deliberately unbounded: it is stopped by *closing* the socket, never by
@@ -506,12 +537,14 @@ async def _receive_loop(
     loop would report every clean shutdown as an abnormal one -- and, worse,
     can lose a partially-read frame. ``close()`` wakes a pending ``receive()``
     through aiohttp's own close-wait, which is the supported way out.
+
+    Returns True if the end of the socket was counted as an error.
     """
     while True:
         msg = await ws.receive()
         expected = shutdown is not None and shutdown.is_set()
         if not _account_message(msg, stats, ws_stats, expected_close=expected):
-            return
+            return msg.type is aiohttp.WSMsgType.ERROR or not expected
 
 
 async def run_websocket_benchmark(
@@ -867,7 +900,7 @@ async def _hold_open(
     ws_stats: WsStats,
     stop: "asyncio.Event | None",
     shutdown: asyncio.Event,
-) -> "asyncio.Task":
+) -> "asyncio.Task[bool]":
     """Keep the socket open for *hold* seconds, counting what arrives.
 
     Returns the reader task; the caller closes the socket, which ends it. As in

@@ -8,6 +8,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import math
 import random
 import re
 import sys
@@ -2554,8 +2555,9 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     and first bad user count to refine the answer.
 
     Raises:
-        ValueError: If ``step_multiplier`` is not greater than 1.0, or
-            ``start_users`` is less than 1. Validating here (not only in the
+        ValueError: If ``step_multiplier`` is not greater than 1.0,
+            ``start_users`` is less than 1, or ``step_duration`` is not a
+            number greater than 0. Validating here (not only in the
             CLI) protects programmatic callers: with step_multiplier <= 1 the
             phase-1 ramp shrinks rather than grows and oscillates 0<->1
             forever, never terminating.
@@ -2568,6 +2570,9 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
     started_at = started_at_now()
     if config.start_users < 1:
         raise ValueError(f"start_users ({config.start_users}) must be >= 1")
+    # A step of 0 seconds would fall back to the 60s default of a user run.
+    if not 0 < config.step_duration < math.inf:
+        raise ValueError(f"step_duration ({config.step_duration}) must be > 0")
 
     logger.info("Autofind: ramping load on %s", loggable_url(config.url))
     logger.info(
