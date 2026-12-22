@@ -187,6 +187,12 @@ runs:
         fi
         # Before any request: the baseline is read after the run has written its files.
         "$PYWRKR_PY" "$ACTION_PATH/action/check_baseline.py"
+        # Stage beside the final destination so publishing is an atomic rename.
+        PUBLISHED_RESULTS="$RESULTS_FILE"
+        DESTINATION=$("$PYWRKR_PY" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PUBLISHED_RESULTS")
+        STAGED_DIR=$(mktemp -d "$(dirname -- "$DESTINATION")/.pywrkr-results.XXXXXXXXXX")
+        trap 'rm -rf -- "$STAGED_DIR"' EXIT
+        RESULTS_FILE="$STAGED_DIR/results.json"
         CMD=("$PYWRKR_BIN")
         # shlex, not the shell: `args` must never be re-parsed as code.
         while IFS= read -r token; do
@@ -211,14 +217,15 @@ runs:
         echo "::$STOP::"
         echo "::endgroup::"
 
-        echo "results-file=$RESULTS_FILE" >> "$GITHUB_OUTPUT"
         if [ ! -s "$RESULTS_FILE" ]; then
-          echo "::error::pywrkr exited $RC without writing results to $RESULTS_FILE"
+          echo "::error::pywrkr exited $RC without writing results to $PUBLISHED_RESULTS"
           if [ "$RC" = "64" ]; then
             echo "::error::Exit 64 means pywrkr rejected its command line before sending any request; check the url and args inputs."
           fi
           exit 1
         fi
+        "$PYWRKR_PY" -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$RESULTS_FILE" "$DESTINATION"
+        echo "results-file=$PUBLISHED_RESULTS" >> "$GITHUB_OUTPUT"
         echo "run-exit-code=$RC" >> "$GITHUB_OUTPUT"
 
     - name: Render summary

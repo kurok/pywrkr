@@ -54,7 +54,10 @@ def _run_benchmark_step(
         fake.write_text(
             "#!/bin/sh\n"
             f'for a in "$@"; do printf "%s\\n" "$a" >> "{argv_file}"; done\n'
-            f'printf "x" > "{tmp / "results.json"}"\n'
+            'while [ "$#" -gt 1 ]; do\n'
+            '  if [ "$1" = "--json" ]; then printf "x" > "$2"; break; fi\n'
+            "  shift\n"
+            "done\n"
             f"{fake_body}\n"
             "exit 0\n"
         )
