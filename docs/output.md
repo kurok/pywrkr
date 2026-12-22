@@ -454,7 +454,7 @@ See [ci.md](ci.md) for the commands and their exit codes.
 
 | Key | Meaning |
 |-----|---------|
-| `HTTP 404`, `HTTP 503`, ... | Response with status 400 or higher |
+| `HTTP 404`, `HTTP 503`, ... | Response with status 400 or higher that no `assert_status` expects |
 | `HTTP 4xx (unregistered)`, `HTTP 5xx (unregistered)`, `HTTP other` | A status code that has no standard registration. `status_codes` keeps the number |
 | Exception name, such as `ClientConnectorError` or `TimeoutError` | Transport error |
 | `AssertStatus: ...`, `AssertMaxLatency: ...`, `AssertHeader: ...`, `AssertBody: ...`, `AssertBodyRegex: ...`, `AssertJson: ...` | Failed scenario assertion |

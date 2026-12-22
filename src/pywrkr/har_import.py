@@ -669,12 +669,13 @@ def har_to_scenario(
     first_parsed = urlparse(entries[0].url)
     base_url = f"{first_parsed.scheme}://{first_parsed.netloc}"
 
-    return {
-        "name": name,
-        "base_url": base_url,
-        "think_time": 0.0,
-        "steps": steps,
-    }
+    scenario: dict = {"name": name, "base_url": base_url}
+    if config.add_think_time:
+        # Steps without a recorded gap do not pause. Without the recording's
+        # timing nothing is set, and --think-time decides.
+        scenario["think_time"] = 0.0
+    scenario["steps"] = steps
+    return scenario
 
 
 def har_to_url_file(

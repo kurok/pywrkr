@@ -133,7 +133,7 @@ pywrkr har-import examples/sample-recording.har --include-static --assert-status
     -o examples/har-import-scenario-with-assertions.json
 
 # Then run the generated scenario:
-pywrkr --scenario examples/har-import-scenario.json --think-time 0 -u 50 -c 50 -d 30 https://api.example.com
+pywrkr --scenario examples/har-import-scenario.json -u 50 -c 50 -d 30 https://api.example.com
 ```
 
 **Input file:**

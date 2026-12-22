@@ -56,7 +56,7 @@ steps:
 | `steps` | required | A non-empty list of steps. |
 | `name` | `Unnamed Scenario` | Shown in the report's `Mode` line. |
 | `base_url` | none | Target host, used only when the command line has no URL. |
-| `think_time` | `0` | Pause after each step, in seconds. Write a number, not a string. |
+| `think_time` | none | Pause after each step, in seconds. Write a number, not a string. `0` means no pause. |
 | `on_extract_failure` | `abort_iteration` | `abort_iteration` or `continue`. See [failure handling](#failure-handling). |
 | `on_template_error` | `abort_iteration` | `abort_iteration` or `keep_literal`. |
 | `session` | `persistent` | `persistent` or `fresh_per_iteration`. See [sessions and cookies](#sessions-and-cookies). |
@@ -79,9 +79,8 @@ steps:
 Give each step a unique `name`. Two steps with the same name share one row in the per-step report.
 
 A `body` that is an object or array is sent as JSON, with `Content-Type: application/json` added.
-If you set your own content type on such a step, spell the header exactly `Content-Type`; any other
-casing is replaced by `application/json`. A string `body` is sent as written, so set
-`Content-Type` yourself.
+A content type that you set yourself, in any casing, is kept. A string `body` is sent as written,
+so set `Content-Type` yourself.
 
 ## How a run works
 
@@ -95,15 +94,18 @@ this.
 
 ### Think time
 
-The pause after a step is the first of these that is greater than zero:
+The pause after a step is the first of these that is set:
 
 1. the step's `think_time`
-2. the scenario's `think_time` (used only when the step has none)
+2. the scenario's `think_time`
 3. `--think-time`, which **defaults to 1.0 second**
 
 So a scenario with no `think_time` pauses about one second after every step, also without `-u`.
-`think_time: 0` does not turn the pause off. Pass `--think-time 0` for that. `--think-jitter`
-(default 0.5) randomises each pause.
+`think_time: 0` is a value: it turns the pause off, and `--think-time` does not replace it.
+`--think-jitter` (default 0.5) randomises each pause.
+
+In a distributed run, give the master and the workers the same version. An earlier worker reads
+`think_time: 0` as not set.
 
 ### Command-line options in scenario mode
 
@@ -202,8 +204,8 @@ Rules:
 - A request with failed assertions counts as one error, however many rules failed. Each failed rule
   gets its own key in the error distribution.
 - A failed assertion does not end the iteration. The next step runs.
-- A response with status 400 or higher counts as an error (`HTTP 404`) even when
-  `assert_status` expects that status.
+- A response with status 400 or higher counts as an error (`HTTP 404`), unless `assert_status`
+  expects that status. An expected status is a success and still shows in the status code counts.
 - Invalid regexes, paths and durations are reported when the file loads.
 
 The error keys name the rule, not the observed value, so they aggregate. Examples:
@@ -228,7 +230,7 @@ Each rule names exactly one source:
 | Source | Takes | Notes |
 |--------|-------|-------|
 | `json` | A value from the JSON body. | A `null` value counts as a failure. |
-| `header` | A response header. | Write the name with the same capitalisation the server sends. Over HTTP/2, names are lower-case. |
+| `header` | A response header. | The name ignores case. |
 | `regex` | Capture group 1 of the first match in the body. | The pattern needs at least one group. See [regex limits](#regex-limits). |
 
 Strings are used as they are. Other JSON values keep their JSON spelling (`true`, not `True`).

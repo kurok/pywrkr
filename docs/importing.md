@@ -7,14 +7,15 @@
 
 ```bash
 pywrkr har-import recording.har -o scenario.json
-pywrkr --scenario scenario.json --think-time 0 -u 10 -c 10 -d 60
+pywrkr --scenario scenario.json -u 10 -c 10 -d 60
 
 pywrkr har-import recording.har --format url-file -o urls.txt
 pywrkr --url-file urls.txt -c 50 -d 30
 ```
 
-Pass `--think-time 0` when you run an imported scenario. Otherwise steps without a recorded pause
-get the default of one second (see [think time](scenarios.md#think-time)).
+The imported scenario pauses as the recording did: it sets `think_time: 0`, and each step with a
+recorded pause has its own value. With `--no-think-time` the file sets no pause at all, so
+`--think-time` decides when you run it (see [think time](scenarios.md#think-time)).
 
 To record a HAR file in Chrome, open DevTools, go to the Network tab, use the application, then
 choose "Save all as HAR with content". Proxies such as Charles and Fiddler also export HAR.
@@ -138,7 +139,7 @@ needs `pip install "pywrkr[yaml]"`. Swagger 2.0 is rejected; convert it first.
 | `--tag TAG`, `--tag-filter TAG` | all | Keep operations with this tag, ignoring case (repeatable). |
 | `--base-url URL` | first usable `servers[].url` | Target URL to write. |
 | `--assert-status` | off | Assert the lowest documented 2xx status. |
-| `--think-time SECONDS` | `0` | Scenario `think_time`. |
+| `--think-time SECONDS` | none | Scenario `think_time`. `0` means no pause. |
 | `--timeout SECONDS` | `30` | Timeout for fetching the spec. |
 | `--ssl-verify` | off | Verify the spec host's certificate (`PYWRKR_SSL_VERIFY`). |
 | `--ca-bundle FILE` | none | Trust this CA; implies `--ssl-verify` (`PYWRKR_CA_BUNDLE`). |
@@ -200,7 +201,8 @@ writes a scenario with no steps, which cannot be run.
 - With no usable `servers[].url` (relative or templated) and no `--base-url`, pass the URL when you
   run.
 - An `https` scenario with an `Authorization` header needs `--ssl-verify`.
-- Pass `--think-time 0` to run without the default one-second pause.
+- Without `openapi-import --think-time`, the file sets no pause. Pass `--think-time 0` when you run it
+  to skip the default one-second pause.
 
 ### URL-file output
 

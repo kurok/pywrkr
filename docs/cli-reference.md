@@ -45,9 +45,9 @@ See [Load modes](load-modes.md).
 | `--think-time` | `1.0` | Mean pause in seconds between requests of one user, >= 0. Used by `-u`, `--autofind` and `--scenario` |
 | `--think-jitter` | `0.5` | `0` to `1`. `0.5` means the pause varies by +/-50% |
 
-A `--scenario` run also pauses for `--think-time` when neither the step nor the scenario sets a
-positive `think_time`. This applies without `-u` too. Use `--think-time 0` to send steps back to
-back.
+A `--scenario` run also pauses for `--think-time` when neither the step nor the scenario sets
+`think_time`. This applies without `-u` too. Use `--think-time 0` to send such steps back to back.
+A `think_time: 0` in the file means no pause, whatever `--think-time` is.
 
 ### Rate and traffic shaping
 
@@ -326,7 +326,7 @@ pywrkr openapi-import http://localhost:8000/openapi.json -o scenario.json
 | `--tag`, `--tag-filter` | none | Keep only operations with this tag, repeatable |
 | `--base-url` | from `servers[]` | Override the server URL |
 | `--assert-status` | off | Assert each operation's documented success status |
-| `--think-time` | `0` | Think time in seconds for the scenario |
+| `--think-time` | none | Think time in seconds for the scenario. `0` writes no pause |
 | `--timeout` | `30` | Seconds to fetch a remote spec |
 | `--ssl-verify` | off | Verify the spec host's certificate |
 | `--ca-bundle` | none | CA bundle for the fetch; turns verification on |
@@ -348,8 +348,8 @@ The environment variables for TLS apply to this command too.
 
 Exit `1` covers these cases:
 
-- Every request failed (connection errors or HTTP 4xx/5xx). In `--autofind`, every request of every
-  step failed.
+- Every request failed (connection errors, or HTTP 4xx/5xx that no `assert_status` expects).
+  In `--autofind`, every request of every step failed.
 - A virtual user or connection crashed, on any node.
 - An output file could not be written, or the CA bundle stopped working during the run.
 - A master got too few workers or results, or a worker lost or never reached its master.

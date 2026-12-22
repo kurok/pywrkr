@@ -1232,7 +1232,7 @@ class Scenario:
 
     name: str = "Unnamed Scenario"
     base_url: str | None = None  # optional base URL for scenario steps
-    think_time: float = 0.0
+    think_time: float | None = None  # None: use --think-time
     steps: list[ScenarioStep] = field(default_factory=list)
     # What to do when an extract rule yields nothing: "abort_iteration" (default)
     # or "continue".
@@ -1642,7 +1642,7 @@ def load_scenario(path: str) -> Scenario:
     scenario = Scenario(
         name=data.get("name", "Unnamed Scenario"),
         base_url=data.get("base_url"),
-        think_time=data.get("think_time", 0.0),
+        think_time=data.get("think_time"),
         steps=steps,
         on_extract_failure=_parse_choice(data, "on_extract_failure", ON_EXTRACT_FAILURE_CHOICES),
         on_template_error=_parse_choice(data, "on_template_error", ON_TEMPLATE_ERROR_CHOICES),

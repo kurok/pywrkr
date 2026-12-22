@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pywrkr summary` ends with a one-line error and exit code 64 when `-o` or `--github-output` cannot be written, instead of a traceback. (#571)
 - `--fail-on` accepts every step name that `--threshold` accepts, so a default name such as `Step 1: GET /a` can be compared with a baseline. (#572)
 - The report of a distributed run no longer loses data: it shows the request count with `-n`, the HTTP/2 protocol warning, and the `websocket` section of a scenario with `ws:` steps. When a worker runs an older version, the `websocket` section is left out with a warning. **Behaviour change:** the JSON `config` of a distributed run now also records `num_requests`, `read_body` and the scenario mode, so a comparison with a baseline from an older distributed run can report a config difference, which fails with `--strict-config`. (#573)
+- An `extract` rule with source `header` ignores the case of the header name, and so does `assert_header` with `--http2`. `x-trace-id` did not match `X-Trace-Id`. (#552)
+- `think_time: 0` on a scenario or a step means no pause. It was replaced by `--think-time`, which is 1 second by default and now applies only when neither sets a value. **Behaviour change:** a file from `har-import` holds `think_time: 0`, so its steps without a recorded pause no longer wait a second; with `--no-think-time` it now sets no value. `openapi-import --think-time 0` writes the 0. In the library, `Scenario().think_time` is `None` instead of `0.0`. (#553)
+- A 4xx or 5xx status that a step's `assert_status` expects is a success. It was counted as an error, so a negative test broke an `error_rate` threshold, and a run of only such steps exited with 1. The status code counts still show it. **Behaviour change:** such runs report fewer errors than before. (#557)
+- A step's own content type is kept whatever the case of its name. With an object or array body, a lower-case `content-type` was replaced by `application/json`. (#559)
 
 ## [5.0.0] - 2026-12-22
 

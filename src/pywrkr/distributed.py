@@ -448,7 +448,9 @@ def _serialize_scenario(scenario: Scenario | None) -> dict | None:
         return None
     result: dict = {
         "name": scenario.name,
-        "think_time": scenario.think_time,
+        # A number for workers of an earlier version; the flag tells 0 from "not set".
+        "think_time": scenario.think_time or 0.0,
+        "think_time_set": scenario.think_time is not None,
         "steps": [_serialize_scenario_step(s) for s in scenario.steps],
         "on_extract_failure": scenario.on_extract_failure,
         "on_template_error": scenario.on_template_error,
@@ -473,10 +475,14 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
     if data is None:
         return None
     defaults = Scenario()
+    think_time = data.get("think_time")
+    if not data.get("think_time_set"):
+        # An earlier master sends 0.0 for "not set".
+        think_time = think_time or None
     return Scenario(
         name=data.get("name", "Unnamed Scenario"),
         base_url=data.get("base_url"),
-        think_time=data.get("think_time", 0.0),
+        think_time=think_time,
         steps=[_deserialize_scenario_step(s) for s in data.get("steps", [])],
         on_extract_failure=data.get("on_extract_failure", defaults.on_extract_failure),
         on_template_error=data.get("on_template_error", defaults.on_template_error),

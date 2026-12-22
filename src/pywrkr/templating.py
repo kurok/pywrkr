@@ -658,6 +658,12 @@ def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
     return cache[_JSON_CACHE_KEY]
 
 
+def find_header(headers: Mapping[str, str], name: str) -> "str | None":
+    """The first header called *name*, ignoring case: *headers* can be a plain dict."""
+    wanted = name.lower()
+    return next((v for k, v in headers.items() if k.lower() == wanted), None)
+
+
 def _apply_one(
     rule: Extractor,
     body: bytes | None,
@@ -665,7 +671,7 @@ def _apply_one(
     cache: dict[str, Any],
 ) -> str:
     if rule.source == "header":
-        value = headers.get(rule.expr) if headers is not None else None
+        value = None if headers is None else find_header(headers, rule.expr)
         if value is None:
             raise ExtractError(f"response has no header {rule.expr!r}")
         return value
