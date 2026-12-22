@@ -487,9 +487,7 @@ async def _run_one_connection(
 
 
 def _record_latency(stats: WorkerStats, value: float) -> None:
-    stats.latencies.append(value)
-    if stats.window_latencies is not None:
-        stats.window_latencies.append(value)
+    stats.record_latency(value)
 
 
 async def _first_of(waiter, task: "asyncio.Task") -> None:

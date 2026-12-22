@@ -176,6 +176,7 @@ In a snapshot:
 
 - `requests_total` and `errors_total` are cumulative.
 - `requests_per_sec` and all latency values describe the interval only.
+- Latency includes requests that failed or timed out, as in the end-of-run export.
 - `duration_sec` is the time since the start.
 - `transfer_bytes_per_sec` is always `0`. Only the end-of-run export carries it.
 - Latency metrics are absent if no request finished in the interval.

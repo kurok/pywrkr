@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Distributed runs with `-u`: the merged report gave the users of one worker and used the connection pool as the concurrency, so requests per user were too high and `--strict-config` accepted different loads. Users are now the sum over the workers that reported, and `pool_size` holds the pool. (#660)
 - `--verify-length` in a distributed run: each worker compared responses only with its own first one, so a difference between workers was not counted. The workers now send the lengths they saw, and the master counts every response against one reference per target. (#661)
 - `--latency-breakdown`: the DNS lookup was also part of TCP Connect, so a slow resolver looked like a slow connection and the total was too high. TCP Connect no longer includes the lookup. (#663)
+- `--export-interval`: a request that timed out or lost its connection counted as a request and an error of the interval, but its latency was missing there. Interval latency looked better during failures. It now includes those requests, as the end-of-run numbers do. (#664)
 
 ## [6.0.0] - 2026-12-22
 
