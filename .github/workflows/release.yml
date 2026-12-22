@@ -2,8 +2,9 @@ name: Auto Release
 
 on:
   push:
+    # Full versions only: moving a major tag such as v2 releases nothing.
     tags:
-      - "v*"
+      - "v*.*.*"
 
 permissions:
   contents: write
@@ -16,26 +17,18 @@ jobs:
       with:
         fetch-depth: 0
 
+    # The PyPI and Docker workflows start from the same tag and run the same
+    # check themselves: a failure here does not stop them.
+    - name: Verify the tag matches pyproject.toml
+      env:
+        TAG_NAME: ${{ github.ref_name }}
+      run: python3 .github/scripts/check_release_tag.py "$TAG_NAME"
+
     - name: Extract version from tag
       id: version
       env:
         TAG_NAME: ${{ github.ref_name }}
       run: echo "version=${TAG_NAME#v}" >> "$GITHUB_OUTPUT"
-
-    - name: Verify version matches pyproject.toml
-      env:
-        TAG_VERSION: ${{ steps.version.outputs.version }}
-      run: |
-        PROJECT_VERSION=$(python -c "
-        import re
-        with open('pyproject.toml') as f:
-            m = re.search(r'version\s*=\s*\"(.+?)\"', f.read())
-            print(m.group(1))
-        ")
-        if [ "$PROJECT_VERSION" != "$TAG_VERSION" ]; then
-          echo "::error::Tag version ($TAG_VERSION) does not match pyproject.toml ($PROJECT_VERSION)"
-          exit 1
-        fi
 
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
       with:
