@@ -23,7 +23,7 @@ pipeline {
         string(name: 'TEST_DURATION', defaultValue: '60', description: 'Test duration in seconds')
         string(name: 'USERS', defaultValue: '10', description: 'Virtual users per worker (0 = connection mode)')
         string(name: 'CONNECTIONS', defaultValue: '10', description: 'Concurrent connections per worker')
-        string(name: 'RATE', defaultValue: '0', description: 'Req/sec rate limit per worker (0 = unlimited)')
+        string(name: 'RATE', defaultValue: '0', description: 'Total requests/sec per region, shared by workers (0 = unlimited)')
         string(name: 'WORKER_COUNT_PER_REGION', defaultValue: '3', description: 'Number of workers per region')
         string(name: 'THRESHOLDS', defaultValue: 'p95 < 500ms,error_rate < 5%', description: 'Comma-separated thresholds')
         string(name: 'SCENARIO_FILE', defaultValue: '', description: 'Scenario file path in container (e.g., /scenarios/api-flow.json)')
