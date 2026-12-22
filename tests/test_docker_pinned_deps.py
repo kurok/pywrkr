@@ -83,7 +83,20 @@ def _normalize(name: str) -> str:
 
 
 def _logical_lines(text: str) -> list[str]:
-    return [chunk.strip() for chunk in text.replace("\\\n", " ").splitlines() if chunk.strip()]
+    """Join continuation lines, as Docker and pip do.
+
+    Comment lines are dropped first: Docker ignores them completely, so a
+    comment that ends in a backslash does not swallow the next instruction.
+    """
+    kept = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    joined = re.sub(r"\\[ \t]*\n", " ", kept)
+    return [chunk.strip() for chunk in joined.splitlines() if chunk.strip()]
+
+
+def test_logical_lines_does_not_let_a_comment_hide_an_instruction():
+    """Docker drops a comment line even when it ends in a backslash."""
+    text = "FROM x\n# note \\\nUSER root\nRUN a \\  \n    b\n"
+    assert _logical_lines(text) == ["FROM x", "USER root", "RUN a      b"]
 
 
 def _requirements() -> dict[str, str]:
@@ -571,7 +584,11 @@ def test_every_dockerfile_has_a_healthcheck(dockerfile):
 
 @EVERY_DOCKERFILE
 def test_every_dockerfile_uses_the_same_user_and_healthcheck(dockerfile):
-    """A fixed uid, and a healthcheck with no network target, as in the root image."""
+    """A fixed uid, and a healthcheck with no network target, as in the root image.
+
+    The coupling is on purpose: both images run pywrkr the same way. An image
+    of another shape added later needs its own test rather than an exemption.
+    """
     stage, root_stage = _final_stage(dockerfile), _final_stage(DOCKERFILE)
     created = [c for c in _commands(_runtime_run_lines(dockerfile)) if c.startswith("adduser ")]
     assert created == [f"adduser -D -u {RUNTIME_UID} pywrkr"]
