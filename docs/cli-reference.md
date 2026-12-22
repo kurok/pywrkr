@@ -81,9 +81,10 @@ The `--autofind`-only options have no effect without `--autofind`.
 `--traffic-profile`, `--threshold`, `-m` (other than GET), `-H`, `-b`, `-p`, `-A`, `-C`, `-l`,
 `--master` and `--url-file`. The same applies to credentials from the environment variables.
 
-It accepts and ignores the other options that describe a single run, including `--scenario`,
-`--http2`, `--follow-redirects`, `--live`, `--latency-breakdown`, `--csv`, `--html`,
-`--html-report`, `--baseline` and `--save-baseline`. Do not rely on them in this mode.
+It also rejects the other options that it cannot use: `--scenario`, `--data`, `--data-strategy`,
+`--ramp-up`, `--http2`, `--follow-redirects`, `--no-read-body`, `--no-session-cookies`,
+`--latency-breakdown`, `--live`, `--csv`, `--html`, `--html-report`, `--baseline`,
+`--save-baseline`, `--fail-on`, `--strict-config` and `--compare-format`.
 
 It uses `-c`, `--timeout`, `--keepalive`, `-R`, the think-time options, the TLS options, `--json`,
 `--tag` and the export options.

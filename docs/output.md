@@ -25,7 +25,7 @@ Rules for output files:
 - A write that fails after the run prints `Error: cannot write ...` on stderr. The other files are
   still written and the run exits with code 1 or a stronger one. See
   [Exit codes](cli-reference.md#exit-codes).
-- With `--autofind`, only `--json` is written. `--html-report`, `--csv` and `-w` are ignored.
+- With `--autofind`, only `--json` is available. `--html-report`, `--csv` and `-w` are refused.
 - In a distributed run, the master writes the files from the merged results. See
   [distributed.md](distributed.md).
 

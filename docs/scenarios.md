@@ -117,7 +117,7 @@ So a scenario with no `think_time` pauses about one second after every step, als
 | `--timeout` | Applies to each step. |
 | `-R` | Adds the cache-buster parameter to every HTTP step. |
 | `-l` | Compares `Content-Length` across all of a user's steps, so steps with different response sizes count as errors. |
-| `--autofind` | Does not use the scenario. It sends plain `GET` requests to the URL. |
+| `--autofind` | Refused together with `--scenario`. Autofind sends plain `GET` requests to the URL. |
 
 Redirects are not followed unless you pass `--follow-redirects`.
 

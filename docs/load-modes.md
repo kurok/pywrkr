@@ -357,9 +357,11 @@ Autofind sends plain, unauthenticated GET requests to the URL.
   the TLS options, `--json`, `--tag`, `--otel-endpoint`, `--prom-remote-write` and
   `--export-interval`.
 - These are refused with exit code `64`: `-m`, `-H`, `-b`, `-p`, `-A`, `-C`, `-l`, `-n`, `-u`,
-  `-d`, `--rate`, `--rate-ramp`, `--traffic-profile`, `--threshold`, `--url-file` and `--master`.
-- Other options, such as `--scenario`, `--ramp-up`, `--html-report`, `--csv`, `--live` and
-  `--baseline`, have no effect. Do not rely on them.
+  `-d`, `--rate`, `--rate-ramp`, `--traffic-profile`, `--threshold`, `--url-file`, `--master`,
+  `--scenario`, `--data`, `--data-strategy`, `--ramp-up`, `--http2`, `--follow-redirects`,
+  `--no-read-body`, `--no-session-cookies`, `--latency-breakdown`, `--live`, `--csv`, `-w`,
+  `--html-report`, `--baseline`, `--save-baseline`, `--fail-on`, `--strict-config` and
+  `--compare-format`.
 
 The exit code is `0` when a step passed, `2` when no step passed, `1` when every request in every
 step failed, `4` for a failed metrics export on an otherwise passing run, and `130` after an
