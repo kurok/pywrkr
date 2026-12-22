@@ -2467,7 +2467,9 @@ async def run_master(
         # values, not the defaults.
         threads=config.threads,
         timeout_sec=config.timeout_sec,
-        users=config.users,
+        # -u is per worker, like -c: the report covers the users of every node
+        # that reported.
+        users=None if config.users is None else config.users * len(all_stats),
         ramp_up=config.ramp_up,
         think_time=config.think_time,
         think_time_jitter=config.think_time_jitter,
@@ -2504,6 +2506,9 @@ async def run_master(
         strict_config=config.strict_config,
         compare_format=config.compare_format,
     )
+    # As in a single run: with -u the concurrency is the number of users, and the
+    # connection pool is recorded on its own (``pool_size``).
+    concurrency = report_config.connections if report_config.users is None else report_config.users
     # Worker timelines are rebased to per-worker [0, duration) offsets in
     # merge_worker_stats, so the master buckets them from start=0.0 rather than
     # against its own (unrelated) monotonic clock.
@@ -2516,7 +2521,7 @@ async def run_master(
         run_observability_exports,
         merged,
         actual_duration,
-        report_config.connections,
+        concurrency,
         report_config,
         None,
         extra_tags={"role": "master"},
@@ -2526,7 +2531,7 @@ async def run_master(
     outputs_ok = print_results(
         merged,
         actual_duration,
-        report_config.connections,
+        concurrency,
         0.0,
         report_config,
         started_at=started_at,
@@ -2589,7 +2594,7 @@ async def run_master(
     baseline_code = run_baseline_gate(
         merged,
         actual_duration,
-        report_config.connections,
+        concurrency,
         report_config,
         started_at=started_at,
         interrupted=interrupted,

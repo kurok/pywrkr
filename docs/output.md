@@ -285,7 +285,7 @@ These keys are in every single-run file and in every `--url-file` endpoint entry
 | `schema_version` | int | Format version, `1` |
 | `pywrkr_version` | string | Version that wrote the file |
 | `duration_sec` | number | Measured duration of the run |
-| `connections` | int | Connections, or virtual users with `-u`. In a distributed run without `-u`, the sum over workers |
+| `connections` | int | Connections, or virtual users with `-u`. In a distributed run, the sum over the workers that reported |
 | `total_requests` | int | Requests made, failed ones included |
 | `total_errors` | int | Failed requests |
 | `successful_requests` | int | `total_requests - total_errors`, never below 0 |
@@ -340,7 +340,7 @@ comparable.
 |-----|---------|
 | `mode` | `duration`, `requests` or `users`; prefixed `scenario:` for scenario runs |
 | `connections`, `users`, `duration`, `num_requests`, `rate`, `fail_on_rate` | The values asked for; `null` when not used |
-| `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. Only with `-u` |
+| `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. In a distributed run, the sum over the workers that reported. Only with `-u` |
 | `url_host` | `host[:port]` of the target |
 | `url` | The target, [redacted](#redaction-of-urls) |
 | `keep_alive` | Whether keep-alive was on |

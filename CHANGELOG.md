@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The GitHub Action could write its Markdown report over the JSON results, a baseline or the HTML report and still succeed. The check before the benchmark now covers `summary-file` and `html-report`, and `--csv` and `--html-report` in `args`. Two equal files stop the step with exit 64, before any request. (#670)
 - `pywrkr summary` could print "all checks green" for a results file with a negative error count, without a request count, or with a `schema_version` that this version does not know. It now exits 64 and writes no report and no outputs. `compare` and `--baseline` refuse negative and fractional counters and schema versions below 1 too. (#672)
 - Release workflows: a tag that does not match the version in `pyproject.toml` stopped only the GitHub release. The PyPI upload and the container images went on under the wrong version. Each of the three workflows now makes the same check first, and an alias such as `v2` starts none of them. (#684)
+- Distributed runs with `-u`: the merged report gave the users of one worker and used the connection pool as the concurrency, so requests per user were too high and `--strict-config` accepted different loads. Users are now the sum over the workers that reported, and `pool_size` holds the pool. (#660)
 
 ## [6.0.0] - 2026-12-22
 
