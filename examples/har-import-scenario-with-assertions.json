@@ -7,14 +7,15 @@
       "name": "GET /users",
       "path": "/users",
       "method": "GET",
-      "assert_status": 200
+      "assert_status": 200,
+      "think_time": 0.08
     },
     {
       "name": "GET /users/42",
       "path": "/users/42",
       "method": "GET",
       "assert_status": 200,
-      "think_time": 0.08,
+      "think_time": 0.21,
       "assert_body_contains": "id",
       "assert_json": {
         "$.id": "*",
@@ -39,7 +40,7 @@
         "email": "alice@example.com"
       },
       "assert_status": 201,
-      "think_time": 0.21,
+      "think_time": 0.35,
       "assert_body_regex": "\"(id|status)\"",
       "assert_max_latency": "1s"
     },
@@ -48,14 +49,14 @@
       "path": "/styles/main.css",
       "method": "GET",
       "assert_status": 200,
-      "think_time": 0.35
+      "think_time": 0.05
     },
     {
       "name": "GET /logo.png",
       "path": "/logo.png",
       "method": "GET",
       "assert_status": 200,
-      "think_time": 0.05
+      "think_time": 0.87
     },
     {
       "name": "PUT /users/42",
@@ -68,14 +69,13 @@
         "name": "Alice Updated"
       },
       "assert_status": 200,
-      "think_time": 0.87
+      "think_time": 0.3
     },
     {
       "name": "DELETE /users/42",
       "path": "/users/42",
       "method": "DELETE",
-      "assert_status": 204,
-      "think_time": 0.3
+      "assert_status": 204
     }
   ]
 }
