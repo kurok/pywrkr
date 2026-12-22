@@ -1,0 +1,322 @@
+"""--follow-redirects keeps custom headers off another origin (#536).
+
+Loopback servers on ephemeral ports only. Server A is the target of the run,
+server B (another port, so another origin) stands for the host A sends the load
+generator to.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+
+import aiohttp
+import pytest
+from aiohttp import web
+
+from pywrkr.backends import AiohttpBackend, HttpxBackend
+from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WebSocketConfig, WorkerStats
+from pywrkr.websockets import WsStats, execute_ws_step, run_websocket_benchmark
+from pywrkr.workers import run_benchmark
+
+CUSTOM = {
+    "X-Api-Key": "test-key",
+    "Authorization": "Bearer test-token",
+    "Proxy-Authorization": "Basic dGVzdDp0ZXN0",
+    "User-Agent": "test-agent/1",
+    "Accept": "application/x-test",
+    "Host": "vhost.test",
+}
+SECRET = ("X-Api-Key", "Authorization", "Proxy-Authorization")
+
+
+class _Servers:
+    """A redirects, B records; ``/loc?to=`` picks the Location on either."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, str, dict[str, str]]] = []
+        self.ports: dict[str, int] = {}
+        self._runners: list[web.AppRunner] = []
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        name = request.app["name"]
+        headers = request.headers.copy()
+        self.seen.append((name, request.path, headers))
+        target = request.query.get("to")
+        if target:
+            # "A"/"B" in a Location stands for that server's address.
+            for other, port in self.ports.items():
+                target = target.replace(f"//{other}/", f"//127.0.0.1:{port}/")
+            status = int(request.query.get("status", "302"))
+            return web.Response(status=status, headers={"Location": target})
+        if headers.get("Upgrade", "").lower() == "websocket":
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                if msg.type is aiohttp.WSMsgType.TEXT:
+                    await ws.send_str("echo " + msg.data)
+            return ws
+        return web.Response(text="ok")
+
+    async def __aenter__(self) -> "_Servers":
+        for name in ("A", "B"):
+            app = web.Application()
+            app["name"] = name
+            app.router.add_route("*", "/{tail:.*}", self._handle)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", 0).start()
+            self._runners.append(runner)
+            self.ports[name] = runner.addresses[0][1]
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        for runner in self._runners:
+            await runner.cleanup()
+
+    def url(self, server: str, path: str = "/end", scheme: str = "http") -> str:
+        return f"{scheme}://127.0.0.1:{self.ports[server]}{path}"
+
+    def to(self, location: str, scheme: str = "http", status: int = 302) -> str:
+        """A URL on A that redirects to *location*."""
+        return self.url("A", f"/go?status={status}&to={location}", scheme)
+
+    def headers_at(self, server: str, path: str = "/end") -> dict[str, str]:
+        (found,) = [h for n, p, h in self.seen if n == server and p == path]
+        return found
+
+
+def _run(body):
+    async def main() -> None:
+        async with _Servers() as servers:
+            await body(servers)
+
+    asyncio.run(main())
+
+
+def _assert_stripped(headers, *, port: int) -> None:
+    for name in SECRET:
+        assert name not in headers, name
+    assert headers.get("User-Agent") != CUSTOM["User-Agent"]
+    assert headers.get("Accept") != CUSTOM["Accept"]
+    assert headers["Host"] == f"127.0.0.1:{port}"
+
+
+def _assert_kept(headers) -> None:
+    for name, value in CUSTOM.items():
+        assert headers.get(name) == value, name
+
+
+async def _send(backend_name: str, url: str, headers: dict[str, str], **kwargs):
+    """One request through a backend with --follow-redirects."""
+    if backend_name == "httpx":
+        pytest.importorskip("httpx")
+        pytest.importorskip("h2")
+        # An https base URL leaves HTTP/1.1 enabled, which the test servers speak.
+        config = BenchmarkConfig(url="https://127.0.0.1/", follow_redirects=True, http2=True)
+        backend = HttpxBackend(config, 4)
+    else:
+        config = BenchmarkConfig(url=url, follow_redirects=True, **kwargs)
+        backend = AiohttpBackend(config, 4)
+    stats = WorkerStats()
+    try:
+        async with backend.create_session(stats) as session:
+            return await session.send("GET", url, dict(headers), None, 5)
+    finally:
+        await backend.aclose()
+
+
+BACKENDS = ("aiohttp", "httpx")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_cross_origin_redirect_drops_custom_headers(backend):
+    async def body(s: _Servers) -> None:
+        resp = await _send(backend, s.to("http://B/end"), CUSTOM)
+        assert resp.status == 200
+        _assert_stripped(s.headers_at("B"), port=s.ports["B"])
+        # The first hop, to the target itself, carries everything.
+        _assert_kept(s.headers_at("A", "/go"))
+
+    _run(body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("location", ["/end", "http://A/end"])
+def test_same_origin_redirect_keeps_headers(backend, location):
+    async def body(s: _Servers) -> None:
+        resp = await _send(backend, s.to(location), CUSTOM)
+        assert resp.status == 200
+        _assert_kept(s.headers_at("A"))
+
+    _run(body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_another_host_name_is_another_origin(backend):
+    async def body(s: _Servers) -> None:
+        location = f"http://localhost:{s.ports['A']}/end"
+        await _send(backend, s.to(location), {"X-Api-Key": "test-key"})
+        assert "X-Api-Key" not in s.headers_at("A")
+
+    _run(body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_host_name_case_is_the_same_origin(backend):
+    async def body(s: _Servers) -> None:
+        port = s.ports["A"]
+        start = f"http://localhost:{port}/go?to=http://LOCALHOST:{port}/end"
+        await _send(backend, start, {"X-Api-Key": "test-key"})
+        assert s.headers_at("A")["X-Api-Key"] == "test-key"
+
+    _run(body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_headers_stay_off_after_returning_to_the_first_origin(backend):
+    async def body(s: _Servers) -> None:
+        back = f"http://127.0.0.1:{s.ports['A']}/end"
+        start = s.to(f"http://127.0.0.1:{s.ports['B']}/go%3Fto={back}")
+        await _send(backend, start, {"X-Api-Key": "test-key"})
+        assert "X-Api-Key" not in s.headers_at("B", "/go")
+        assert "X-Api-Key" not in s.headers_at("A")
+
+    _run(body)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_session_cookie_is_left_to_the_client_library(backend):
+    """A redirect on the same origin keeps what the library sends for cookies."""
+
+    async def body(s: _Servers) -> None:
+        await _send(backend, s.to("/end"), {"Cookie": "a=1", "X-Api-Key": "test-key"})
+        # aiohttp keeps a Cookie header on the same origin; httpx rebuilds it
+        # from its cookie store on every redirect.
+        expected = "a=1" if backend == "aiohttp" else None
+        assert s.headers_at("A").get("Cookie") == expected
+
+    _run(body)
+
+
+def test_latency_breakdown_covers_the_followed_request():
+    async def body(s: _Servers) -> None:
+        config = BenchmarkConfig(
+            url=s.to("http://B/end"),
+            headers={"X-Api-Key": "test-key"},
+            follow_redirects=True,
+            latency_breakdown=True,
+            num_requests=1,
+            connections=1,
+            _quiet=True,
+        )
+        stats, _ = await run_benchmark(config, install_signal_handlers=False)
+        assert stats.total_requests == 1
+        assert stats.status_codes == {200: 1}
+        assert len(stats.breakdowns) == 1
+        assert "X-Api-Key" not in s.headers_at("B")
+
+    _run(body)
+
+
+def test_run_with_basic_auth_and_cookie():
+    async def body(s: _Servers) -> None:
+        config = BenchmarkConfig(
+            url=s.to("http://B/end", status=307),
+            method="POST",
+            body=b"{}",
+            headers={"Content-Type": "application/json", "X-Api-Key": "test-key"},
+            basic_auth="user:test",
+            cookies=["sid=test"],
+            follow_redirects=True,
+            num_requests=1,
+            connections=1,
+            _quiet=True,
+        )
+        await run_benchmark(config, install_signal_handlers=False)
+        first = s.headers_at("A", "/go")
+        assert first["Authorization"] == "Basic " + base64.b64encode(b"user:test").decode()
+        final = s.headers_at("B")
+        for name in ("Authorization", "Cookie", "X-Api-Key"):
+            assert name not in final, name
+        # It describes the body a 307 sends again.
+        assert final["Content-Type"] == "application/json"
+
+    _run(body)
+
+
+def test_scenario_step_headers():
+    async def body(s: _Servers) -> None:
+        step = ScenarioStep(path="/go?to=http://B/end", headers={"X-Step-Key": "test-step"})
+        same = ScenarioStep(path="/go?to=/same", headers={"X-Step-Key": "test-step"})
+        config = BenchmarkConfig(
+            url=s.url("A"),
+            scenario=Scenario(name="s", steps=[step, same]),
+            headers={"X-Api-Key": "test-key"},
+            follow_redirects=True,
+            num_requests=2,
+            connections=1,
+            _quiet=True,
+        )
+        await run_benchmark(config, install_signal_handlers=False)
+        kept = s.headers_at("A", "/same")
+        assert (kept["X-Step-Key"], kept["X-Api-Key"]) == ("test-step", "test-key")
+        final = s.headers_at("B")
+        assert "X-Step-Key" not in final
+        assert "X-Api-Key" not in final
+
+    _run(body)
+
+
+WS_HEADERS = {"X-Api-Key": "test-key", "Authorization": "Bearer test-token"}
+
+
+@pytest.mark.parametrize("cross", [True, False])
+def test_ws_run(cross):
+    async def body(s: _Servers) -> None:
+        config = BenchmarkConfig(
+            url=s.to("http://B/end" if cross else "/end", scheme="ws"),
+            headers=dict(WS_HEADERS),
+            follow_redirects=True,
+            connections=1,
+            duration=0.3,
+            websocket=WebSocketConfig(messages=["hi"], expect_reply=True, message_interval=0.05),
+            _quiet=True,
+        )
+        stats, _ = await run_websocket_benchmark(config, install_signal_handlers=False)
+        assert stats.status_codes[101] >= 1, stats.error_types
+        server = "B" if cross else "A"
+        final = next(h for n, p, h in s.seen if n == server and p == "/end")
+        for name, value in WS_HEADERS.items():
+            assert final.get(name) == (None if cross else value), name
+
+    _run(body)
+
+
+@pytest.mark.parametrize("cross", [True, False])
+def test_ws_scenario_step(cross):
+    async def body(s: _Servers) -> None:
+        url = s.to("http://B/end" if cross else "/end", scheme="ws")
+        backend = AiohttpBackend(BenchmarkConfig(url=url, follow_redirects=True), 4)
+        stats = WorkerStats()
+        try:
+            async with backend.create_session(stats) as session:
+                outcome = await execute_ws_step(
+                    session.raw_websocket_session(),
+                    url,
+                    dict(WS_HEADERS),
+                    send="hi",
+                    expect_contains="echo",
+                    hold=0,
+                    timeout=5,
+                    stats=stats,
+                    ws_stats=WsStats(),
+                )
+        finally:
+            await backend.aclose()
+        assert outcome.ok, outcome.error
+        final = s.headers_at("B" if cross else "A")
+        for name, value in WS_HEADERS.items():
+            assert final.get(name) == (None if cross else value), name
+
+    _run(body)

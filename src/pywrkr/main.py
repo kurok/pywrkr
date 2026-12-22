@@ -382,7 +382,8 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         help="Follow 3xx responses (up to the client's hop limit) instead of "
         "measuring them. Off by default, as in wrk and ab: a followed redirect "
         "never appears in the status-code distribution, its latency covers the "
-        "whole chain, and the server chooses which host is actually benchmarked",
+        "whole chain, and the server chooses which host is actually benchmarked. "
+        "Custom headers are not sent to another scheme, host or port",
     )
     parser.add_argument(
         "--http2",

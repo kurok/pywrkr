@@ -186,7 +186,8 @@ async def test_ws_step_follows_a_redirect_when_asked(pair):
     outcome, _ = await _run_step(config, pair.ws_url)
     assert outcome.ok is True
     assert len(pair.hits) == 1
-    assert pair.hits[0].get("X-Api-Key") == "K"
+    # Another port is another origin, so the custom header stays behind (#536).
+    assert "X-Api-Key" not in pair.hits[0]
 
 
 @_with_pair

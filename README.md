@@ -447,7 +447,7 @@ usage: pywrkr [-h] [-c CONNECTIONS] [-d DURATION] [-n NUM_REQUESTS]
 | | `--live` | Live TUI dashboard during benchmark (requires `pywrkr[tui]`) |
 | | `--scenario` | Path to JSON/YAML scenario file for scripted multi-step requests (supports `extract` + `${var}` correlation) |
 | | `--latency-breakdown` | Show detailed per-phase latency breakdown (DNS, TCP, TLS, TTFB, transfer) |
-| | `--follow-redirects` | Follow 3xx responses instead of measuring them (default: off, as in wrk/ab) |
+| | `--follow-redirects` | Follow 3xx responses instead of measuring them (default: off, as in wrk/ab). Custom headers are not sent to another origin |
 | | `--threshold` / `--th` | SLO threshold (repeatable), e.g. `--threshold "p95 < 300ms"`. Exit code 2 on breach |
 | | `--tag` | Metadata tag as `key=value` (repeatable), e.g. `--tag environment=staging` |
 | | `--otel-endpoint` | Export metrics to an OpenTelemetry collector (OTLP/HTTP): its base URL (`/v1/metrics` is added when the URL has no path) or the full metrics endpoint |
@@ -1911,11 +1911,14 @@ latency covers that one hop, and the bytes come from the host you named. The sam
 WebSocket handshakes, in `ws://` runs and in scenario `ws:` steps: a redirected handshake fails and
 is counted under its status (`ws_handshake_302`, or `WSHandshake 302` for a step).
 `--follow-redirects` opts in to following them on either backend and for WebSocket — at which point
-the 3xx disappears from the status distribution, the latency spans the whole chain, the server
-decides which host is under test, and any custom headers (`X-Api-Key` and the like) are sent to the
-new host as well. The Prometheus push (`--prom-remote-write`) never follows redirects, whatever the
-flag says: a Pushgateway behind a redirect makes the export fail (exit code 4), so give the final
-URL.
+a redirect chain is timed as one request, the intermediate status codes disappear, and the server
+decides which host is under test. Custom headers (`-H`, scenario step headers and the `-A`
+credential) follow a redirect only while the scheme, host and port stay those of the first request;
+from the first hop that changes one of them, `http` to `https` included, they are left off for the
+rest of the chain. `Content-Type` is always kept, cookies behave as the client library handles them,
+and a body that a `307` or `308` repeats is still sent to the new host. The Prometheus push
+(`--prom-remote-write`) never follows redirects, whatever the flag says: a Pushgateway behind a
+redirect makes the export fail (exit code 4), so give the final URL.
 
 **Connection reuse:** When keep-alive is enabled (the default), most requests reuse existing connections. A reused connection records 0 for DNS/Connect/TLS, so those figures are averages over all sampled requests, and a phase no request measured shows `n/a`. The breakdown reports how many connections were new vs. reused.
 
