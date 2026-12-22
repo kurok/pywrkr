@@ -68,7 +68,7 @@ class Target:
                 writer.write(b"HTTP/1.1 %d X\r\nContent-Length: 2\r\n\r\nok" % status)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
-            pass
+            pass  # The client closed the connection, which ends its loop here.
         finally:
             writer.close()
 
