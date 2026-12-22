@@ -904,3 +904,22 @@ class TestBaselineWriteOrder:
         assert [endpoint["exit_code"] for endpoint in result["endpoints"]] == [0, 3, 0]
         assert result["exit_code"] == 3
         assert json.loads(new.read_text()) == result
+
+    @posix_only
+    def test_failed_save_writes_redirected_stdout_only_once(self, target, tmp_path, capfd):
+        # capfd redirects descriptor 1 to a regular file. On macOS /dev/stdout
+        # then looks like a separate regular file despite sharing its offset.
+        url = f"{target.base}/a"
+        config = BenchmarkConfig(
+            url=url,
+            num_requests=1,
+            connections=1,
+            save_baseline=str(tmp_path),
+            json_output="/dev/stdout",
+        )
+        with patch("pywrkr.multi_url.write_json_output") as write:
+            results = asyncio.run(run_multi_url([UrlEntry(url)], config))
+
+        assert results[0].exit_code == 1
+        assert "could not write baseline" in capfd.readouterr().err
+        write.assert_called_once()

@@ -314,6 +314,10 @@ def _can_refresh_json_output(path: str) -> bool:
     """Refresh regular files only, excluding stdout even when it is redirected."""
     if not os.path.isfile(path):
         return False
+    # On macOS /dev/stdout resolves to /dev/fd/1. Its device number
+    # differs from fstat(1) even when both share a regular file's offset.
+    if os.path.realpath(path) == "/dev/fd/1":
+        return False
     try:
         return not os.path.samefile(path, 1)
     except OSError:
