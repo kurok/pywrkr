@@ -141,7 +141,7 @@ the property `measured`.
 | `error_types` | `dict[str, int]` | Errors per type |
 | `http_versions` | `dict[str, int]` | Responses per protocol version, for example `{"1.1": 3960}` |
 | `rps_per_second` | `list[int]` | Completed requests in each second of the run |
-| `rps_timeline` | `list[tuple[float, int]]` | Per-connection interval counts. Prefer `rps_per_second` |
+| `rps_timeline` | `list[tuple[float, int]]` | Per-connection interval counts, summed per second or more above 100,000 entries. Prefer `rps_per_second` |
 | `steps` | `dict[str, dict]` | Per-step statistics of a scenario |
 | `thresholds` | `tuple[ThresholdVerdict, ...]` | Threshold verdicts |
 | `passed` | `bool` | Every threshold passed. `True` with no thresholds |
@@ -149,7 +149,7 @@ the property `measured`.
 | `crashed_workers` | `int` | Connections or users that died of an unexpected exception |
 | `export_errors` | `list[dict]` | Failed metric exports (`exporter`, `endpoint`, `error`) |
 | `exit_code` | `int` | The code the CLI would use |
-| `stats` | `WorkerStats` | Raw statistics |
+| `stats` | `WorkerStats` | Raw statistics. Its latency lists are random samples in a long run; use `latency` and `steps` for min, max and mean |
 
 `Percentiles` has `p50`, `p75`, `p90`, `p95`, `p99`, which read `0.0` when nothing was measured.
 It also supports `result.percentiles["p99.9"]`, `"p99.9" in result.percentiles`,
