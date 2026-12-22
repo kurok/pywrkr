@@ -3641,12 +3641,21 @@ def rate_verdict(
     wait for the last responses, and ``?ms=300 -c 40 --rate 100 -n 100`` took
     1.3 s to send what the limiter released in 1.0 s. A run without that span,
     such as a cluster with a node too old to report it, gets no verdict rather
-    than a wrong one. *actual_duration* is kept for callers; ``-d`` runs do not
-    use it.
+    than a wrong one. With both limits, a completed flat-rate request budget
+    uses the send span up to the configured duration.
     """
     if config.rate is None or interrupted:
         return None
     window = config.duration if config.duration else send_span
+    if (
+        config.duration
+        and config.num_requests is not None
+        and total_requests >= config.num_requests
+        and config.rate_ramp is None
+        and config.traffic_profile is None
+        and send_span is not None
+    ):
+        window = min(config.duration, send_span)
     if window is None or window <= 0:
         return None
     target = _average_target_rate(config, window)
