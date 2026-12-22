@@ -302,7 +302,7 @@ class TestSelection(unittest.TestCase):
     def test_include_and_exclude_filter_by_path(self):
         self.assertEqual(
             [s["path"] for s in steps_of(exclude_patterns=["/admin"])],
-            ["/widgets?limit=25&cursor=${cursor}", "/widgets/${widgetId}"],
+            ["/v1/widgets?limit=25&cursor=${cursor}", "/v1/widgets/${widgetId}"],
         )
         self.assertEqual([s["name"] for s in steps_of(include_patterns=["/admin"])], ["flush"])
 
@@ -373,7 +373,7 @@ class TestValueGeneration(unittest.TestCase):
         self.assertIn("cursor=${cursor}", step_named(steps_of(), "listWidgets")["path"])
 
     def test_a_path_parameter_with_no_example_becomes_a_placeholder(self):
-        self.assertEqual(step_named(steps_of(), "getWidget")["path"], "/widgets/${widgetId}")
+        self.assertEqual(step_named(steps_of(), "getWidget")["path"], "/v1/widgets/${widgetId}")
 
     def test_a_placeholder_is_written_once_not_nested(self):
         """`${name}` is itself a braced group; rescanning yields `$${name}`."""
@@ -712,7 +712,7 @@ class TestAuth(unittest.TestCase):
 class TestScenarioShape(unittest.TestCase):
     def test_the_base_url_comes_from_the_spec_servers_entry(self):
         self.assertEqual(
-            openapi_to_scenario(WIDGET_SPEC).scenario["base_url"], "https://api.example.com/v1"
+            openapi_to_scenario(WIDGET_SPEC).scenario["base_url"], "https://api.example.com"
         )
 
     def test_an_explicit_base_url_overrides_the_spec(self):

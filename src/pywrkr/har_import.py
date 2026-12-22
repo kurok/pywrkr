@@ -221,7 +221,10 @@ def parse_har(path: str) -> list[HarEntry]:
                     continue
                 name = h.get("name", "")
                 value = h.get("value", "")
-                if name:
+                # An HTTP/2 recording also lists the pseudo-headers (:authority,
+                # :method, :path, :scheme). They are not header fields (RFC 9113
+                # section 8.3), and a server refuses a request that carries them.
+                if name and not name.startswith(":"):
                     # Preserve the recorded header name casing so
                     # --preserve-headers emits the original-cased names.
                     if name.lower() == "cookie":

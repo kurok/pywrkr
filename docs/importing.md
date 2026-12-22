@@ -67,13 +67,7 @@ Headers:
   `upgrade-insecure-requests`, `user-agent`. Dropped names are listed in a warning.
 - Several recorded `Cookie` fields are joined with `; `.
 - HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`), which browsers record, are
-  **not** in the skip list. The server rejects a request that carries them. Skip them:
-
-```bash
-pywrkr har-import recording.har --preserve-headers \
-  --skip-headers :authority --skip-headers :method \
-  --skip-headers :path --skip-headers :scheme -o scenario.json
-```
+  always dropped, also with `--keep-header`. A server refuses a request that carries them.
 
 Recorded text that contains `${...}` is treated as a [template](scenarios.md#templates) when the
 scenario runs.
@@ -197,9 +191,9 @@ writes a scenario with no steps, which cannot be run.
 
 ### Before you run the scenario
 
-- **A path in the server URL is not applied.** If `base_url` is `https://api.example.com/v1`, the
-  run requests `/widgets`, not `/v1/widgets`. Add the prefix to each step `path`
-  ([target host rules](scenarios.md#target-host-rules)).
+- A path in the server URL is part of each step. With `https://api.example.com/v1`, `base_url` is
+  `https://api.example.com` and the steps request `/v1/widgets`. If you pass another URL when you
+  run, only its scheme, host and port are used ([target host rules](scenarios.md#target-host-rules)).
 - With no usable `servers[].url` (relative or templated) and no `--base-url`, pass the URL when you
   run.
 - An `https` scenario with an `Authorization` header needs `--ssl-verify`.

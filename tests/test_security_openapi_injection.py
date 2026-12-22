@@ -101,7 +101,9 @@ def test_server_url_with_space_is_ignored():
 
 def test_server_url_with_surrounding_spaces_is_still_accepted():
     document = _spec({}, servers=[{"url": " http://h.example/api/ "}])
-    assert openapi_to_scenario(document).scenario["base_url"] == "http://h.example/api"
+    scenario = openapi_to_scenario(document).scenario
+    assert scenario["base_url"] == "http://h.example"
+    assert all(step["path"].startswith("/api/") for step in scenario["steps"])
 
 
 def test_later_valid_server_entry_is_used_after_an_invalid_one():
