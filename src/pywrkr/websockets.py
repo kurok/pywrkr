@@ -831,6 +831,8 @@ class WsStepOutcome:
     #: Text of the message that satisfied ``expect_message_contains``, so the
     #: step's ``extract`` rules have something to run against.
     body: bytes = b""
+    #: The reply phase completed, but the reader counted an error during hold.
+    hold_failed: bool = False
 
 
 async def execute_ws_step(
@@ -894,7 +896,22 @@ async def execute_ws_step(
 
         latency = time.monotonic() - started
         if hold > 0:
-            reader = await _hold_open(ws, hold, stats, ws_stats, stop, shutdown)
+            reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
+            # Wait for the reader, the hold deadline or shutdown. Never cancel
+            # receive() on timeout: close() below wakes and drains the reader.
+            if stop is None:
+                await asyncio.wait({reader}, timeout=hold)
+            else:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(_first_of(stop.wait(), reader), timeout=hold)
+            if reader.done() and reader.result():
+                return WsStepOutcome(
+                    ok=False,
+                    latency=latency,
+                    error="WebSocket closed during hold",
+                    body=body,
+                    hold_failed=True,
+                )
         return WsStepOutcome(ok=True, latency=latency, body=body)
     except (aiohttp.ClientError, ConnectionResetError, RuntimeError, UnicodeEncodeError) as exc:
         ws_stats.connections_dropped += 1
@@ -943,28 +960,3 @@ async def _await_matching(
         if needle in text:
             return True, text.encode()
         ws_stats.unexpected_replies += 1
-
-
-async def _hold_open(
-    ws: "aiohttp.ClientWebSocketResponse[Any]",
-    hold: float,
-    stats: WorkerStats,
-    ws_stats: WsStats,
-    stop: "asyncio.Event | None",
-    shutdown: asyncio.Event,
-) -> "asyncio.Task[bool]":
-    """Keep the socket open for *hold* seconds, counting what arrives.
-
-    Returns the reader task; the caller closes the socket, which ends it. As in
-    :func:`_receive_loop`, the read is never cancelled or timed out, because
-    aiohttp would then record the clean close as an abnormal one.
-    """
-    reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
-    if stop is None:
-        await asyncio.sleep(hold)
-        return reader
-    # Ends early when the run is stopping, so SIGINT during a long `hold`
-    # does not leave the socket parked for the rest of it.
-    with contextlib.suppress(asyncio.TimeoutError):
-        await asyncio.wait_for(stop.wait(), timeout=hold)
-    return reader
