@@ -313,7 +313,8 @@ Give the list to the owner of the target before you test a firewalled endpoint.
 - With `users` above 0, each worker opens at most `connections` connections, or `users` when that is
   larger, so users do not wait for a free connection. See
   [client-side queueing](../../docs/load-modes.md#connections-and-client-side-queueing).
-- `rate` is per region. The master divides it between its workers.
+- `rate` is per region. With `rate = 90`, one worker targets 90 requests per second.
+  With three workers, each targets 30 and the regional total stays at 90.
 - Thresholds apply to each region's merged results.
 
 See [load modes](../../docs/load-modes.md).

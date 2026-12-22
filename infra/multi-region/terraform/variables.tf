@@ -134,7 +134,7 @@ variable "connections" {
 }
 
 variable "rate" {
-  description = "Request rate limit per worker in req/s (0 = unlimited)"
+  description = "Total requests per second per region, shared by workers (0 = unlimited)"
   type        = number
   default     = 0
 }
