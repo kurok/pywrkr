@@ -948,6 +948,15 @@ def _credential_query_params(url: str) -> set[str]:
     return _credential_form_fields(urlparse(url).query)
 
 
+def _credential_path_params(url: str) -> set[str]:
+    """Path parameter names (``/a;jsessionid=...``) that look like they carry a credential."""
+    found: set[str] = set()
+    for segment in urlsplit(url).path.split("/"):
+        _, _, params = segment.partition(";")
+        found |= _credential_form_fields(params.replace(";", "&"))
+    return found
+
+
 def _parse_json_body(body: str) -> object:
     """``json.loads`` that returns None for anything it cannot parse or nests too deeply."""
     try:
@@ -1049,6 +1058,7 @@ def _warn_on_credentials(
         )
 
     header_names: set[str] = set()
+    path_names: set[str] = set()
     query_names: set[str] = set()
     body_names: set[str] = set()
     text_bodies = 0
@@ -1058,18 +1068,21 @@ def _warn_on_credentials(
             header_names.update(
                 _display_name(h) for h in _credential_headers(_build_step_headers(entry, config))
             )
+        path_names.update(_credential_path_params(entry.url))
         query_names.update(_credential_query_params(entry.url))
         if include_bodies:
             fields, flagged = _credential_body_fields(entry)
             body_names.update(fields)
             text_bodies += flagged
 
-    if not header_names and not query_names and not body_names and not text_bodies:
+    if not (header_names or path_names or query_names or body_names or text_bodies):
         return
 
     parts = []
     if header_names:
         parts.append("headers " + ", ".join(sorted(header_names, key=str.lower)))
+    if path_names:
+        parts.append("path parameters " + ", ".join(sorted(path_names, key=str.lower)))
     if query_names:
         parts.append("query parameters " + ", ".join(sorted(query_names, key=str.lower)))
     if body_names:
