@@ -120,74 +120,7 @@ pipeline {
             }
         }
 
-        stage('Build Docker Image') {
-            steps {
-                script {
-                    sh "DOCKER_BUILDKIT=1 docker build -f ${DOCKER_DIR}/Dockerfile -t ${PROJECT_NAME}:${params.IMAGE_TAG} ."
-                }
-            }
-        }
-
-        stage('Push to ECR') {
-            steps {
-                script {
-                    def accountId = sh(script: 'aws sts get-caller-identity --query Account --output text', returnStdout: true).trim()
-                    def ecrUrl = "${accountId}.dkr.ecr.${HOME_REGION}.amazonaws.com"
-                    def repoName = "${PROJECT_NAME}-${params.ENVIRONMENT}-pywrkr"
-                    def fullImage = "${ecrUrl}/${repoName}:${params.IMAGE_TAG}"
-
-                    sh """
-                        aws ecr get-login-password --region ${HOME_REGION} | docker login --username AWS --password-stdin ${ecrUrl}
-                        docker tag ${PROJECT_NAME}:${params.IMAGE_TAG} ${fullImage}
-                        docker push ${fullImage}
-                    """
-
-                    env.ECR_IMAGE = fullImage
-                    env.ECR_URL = ecrUrl
-                    env.ECR_REPO_NAME = repoName
-                    env.AWS_ACCOUNT_ID = accountId
-                }
-            }
-        }
-
-        stage('Wait for ECR Replication') {
-            steps {
-                script {
-                    def regions = params.AWS_REGIONS.split(',').collect { it.trim() }
-                    def targetRegions = regions.findAll { it != HOME_REGION }
-
-                    if (targetRegions.isEmpty()) {
-                        echo "Single region — no replication needed"
-                        return
-                    }
-
-                    echo "Waiting for ECR replication to: ${targetRegions.join(', ')}"
-
-                    for (region in targetRegions) {
-                        def found = false
-                        for (int i = 0; i < 12; i++) {
-                            def result = sh(
-                                script: "aws ecr describe-images --repository-name ${env.ECR_REPO_NAME} --image-ids imageTag=${params.IMAGE_TAG} --region ${region} 2>/dev/null || echo 'NOT_FOUND'",
-                                returnStdout: true
-                            ).trim()
-
-                            if (!result.contains('NOT_FOUND') && !result.contains('ImageNotFoundException')) {
-                                echo "Image replicated to ${region}"
-                                found = true
-                                break
-                            }
-                            echo "Waiting for replication to ${region}... (attempt ${i + 1}/12)"
-                            sleep(5)
-                        }
-                        if (!found) {
-                            error("ECR replication to ${region} timed out after 60s")
-                        }
-                    }
-                }
-            }
-        }
-
-        stage('Terraform Init & Apply') {
+        stage('Terraform Init & ECR Repository') {
             steps {
                 script {
                     def regions = params.AWS_REGIONS.split(',').collect { it.trim() }
@@ -323,11 +256,88 @@ pipeline {
                             set -f
                             if [ -s .legacy ]; then terraform state rm $(cat .legacy); fi
                         '''
-                        sh 'terraform plan -out=tfplan'
+                        // Terraform owns the ECR repository and its replication rule, and
+                        // the push needs both, so create them before the rest.
                         // Set before apply: a partly applied run still needs its destroy.
                         env.TF_APPLIED = 'true'
-                        sh 'terraform apply tfplan'
+                        sh 'terraform apply -input=false -auto-approve -target=module.shared'
                     }
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    sh "DOCKER_BUILDKIT=1 docker build -f ${DOCKER_DIR}/Dockerfile -t ${PROJECT_NAME}:${params.IMAGE_TAG} ."
+                }
+            }
+        }
+
+        stage('Push to ECR') {
+            steps {
+                script {
+                    def accountId = sh(script: 'aws sts get-caller-identity --query Account --output text', returnStdout: true).trim()
+                    def ecrUrl = "${accountId}.dkr.ecr.${HOME_REGION}.amazonaws.com"
+                    def repoName = "${PROJECT_NAME}-${params.ENVIRONMENT}-pywrkr"
+                    def fullImage = "${ecrUrl}/${repoName}:${params.IMAGE_TAG}"
+
+                    sh """
+                        aws ecr get-login-password --region ${HOME_REGION} | docker login --username AWS --password-stdin ${ecrUrl}
+                        docker tag ${PROJECT_NAME}:${params.IMAGE_TAG} ${fullImage}
+                        docker push ${fullImage}
+                    """
+
+                    env.ECR_IMAGE = fullImage
+                    env.ECR_URL = ecrUrl
+                    env.ECR_REPO_NAME = repoName
+                    env.AWS_ACCOUNT_ID = accountId
+                }
+            }
+        }
+
+        stage('Wait for ECR Replication') {
+            steps {
+                script {
+                    def regions = params.AWS_REGIONS.split(',').collect { it.trim() }
+                    def targetRegions = regions.findAll { it != HOME_REGION }
+
+                    if (targetRegions.isEmpty()) {
+                        echo "Single region — no replication needed"
+                        return
+                    }
+
+                    echo "Waiting for ECR replication to: ${targetRegions.join(', ')}"
+
+                    for (region in targetRegions) {
+                        def found = false
+                        for (int i = 0; i < 12; i++) {
+                            def result = sh(
+                                script: "aws ecr describe-images --repository-name ${env.ECR_REPO_NAME} --image-ids imageTag=${params.IMAGE_TAG} --region ${region} 2>/dev/null || echo 'NOT_FOUND'",
+                                returnStdout: true
+                            ).trim()
+
+                            if (!result.contains('NOT_FOUND') && !result.contains('ImageNotFoundException')) {
+                                echo "Image replicated to ${region}"
+                                found = true
+                                break
+                            }
+                            echo "Waiting for replication to ${region}... (attempt ${i + 1}/12)"
+                            sleep(5)
+                        }
+                        if (!found) {
+                            error("ECR replication to ${region} timed out after 60s")
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Terraform Apply') {
+            steps {
+                dir(TF_DIR) {
+                    sh 'terraform plan -input=false -out=tfplan'
+                    sh 'terraform apply -input=false tfplan'
                 }
             }
         }
@@ -385,6 +395,9 @@ pipeline {
                                 echo "ERROR in ${region} (exit code ${exitCode})"
                                 summary.overall_pass = false
                             }
+                        } else {
+                            echo "ERROR in ${region}: the exit code is unknown"
+                            summary.overall_pass = false
                         }
                     }
 
@@ -478,6 +491,9 @@ def runRegionalTest(String region) {
 
     echo "[${region}] Cluster: ${clusterName}, Master: ${masterService}"
 
+    // Only this deployment's logs count, not those of an earlier run.
+    def startTime = System.currentTimeMillis()
+
     // Force new deployment to pick up latest config
     sh "aws ecs update-service --cluster ${clusterName} --service ${masterService} --force-new-deployment --region ${region}"
     for (svc in workerServices.split(',')) {
@@ -500,9 +516,6 @@ def runRegionalTest(String region) {
     // Collect results from CloudWatch logs
     sh "mkdir -p results/${region}"
 
-    def endTime = System.currentTimeMillis()
-    def startTime = endTime - ((durationSec + 300) * 1000)
-
     // Poll for results marker in logs
     def found = false
     for (int attempt = 0; attempt < 30; attempt++) {
@@ -511,7 +524,6 @@ def runRegionalTest(String region) {
                 aws logs filter-log-events \
                     --log-group-name '${masterLogGroup}' \
                     --start-time ${startTime} \
-                    --end-time ${endTime} \
                     --filter-pattern 'PYWRKR_JSON_END' \
                     --region ${region} \
                     --output text 2>/dev/null || echo ''
@@ -543,38 +555,9 @@ def runRegionalTest(String region) {
             --output json > results/${region}/raw_logs.json
     """
 
-    sh """
-        python3 -c "
-import json, re, sys
-with open('results/${region}/raw_logs.json') as f:
-    data = json.load(f)
-messages = ' '.join(e.get('message','') for e in data.get('events',[]))
-m = re.search(r'---PYWRKR_JSON_START---(.+?)---PYWRKR_JSON_END---', messages, re.DOTALL)
-if m:
-    result = json.loads(m.group(1).strip())
-    with open('results/${region}/results.json', 'w') as out:
-        json.dump(result, out, indent=2)
-    sys.exit(0)
-else:
-    print('No JSON results found in logs')
-    sys.exit(1)
-" || echo '1' > results/${region}/exit_code
-    """
-
-    // Capture exit code from the ECS task
-    def taskArns = sh(
-        script: "aws ecs list-tasks --cluster ${clusterName} --service-name ${masterService} --desired-status STOPPED --region ${region} --query 'taskArns[0]' --output text 2>/dev/null || echo ''",
-        returnStdout: true
-    ).trim()
-
-    if (taskArns && taskArns != 'None') {
-        def exitCode = sh(
-            script: "aws ecs describe-tasks --cluster ${clusterName} --tasks ${taskArns} --region ${region} --query 'tasks[0].containers[0].exitCode' --output text 2>/dev/null || echo '0'",
-            returnStdout: true
-        ).trim()
-        writeFile file: "results/${region}/exit_code", text: exitCode
-        echo "[${region}] Master exit code: ${exitCode}"
-    } else {
-        writeFile file: "results/${region}/exit_code", text: '0'
-    }
+    // The results and the exit code come from the same task's log. The helper
+    // writes 1 when the code is not there: an unknown result is not a pass.
+    sh "python3 infra/jenkins/extract_results.py results/${region}/raw_logs.json results/${region}/results.json results/${region}/exit_code || true"
+    def exitCode = readFile("results/${region}/exit_code").trim()
+    echo "[${region}] Master exit code: ${exitCode}"
 }

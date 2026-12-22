@@ -226,10 +226,9 @@ Create a Pipeline job with the script path `infra/multi-region/jenkins/Jenkinsfi
 uses the AWS credentials of the agent (instance role or environment). It does not read the Jenkins
 credential store.
 
-The pipeline pushes the image **before** it applies Terraform, and it does not create the ECR
-repository. Run `terraform apply -target=module.shared` against the same state key first (see
-[Container image](#container-image)). With `CLEANUP_AFTER_RUN=true` the repository is destroyed
-after the run, so repeat this before the next build.
+The pipeline creates the ECR repository and its replication rule first, then pushes the image, then
+applies the rest of the stack. With `CLEANUP_AFTER_RUN=true` the repository is destroyed after the
+run, and the next build creates it again.
 
 ### Parameters
 
@@ -241,7 +240,7 @@ after the run, so repeat this before the next build.
 | `TARGET_URL` | `https://example.com` | `http(s)` URL without user info or spaces |
 | `TEST_DURATION` | `60` | Seconds, digits only, 1 to 300 |
 | `USERS` | `10` | Virtual users per worker. 0 selects connection mode |
-| `CONNECTIONS` | `10` | Connections per worker, at least 1. Ignored if `USERS` > 0 |
+| `CONNECTIONS` | `10` | Connections per worker, at least 1. Raised to `USERS` when that is larger |
 | `RATE` | `0` | Total requests per second per region. 0 is unlimited |
 | `WORKER_COUNT_PER_REGION` | `3` | 1 to 10. Terraform also limits it to 4 (2 per AZ, 2 AZs) |
 | `THRESHOLDS` | `p95 < 500ms,error_rate < 5%` | Comma-separated. One line, no item starting with `-` |
@@ -263,13 +262,14 @@ separate arguments, never through a shell, so `<` and `;` in them are safe.
 
 1. `Checkout`
 2. `Validate Parameters`: the script above, the region list, and the worker secret in each region
-3. `Build Docker Image`
-4. `Push to ECR`
-5. `Wait for ECR Replication`: up to 60 seconds per region
-6. `Terraform Init & Apply`: state migration and guard, then plan and apply
-7. `Run Load Tests`: per region in parallel, redeploys, waits, reads the results from CloudWatch
-8. `Aggregate Results`
-9. `Archive Artifacts`
+3. `Terraform Init & ECR Repository`: state migration and guard, then the repository
+4. `Build Docker Image`
+5. `Push to ECR`
+6. `Wait for ECR Replication`: up to 60 seconds per region
+7. `Terraform Apply`: plan and apply of the whole stack
+8. `Run Load Tests`: per region in parallel, redeploys, waits, reads the results from CloudWatch
+9. `Aggregate Results`
+10. `Archive Artifacts`
 
 After the stages, `terraform destroy` runs if `CLEANUP_AFTER_RUN` is true and the build reached
 `apply`. A build that fails before `apply` destroys nothing. A failed destroy fails the build. The
@@ -277,8 +277,8 @@ build then cleans its workspace, unless an unmigrated local state file is there.
 120 minutes.
 
 Results are in `results/<region>/results.json` (plus `raw_logs.json` and `exit_code`) and
-`results/summary.json`. A threshold breach, a pywrkr error or a missing result in a region marks
-the build **UNSTABLE**, not failed. Check the region's `exit_code` when you gate on it.
+`results/summary.json`. The exit code comes from the log of the same master task as the results; an
+unknown code is written as `1`. A threshold breach, a pywrkr error or a missing result marks the build **UNSTABLE**, not failed. Check the region's `exit_code` when you gate on it.
 
 ### Example
 
@@ -309,9 +309,8 @@ Give the list to the owner of the target before you test a firewalled endpoint.
 ## Load settings
 
 - `users` and `connections` are per worker. With 3 workers and `users = 10`, a region has 30 users.
-- With `users` above 0 the stack does not pass `connections`, so each worker uses pywrkr's default
-  pool of 10 connections. More than 10 users per worker can wait for a free connection, and that
-  wait is part of the measured latency. See
+- With `users` above 0, each worker opens at most `connections` connections, or `users` when that is
+  larger, so users do not wait for a free connection. See
   [client-side queueing](../../docs/load-modes.md#connections-and-client-side-queueing).
 - `rate` is per region. The master divides it between its workers.
 - Thresholds apply to each region's merged results.
@@ -320,13 +319,9 @@ See [load modes](../../docs/load-modes.md).
 
 ### Scenarios
 
-**Scenario mode does not work at the moment**
-([#574](https://github.com/kurok/pywrkr/issues/574)). When `scenario_file` is set, the stack does
-not pass `target_url` to pywrkr. A master always needs the URL argument, even when the scenario has
-a `base_url`, so the master task stops with `--master requires a target URL`. Leave `scenario_file`
-empty, or run the scenario with your own [master and workers](../../docs/distributed.md).
-
-The image contains the files from `infra/multi-region/scenarios/` in `/scenarios/`.
+Put the scenario file in `infra/multi-region/scenarios/`, rebuild the image and set
+`scenario_file = "/scenarios/<file>"`. The scenario runs against `target_url`. A `base_url` in the
+file is not used.
 
 To make a scenario from a browser recording, use
 `pywrkr har-import recording.har -o scenario.json`. See [importing](../../docs/importing.md) and

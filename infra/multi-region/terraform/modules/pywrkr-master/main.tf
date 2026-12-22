@@ -5,9 +5,11 @@
 # -----------------------------------------------------------------------------
 
 locals {
+  # With users > 0 the pool is at least one connection per user. A smaller pool
+  # makes users wait for a connection, and that wait is measured as latency.
+  connections_cmd = ["-c", tostring(max(var.users, var.connections))]
   base_cmd        = ["--master", "--expect-workers", tostring(var.worker_count), "--bind", "0.0.0.0", "--port", tostring(var.coordination_port)]
   duration_cmd    = ["-d", tostring(var.test_duration)]
-  connections_cmd = var.users == 0 ? ["-c", tostring(var.connections)] : []
   users_cmd       = var.users > 0 ? ["-u", tostring(var.users)] : []
   rate_cmd        = var.rate > 0 ? ["--rate", tostring(var.rate)] : []
   threshold_cmd   = flatten([for th in var.thresholds : ["--threshold", th]])
@@ -15,7 +17,8 @@ locals {
   otel_cmd        = var.otel_endpoint != "" ? ["--otel-endpoint", var.otel_endpoint] : []
   prom_cmd        = var.prom_remote_write != "" ? ["--prom-remote-write", var.prom_remote_write] : []
   scenario_cmd    = var.scenario_file != "" ? ["--scenario", var.scenario_file] : []
-  url_cmd         = var.scenario_file == "" ? [var.target_url] : []
+  # Also with a scenario: a master always needs the URL argument.
+  url_cmd = [var.target_url]
 
   pywrkr_args = concat(
     local.base_cmd,
@@ -39,6 +42,8 @@ locals {
   master_shell_script = join("\n", [
     "pywrkr \"$@\" --json /tmp/results.json",
     "EXIT_CODE=$?",
+    # Read by infra/jenkins/extract_results.py; keep it before the JSON markers.
+    "echo \"---PYWRKR_EXIT_CODE=$EXIT_CODE---\"",
     "echo '---PYWRKR_JSON_START---'",
     "cat /tmp/results.json",
     "echo '---PYWRKR_JSON_END---'",

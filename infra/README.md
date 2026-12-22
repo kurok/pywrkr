@@ -315,13 +315,13 @@ The first build registers the parameters, so the parameter form appears from the
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `AWS_REGION` | choice | `us-east-1` | `us-east-1`, `us-west-2`, `eu-west-1` or `ap-southeast-1`. See the limitations below |
+| `AWS_REGION` | choice | `us-east-1` | `us-east-1`, `us-west-2`, `eu-west-1` or `ap-southeast-1` |
 | `ENVIRONMENT` | choice | `dev` | `dev`, `staging` or `prod` |
 | `IMAGE_TAG` | string | `latest` | Tag of `ghcr.io/kurok/pywrkr` |
 | `TARGET_URL` | string | `https://example.com` | Target URL. Must resolve to public addresses |
 | `TEST_DURATION` | string | `60` | Seconds |
 | `USERS` | string | `0` | Virtual users per worker. 0 selects connection mode |
-| `CONNECTIONS` | string | `10` | Connections per worker. Ignored if `USERS` > 0 |
+| `CONNECTIONS` | string | `10` | Connections per worker. Raised to `USERS` when that is larger |
 | `RATE` | string | `0` | Total requests per second. 0 is unlimited |
 | `WORKER_COUNT` | string | `2` | Number of worker tasks |
 | `THRESHOLDS` | string | empty | Comma-separated, for example `p95 < 500ms,error_rate < 1%` |
@@ -334,7 +334,14 @@ The first build registers the parameters, so the parameter form appears from the
 `Checkout`, `Validate Parameters` (target URL check), `Verify AWS Access`,
 `Prepare Terraform Vars`, `Terraform Init`, `Terraform Plan`, `Terraform Apply`,
 `Run Load Test` (forces a new deployment), `Collect & Generate Report`, `Publish Report`,
-`Cleanup`.
+`Check Result`, and `Destroy` when `DESTROY_INFRA` is set.
+
+`Check Result` reads pywrkr's exit code from the master log. A threshold breach (`2`) or a failed
+metrics export (`4`) marks the build **UNSTABLE**. Any other code, or none, fails it.
+
+After the stages, also after a failed or aborted build, the services are scaled to 0 when
+`CLEANUP_AFTER_RUN` or `DESTROY_INFRA` is set. If that does not work, the build fails and says that
+the load may still be running.
 
 The report appears as **pywrkr Load Test Report** in the build sidebar. The build artifacts contain
 `pywrkr-report/report.html` and `pywrkr-report/results.json`.
@@ -344,15 +351,14 @@ text. It always sets `enable_nat_gateway = false`.
 
 ### Limitations
 
-- **A threshold breach does not fail the build.** The pipeline collects the results and does not
-  read the master's exit code. Check the report or the master log.
-- **A failed build skips `Cleanup`.** The services keep running and repeating the test. Scale them
-  to 0 by hand.
-- The pipeline waits about 10 minutes for results. Longer tests time out, and `Cleanup` is skipped.
-  The whole build has a 60 minute limit.
-- `AWS_REGION` only sets the Terraform region. The later `aws` commands use `us-east-1`, so keep
-  `us-east-1`.
-- All environments and regions share one state key. Changing `ENVIRONMENT` with the same key
+- The pipeline waits about 10 minutes for results. Longer tests time out. The whole build has a 60
+  minute limit.
+- With `DESTROY_INFRA`, a build that fails before the `Destroy` stage only stops the load. The
+  infrastructure stays.
+- Each region has its own state: `us-east-1` uses `TF_STATE_KEY`, another region uses
+  `<region>/` followed by `TF_STATE_KEY`. The state bucket is in `TF_STATE_REGION`. The IAM roles
+  are global and carry the environment name, so give each region its own `ENVIRONMENT`.
+- All environments of one region share one state key. Changing `ENVIRONMENT` with the same key
   replaces the resources of the previous environment. Use one job and one `TF_STATE_KEY` per
   environment.
 
@@ -429,9 +435,9 @@ Without a NAT gateway, tasks run in the public subnets with a public IP.
 - **Connection mode** (`users = 0`): each worker keeps `connections` concurrent connections. Three
   workers with `connections = 100` make 300 connections.
 - **Virtual user mode** (`users > 0`): each worker runs `users` virtual users. The total is
-  `users` times `worker_count`. `connections` is ignored, so each worker uses pywrkr's default pool
-  of 10 connections. More than 10 users per worker can wait for a free connection, and that wait is
-  part of the measured latency. See
+  `users` times `worker_count`. Each worker opens at
+  most `connections` connections, or `users` when that is larger, so users do not wait for a free
+  connection. See
   [client-side queueing](../docs/load-modes.md#connections-and-client-side-queueing).
 - **Rate limit** (`rate > 0`): `rate` is the total. The master divides it between the workers.
 
@@ -439,15 +445,12 @@ See [load modes](../docs/load-modes.md).
 
 ### Scenarios
 
-**Scenario mode does not work at the moment**
-([#574](https://github.com/kurok/pywrkr/issues/574)). When `scenario_file` is set, the stack does
-not pass `target_url` to pywrkr. A master always needs the URL argument, even when the scenario has
-a `base_url`, so the master task stops with `--master requires a target URL`. Leave `scenario_file`
-empty, or run the scenario with your own [master and workers](../docs/distributed.md).
+Set `scenario_file` to a path inside the container. The published image ships no scenarios and
+Fargate cannot mount a local file, so build your own image that contains the file and set
+`container_image`.
 
-The two files in `scenarios/` use `url` and `${TARGET_URL}`. pywrkr rejects them with
-`Step 0 must have a 'path' or 'ws' field`, and it does not expand environment variables in
-scenarios. Do not use them as templates. See [scenarios](../docs/scenarios.md) for the format.
+The scenario runs against `target_url`. A `base_url` in the file is not used. The two files in
+`scenarios/` are examples. See [scenarios](../docs/scenarios.md) for the format.
 
 ## Safety
 
