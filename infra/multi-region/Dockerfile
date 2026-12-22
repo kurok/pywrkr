@@ -56,8 +56,7 @@ USER pywrkr
 WORKDIR /home/pywrkr
 
 # As in the root image: no network target, only that the entrypoint is
-# installed and importable. ECS does not read this; the master task has its own
-# healthCheck in Terraform.
+# installed and importable. ECS tracks the essential container separately.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD pywrkr --help > /dev/null 2>&1 || exit 1
 

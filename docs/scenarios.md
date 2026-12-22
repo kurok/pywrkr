@@ -336,7 +336,9 @@ All users share one position in a data set. When every user has stopped, the run
 
 The `unique` check runs before the test. It needs one row per virtual user: `-u` users, or without
 `-u` the `-c` connections (10 by default), times the number of worker nodes. With `-n` below that
-number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows.
+number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows. In a
+distributed run this is counted for each worker's share of `-n` and then added: `-c 1 -n 6` with
+2 steps needs 3 rows on one node, but 4 on two workers, because each worker's 3 requests need 2 rows.
 
 In a distributed run, the master sends the rows to the workers. `sequential` and `unique` rows are
 split into separate slices, one per worker.

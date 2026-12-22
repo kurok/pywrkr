@@ -67,6 +67,18 @@ def test_helper_writes_a_failing_code_when_there_are_no_results(tmp_path):
     assert not (tmp_path / "results.json").exists()
 
 
+def test_multi_region_master_liveness_does_not_require_a_registration_listener():
+    # After the last worker registers, the master closes the listener and
+    # collects results over the existing connections. ECS tracks its process.
+    task = _MODULES[1].read_text().split('resource "aws_ecs_task_definition" "master"')[1]
+    container = task.split("container_definitions", 1)[1].split("\n  ])", 1)[0]
+    assert re.search(r"\bessential\s*=\s*true\b", container)
+    assert re.search(r"\bcontainerPort\s*=\s*var\.coordination_port", container)
+    probe = re.search(r"\bhealthCheck\s*=\s*\{(.*?)\n\s*\}", container, re.S)
+    if probe:
+        assert "coordination_port" not in probe.group(1) and "9220" not in probe.group(1)
+
+
 @pytest.mark.parametrize("module", _MODULES, ids=["single", "multi"])
 def test_master_always_gets_the_url_and_a_large_enough_pool(module):
     text = module.read_text()
