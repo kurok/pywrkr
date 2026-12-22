@@ -612,16 +612,16 @@ def har_to_scenario(
             "which preserves absolute URLs."
         )
 
-    # Compute think times from recorded timing
+    # Each gap precedes an entry, but the runner pauses after the preceding step.
     think_times = (
-        _compute_think_times(entries, config.think_time_multiplier)
+        _compute_think_times(entries, config.think_time_multiplier)[1:] + [0.0]
         if config.add_think_time
         else [0.0] * len(entries)
     )
 
     steps = []
     for i, entry in enumerate(entries):
-        parsed = urlparse(entry.url)
+        parsed = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
         path = parsed.path or "/"
         if parsed.query:
