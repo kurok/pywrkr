@@ -200,16 +200,16 @@ locals {
     "--port", "9000",
   ])
 
-  # URL or scenario mode
-  master_url_cmd = var.scenario_file != "" ? [
+  # A scenario runs against target_url: a master always needs the URL argument.
+  master_scenario_cmd = var.scenario_file != "" ? [
     "--scenario", var.scenario_file,
   ] : []
 
   master_duration_cmd = ["-d", tostring(var.test_duration)]
 
-  master_connections_cmd = var.users == 0 ? [
-    "-c", tostring(var.connections),
-  ] : []
+  # With users > 0 the pool is at least one connection per user. A smaller pool
+  # makes users wait for a connection, and that wait is measured as latency.
+  master_connections_cmd = ["-c", tostring(max(var.users, var.connections))]
 
   master_users_cmd = var.users > 0 ? [
     "-u", tostring(var.users),
@@ -246,8 +246,8 @@ locals {
     local.master_tag_cmd,
     local.master_otel_cmd,
     local.master_prom_cmd,
-    local.master_url_cmd,
-    var.scenario_file == "" ? [var.target_url] : [],
+    local.master_scenario_cmd,
+    [var.target_url],
   )
 
   # Wrapper script: emits CloudWatch JSON markers around pywrkr output.
@@ -258,6 +258,8 @@ locals {
   master_shell_script = join("\n", [
     "pywrkr \"$@\" --json /tmp/results.json",
     "EXIT_CODE=$?",
+    # Read by infra/jenkins/extract_results.py; keep it before the JSON markers.
+    "echo \"---PYWRKR_EXIT_CODE=$EXIT_CODE---\"",
     "echo '---PYWRKR_JSON_START---'",
     "cat /tmp/results.json",
     "echo '---PYWRKR_JSON_END---'",

@@ -1,11 +1,11 @@
 {
   "name": "Simple GET benchmark",
-  "description": "5-minute GET test against a single URL with SLO thresholds",
+  "description": "GET test against a single URL",
   "steps": [
     {
       "name": "homepage",
       "method": "GET",
-      "url": "${TARGET_URL}",
+      "path": "/",
       "headers": {
         "Accept": "text/html,application/json"
       }

@@ -5,7 +5,7 @@
     {
       "name": "health_check",
       "method": "GET",
-      "url": "${TARGET_URL}/health",
+      "path": "/health",
       "headers": {
         "Accept": "application/json"
       }
@@ -13,29 +13,29 @@
     {
       "name": "list_items",
       "method": "GET",
-      "url": "${TARGET_URL}/api/v1/items?limit=10",
+      "path": "/api/v1/items?limit=10",
       "headers": {
-        "Accept": "application/json",
-        "Authorization": "Bearer ${API_TOKEN}"
+        "Accept": "application/json"
       }
     },
     {
       "name": "create_item",
       "method": "POST",
-      "url": "${TARGET_URL}/api/v1/items",
+      "path": "/api/v1/items",
       "headers": {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer ${API_TOKEN}"
+        "Content-Type": "application/json"
       },
-      "body": "{\"name\": \"load-test-item\", \"value\": 42}"
+      "body": {
+        "name": "load-test-item",
+        "value": 42
+      }
     },
     {
       "name": "get_item",
       "method": "GET",
-      "url": "${TARGET_URL}/api/v1/items/1",
+      "path": "/api/v1/items/1",
       "headers": {
-        "Accept": "application/json",
-        "Authorization": "Bearer ${API_TOKEN}"
+        "Accept": "application/json"
       }
     }
   ]

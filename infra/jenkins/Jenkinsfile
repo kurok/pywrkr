@@ -50,7 +50,7 @@ pipeline {
         string(
             name: 'CONNECTIONS',
             defaultValue: '10',
-            description: 'Concurrent connections per worker (ignored if USERS > 0)'
+            description: 'Concurrent connections per worker (raised to USERS when that is larger)'
         )
         string(
             name: 'RATE',
@@ -75,7 +75,7 @@ pipeline {
         booleanParam(
             name: 'CLEANUP_AFTER_RUN',
             defaultValue: true,
-            description: 'Scale services to 0 after test completes'
+            description: 'Scale services to 0 after the build, also when it fails'
         )
         booleanParam(
             name: 'DESTROY_INFRA',
@@ -86,11 +86,13 @@ pipeline {
 
     environment {
         TF_DIR             = "${WORKSPACE}/infra/terraform"
-        AWS_DEFAULT_REGION = "us-east-1"
+        // Every aws command and the provider use the region of the build.
+        AWS_DEFAULT_REGION = "${params.AWS_REGION ?: 'us-east-1'}"
 
         // Remote state. Override per controller; the names are not secret,
         // but they are account-specific, so they do not belong in versions.tf.
         TF_STATE_BUCKET    = "pywrkr-terraform-state"
+        TF_STATE_REGION    = "us-east-1"
         TF_STATE_KEY       = "pywrkr/terraform.tfstate"
         TF_LOCK_TABLE      = "pywrkr-terraform-locks"
     }
@@ -199,11 +201,18 @@ pipeline {
                         // bucket, lock table and region come from here. With
                         // -input=false a missing one fails the init instead of
                         // falling back to state on the agent's disk.
+                        // Each region has its own state: one shared state would
+                        // lose track of what still runs in the other region.
+                        // us-east-1 keeps the key it always had.
                         sh '''
-                            terraform init -input=false \
+                            KEY="${TF_STATE_KEY}"
+                            if [ "${AWS_DEFAULT_REGION}" != "us-east-1" ]; then
+                              KEY="${AWS_DEFAULT_REGION}/${TF_STATE_KEY}"
+                            fi
+                            terraform init -input=false -reconfigure \
                               -backend-config="bucket=${TF_STATE_BUCKET}" \
-                              -backend-config="key=${TF_STATE_KEY}" \
-                              -backend-config="region=${AWS_DEFAULT_REGION}" \
+                              -backend-config="key=${KEY}" \
+                              -backend-config="region=${TF_STATE_REGION}" \
                               -backend-config="dynamodb_table=${TF_LOCK_TABLE}" \
                               -backend-config="encrypt=true"
                         '''
@@ -231,6 +240,11 @@ pipeline {
                     string(credentialsId: 'aws-access-key-id',     variable: 'AWS_ACCESS_KEY_ID'),
                     string(credentialsId: 'aws-secret-access-key', variable: 'AWS_SECRET_ACCESS_KEY'),
                 ]) {
+                    script {
+                        // Set before the apply: it starts the services, so also a
+                        // partly applied build has load to stop (see post).
+                        env.TF_APPLIED = 'true'
+                    }
                     dir(env.TF_DIR) {
                         sh 'terraform apply -input=false -auto-approve tfplan'
                     }
@@ -338,21 +352,10 @@ pipeline {
                             --start-time "$TEST_START_TIME" \
                             --region "$AWS_DEFAULT_REGION" \
                             --no-cli-pager \
-                            --output json \
-                            --query 'events[*].message' > raw_logs.json
+                            --output json > raw_logs.json
 
-                        python3 -c "
-import json, re, sys
-messages = json.load(open('raw_logs.json'))
-full = chr(10).join(messages)
-m = re.search(r'---PYWRKR_JSON_START---\\s*(.+?)\\s*---PYWRKR_JSON_END---', full, re.DOTALL)
-if not m:
-    print('ERROR: JSON markers not found in logs', file=sys.stderr)
-    sys.exit(1)
-data = json.loads(m.group(1))
-json.dump(data, open('pywrkr-report/results.json', 'w'), indent=2)
-print('Extracted results.json (%d bytes)' % len(json.dumps(data)))
-"
+                        python3 infra/jenkins/extract_results.py raw_logs.json \
+                            pywrkr-report/results.json pywrkr-report/exit_code
 
                         python3 infra/jenkins/generate_report.py pywrkr-report/results.json pywrkr-report/report.html
                         ls -la pywrkr-report/
@@ -378,51 +381,52 @@ print('Extracted results.json (%d bytes)' % len(json.dumps(data)))
             }
         }
 
-        stage('Cleanup') {
+        stage('Check Result') {
+            steps {
+                script {
+                    // After the report is published, so a failed build has one too.
+                    def code = readFile('pywrkr-report/exit_code').trim()
+                    if (code == '2') {
+                        unstable('A threshold was breached (pywrkr exit code 2).')
+                    } else if (code == '4') {
+                        unstable('The metrics export failed (pywrkr exit code 4).')
+                    } else if (code != '0') {
+                        // Fails the build but goes on, so a requested Destroy still runs.
+                        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                            error("pywrkr failed (exit code ${code}). See the master log.")
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Destroy') {
             when {
-                expression { return params.CLEANUP_AFTER_RUN || params.DESTROY_INFRA }
+                expression { return params.DESTROY_INFRA }
             }
             steps {
+                script {
+                    // Stop the load first: the question below can wait 15 minutes.
+                    scaleToZero()
+                    // Confirmed by a human before anything is destroyed.
+                    // -auto-approve against state the run did not create
+                    // destroys whatever that state happens to describe,
+                    // and there is no undo.
+                    timeout(time: 15, unit: 'MINUTES') {
+                        input(
+                            message: "Destroy all Terraform infrastructure in ${env.AWS_DEFAULT_REGION}?",
+                            ok: 'Destroy'
+                        )
+                    }
+                }
                 withCredentials([
                     string(credentialsId: 'aws-access-key-id',     variable: 'AWS_ACCESS_KEY_ID'),
                     string(credentialsId: 'aws-secret-access-key', variable: 'AWS_SECRET_ACCESS_KEY'),
                 ]) {
-                script {
-                    if (params.DESTROY_INFRA) {
-                        // Confirmed by a human before anything is destroyed.
-                        // -auto-approve against state the run did not create
-                        // destroys whatever that state happens to describe,
-                        // and there is no undo.
-                        timeout(time: 15, unit: 'MINUTES') {
-                            input(
-                                message: "Destroy all Terraform infrastructure in ${env.AWS_DEFAULT_REGION}?",
-                                ok: 'Destroy'
-                            )
-                        }
-                        dir(env.TF_DIR) {
-                            sh 'terraform destroy -input=false -auto-approve'
-                        }
-                    } else if (params.CLEANUP_AFTER_RUN) {
-                        sh '''
-                            aws ecs update-service \
-                                --cluster "$ECS_CLUSTER" \
-                                --service "$WORKER_SERVICE" \
-                                --desired-count 0 \
-                                --region "$AWS_DEFAULT_REGION" \
-                                --no-cli-pager > /dev/null
-
-                            aws ecs update-service \
-                                --cluster "$ECS_CLUSTER" \
-                                --service "$MASTER_SERVICE" \
-                                --desired-count 0 \
-                                --region "$AWS_DEFAULT_REGION" \
-                                --no-cli-pager > /dev/null
-
-                            echo "Services scaled to 0. Infrastructure remains for next run."
-                        '''
+                    dir(env.TF_DIR) {
+                        sh 'terraform destroy -input=false -auto-approve'
                     }
                 }
-                } // withCredentials
             }
         }
     }
@@ -435,9 +439,53 @@ print('Extracted results.json (%d bytes)' % len(json.dumps(data)))
             echo "Load test failed. Check build console output."
         }
         always {
+            script {
+                // Here and not in a stage: a failed or aborted build skips its
+                // stages, and ECS would restart the test against the target for ever.
+                if (env.TF_APPLIED == 'true' && env.SCALED_TO_ZERO != 'true'
+                        && (params.CLEANUP_AFTER_RUN || params.DESTROY_INFRA)) {
+                    scaleToZero()
+                }
+            }
             node('') {
                 cleanWs()
             }
         }
+    }
+}
+
+// Stop the master and the workers. A failure marks the build, because the load
+// may still be running.
+def scaleToZero() {
+    def status = 1
+    withCredentials([
+        string(credentialsId: 'aws-access-key-id',     variable: 'AWS_ACCESS_KEY_ID'),
+        string(credentialsId: 'aws-secret-access-key', variable: 'AWS_SECRET_ACCESS_KEY'),
+    ]) {
+        status = sh(
+            script: '''
+                cd "$TF_DIR" || exit 1
+                CLUSTER=$(terraform output -raw ecs_cluster_name) || exit 1
+                RC=0
+                for OUTPUT in worker_service_name master_service_name; do
+                    SERVICE=$(terraform output -raw "$OUTPUT") || { RC=1; continue; }
+                    aws ecs update-service \
+                        --cluster "$CLUSTER" \
+                        --service "$SERVICE" \
+                        --desired-count 0 \
+                        --region "$AWS_DEFAULT_REGION" \
+                        --no-cli-pager > /dev/null || RC=1
+                done
+                exit $RC
+            ''',
+            returnStatus: true
+        )
+    }
+    if (status == 0) {
+        env.SCALED_TO_ZERO = 'true'
+        echo 'Services scaled to 0. Infrastructure remains for the next run.'
+    } else {
+        currentBuild.result = 'FAILURE'
+        echo "ERROR: could not scale the services to 0 in ${env.AWS_DEFAULT_REGION}. The load may still be running: stop it by hand."
     }
 }
