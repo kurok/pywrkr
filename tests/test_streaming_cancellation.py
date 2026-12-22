@@ -1,11 +1,13 @@
 import asyncio
+import threading
 import unittest
 from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from pywrkr.config import BenchmarkConfig
+from pywrkr.config import BenchmarkConfig, WorkerStats
+from pywrkr.streaming import StreamingExporter
 from pywrkr.workers import run_benchmark, run_user_simulation
 
 
@@ -52,3 +54,41 @@ class TestExporterCancellation(unittest.IsolatedAsyncioTestCase):
                         if task.get_coro().__qualname__.startswith("StreamingExporter.")
                     ]
                     self.assertEqual((len(snapshots) - after_cancel, live), (0, []))
+
+    async def test_cancellation_during_the_final_drain_stops_the_exporter(self):
+        # The run is over and the exporter flushes to a slow receiver. The
+        # cancellation interrupts that flush, so nothing else would stop it.
+        flushing = threading.Event()
+        release = threading.Event()
+
+        def slow_sink(snapshot):
+            flushing.set()
+            release.wait(5)
+            return True
+
+        exporter = StreamingExporter(
+            BenchmarkConfig(url="http://localhost/"),
+            [WorkerStats()],
+            interval=60,
+            sinks=[slow_sink],
+        )
+        await exporter.start()
+        exporter_tasks = list(exporter._tasks)
+
+        async def parent():
+            try:
+                await exporter.aclose()
+            finally:
+                await exporter.abort()
+
+        task = asyncio.create_task(parent())
+        try:
+            await asyncio.to_thread(flushing.wait, 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(all(t.done() for t in exporter_tasks))
+            # A second call has nothing to do.
+            await exporter.abort()
+        finally:
+            release.set()
