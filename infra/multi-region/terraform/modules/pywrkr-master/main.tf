@@ -66,6 +66,8 @@ resource "aws_ecs_task_definition" "master" {
 
   container_definitions = jsonencode([
     {
+      # ECS tracks the essential container. The coordination port closes once
+      # all workers join, while the master is still collecting their results.
       name       = "pywrkr-master"
       image      = var.image
       essential  = true
@@ -78,14 +80,6 @@ resource "aws_ecs_task_definition" "master" {
           protocol      = "tcp"
         }
       ]
-
-      healthCheck = {
-        command     = ["CMD-SHELL", "python -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1', ${var.coordination_port})); s.close()\""]
-        interval    = 10
-        timeout     = 5
-        retries     = 3
-        startPeriod = 30
-      }
 
       logConfiguration = {
         logDriver = "awslogs"
