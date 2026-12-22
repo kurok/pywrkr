@@ -218,6 +218,18 @@ class TestVerdictMatrix(unittest.TestCase):
 
 
 class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
+    async def test_user_mode_rejects_a_request_count_before_dispatch(self):
+        url = "http://127.0.0.1:1/"
+        for duration in (None, 0.2):
+            options = dict(users=1, num_requests=1, duration=duration)
+            for target, kwargs in ((url, options), (pywrkr.Config(url=url, **options), {})):
+                with self.subTest(duration=duration, prebuilt=not kwargs):
+                    with patch("pywrkr.api.run_user_simulation", new_callable=AsyncMock) as runner:
+                        runner.side_effect = AssertionError("started an unbounded user run")
+                        with self.assertRaisesRegex(ValueError, "users.*num_requests"):
+                            await pywrkr.arun(target, **kwargs)
+                        runner.assert_not_awaited()
+
     async def test_rejects_a_non_url_target(self):
         for bad in (None, 42):
             with self.assertRaises(TypeError, msg=repr(bad)):

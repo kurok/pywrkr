@@ -356,6 +356,8 @@ def _check_load_options(config: BenchmarkConfig) -> None:
         raise ValueError(
             f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
         )
+    if config.users is not None and config.num_requests is not None:
+        raise ValueError("users cannot be combined with num_requests")
     if config.duration is None and config.num_requests is None and config.users is None:
         raise ValueError("Set duration or num_requests: nothing would end the run")
 
