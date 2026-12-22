@@ -157,7 +157,9 @@ async def _drain_reply(
             # This message still owns the next reply. Wait for it before
             # sending again, but never include the late frame in RTT samples.
             await _first_of(stop.wait(), reader)
-            if reader.done() and _account_message(reader.result(), stats, ws_stats):
+            if reader.done() and _account_message(
+                reader.result(), stats, ws_stats, already_counted=True
+            ):
                 ws_stats.unexpected_replies += 1
             return None
         elapsed = time.monotonic() - started
@@ -202,13 +204,17 @@ def _account_message(
     stats: WorkerStats,
     ws_stats: WsStats,
     expected_close: bool = False,
+    *,
+    already_counted: bool = False,
 ) -> bool:
     """Count one received frame. Returns False when the socket has ended.
 
     *expected_close* is set once this side has decided to shut down. Without
     it the CLOSE frame that our own ``close()`` produces would be counted as a
     dropped connection and an error -- every clean run would end by reporting
-    one failure per socket.
+    one failure per socket. When *already_counted* is set, the outstanding
+    send has already failed with a timeout. Keep the close telemetry without
+    charging that message a second error.
     """
     if msg.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
         payload = msg.data
@@ -218,8 +224,9 @@ def _account_message(
         stats.total_bytes += size
         return True
     if msg.type is aiohttp.WSMsgType.ERROR:
-        stats.errors += 1
-        stats.error_types["ws_transport_error"] += 1
+        if not already_counted:
+            stats.errors += 1
+            stats.error_types["ws_transport_error"] += 1
         return False
     # CLOSE / CLOSED / CLOSING.
     if expected_close:
@@ -234,8 +241,9 @@ def _account_message(
     # The peer went away on its own, which is a dropped connection.
     ws_stats.connections_dropped += 1
     ws_stats.record_close(getattr(msg, "data", None))
-    stats.errors += 1
-    stats.error_types["ws_closed_by_peer"] += 1
+    if not already_counted:
+        stats.errors += 1
+        stats.error_types["ws_closed_by_peer"] += 1
     return False
 
 

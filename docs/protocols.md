@@ -182,8 +182,10 @@ table are relative to `total_requests`, so they can be small in a messaging run.
 messages, a failed handshake is an error but not a request. An `error_rate` threshold can then exceed
 100%.
 
-After a reply timeout, the next frame on that socket belongs to the old message. pywrkr stops timing
-until it has read the late replies, and counts them as `unexpected_replies`.
+With `--ws-expect-reply`, each socket has at most one outstanding message. A reply timeout counts
+as one failed send and pauses further sends on that socket. If a late reply arrives, pywrkr counts
+it in `unexpected_replies`, excludes it from round-trip latency samples and resumes sending. A silent
+socket stays paused until it closes or the run ends.
 
 The run exits 1 when no socket could be opened and at least one handshake failed. All other
 [exit codes](cli-reference.md#exit-codes) work as in an HTTP run.
@@ -234,7 +236,9 @@ nothing was measured. Times are in seconds.
 | `ws_transport_error` | A protocol or transport error while receiving, including an oversized message. |
 
 A socket that the server closes is one dropped connection and one error, also when a send fails on
-it. `ws_send_...` is counted only when no close was read.
+it. `ws_send_...` is counted only when no close was read. If the outstanding message already timed
+out, pywrkr records the drop and close code and keeps `ws_reply_timeout` as the only error for that
+send.
 
 ### WebSocket steps in scenarios
 
