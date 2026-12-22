@@ -105,7 +105,7 @@ only while the scheme, host and port stay those of the first request. A change f
 the chain, even if a later hop returns to the first origin.
 
 - `Content-Type` is always kept.
-- Cookies behave as the client library handles them.
+- `-C` cookies follow the same rule. Cookies that a server set are sent to the hosts they belong to.
 - A body that a `307` or `308` repeats is still sent to the new host.
 
 The report counts the affected redirects, and JSON has `redirect_headers_withheld` (always present,

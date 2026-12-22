@@ -196,15 +196,12 @@ def test_headers_stay_off_after_returning_to_the_first_origin(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_session_cookie_is_left_to_the_client_library(backend):
-    """A redirect on the same origin keeps what the library sends for cookies."""
+def test_a_redirect_on_the_same_origin_keeps_the_cookie(backend):
+    """`-C` cookies are sent in every request to the target (#666)."""
 
     async def body(s: _Servers) -> None:
         await _send(backend, s.to("/end"), {"Cookie": "a=1", "X-Api-Key": "test-key"})
-        # aiohttp keeps a Cookie header on the same origin; httpx rebuilds it
-        # from its cookie store on every redirect.
-        expected = "a=1" if backend == "aiohttp" else None
-        assert s.headers_at("A").get("Cookie") == expected
+        assert s.headers_at("A").get("Cookie") == "a=1"
 
     _run(body)
 
