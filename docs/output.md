@@ -22,6 +22,10 @@ Rules for output files:
 
 - The parent directory of `--json`, `--csv` and `--html-report` must exist. Otherwise pywrkr exits
   with code 64 before it sends a request.
+- `--json`, `--csv`, `--html-report`, `--save-baseline` and `--baseline` must name different files,
+  including the numbered names that `--url-file` gives the reports of each endpoint. Otherwise
+  pywrkr exits with code 64 before it sends a request. See
+  [Keeping a baseline up to date](ci.md#keeping-a-baseline-up-to-date).
 - A write that fails after the run prints `Error: cannot write ...` on stderr. The other files are
   still written and the run exits with code 1 or a stronger one. See
   [Exit codes](cli-reference.md#exit-codes).

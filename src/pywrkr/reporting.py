@@ -3,6 +3,7 @@
 import base64
 import contextvars
 import csv
+import glob
 import importlib.resources
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import logging
 import math
 import os
 import re
+import stat
 import statistics
 import sys
 import textwrap
@@ -2801,6 +2803,59 @@ def check_baseline_paths(
             "--save-baseline and --json name the same file; --json would replace the "
             "baseline even when the run is not saved as one. Use different files"
         )
+
+
+def check_report_paths(
+    reports: "Iterable[tuple[str, str]]",
+    baseline: "str | None" = None,
+    save_baseline: "str | None" = None,
+    json_output: "str | None" = None,
+) -> None:
+    """Refuse a CSV or HTML report that would replace another file of the run.
+
+    *reports* holds one ``(description, path)`` for each file that ``--csv`` and
+    ``--html-report`` will write, with the final names (see
+    :func:`pywrkr.multi_url.endpoint_report_paths`). Each must differ from the
+    others, from ``--json``, ``--save-baseline`` and from every file that
+    ``--baseline`` reads. Those three are compared with each other by
+    :func:`check_baseline_paths`. Files are the same by the rules of
+    :func:`_same_file`, but looked up in a table: a URL file can name thousands.
+
+    Raises:
+        ValueError: A report names the same file as another output or a baseline.
+    """
+    owner_by_path: dict[str, str] = {}
+    owner_by_inode: dict[tuple[int, int], str] = {}
+
+    def claim(owner: str, path: str) -> "str | None":
+        """Record *path* for *owner* and return the earlier owner, if any."""
+        if path.endswith(("/", os.sep)):
+            return None  # Not a file name: the write fails and says so.
+        try:
+            info = os.stat(path)
+        except OSError:
+            info = None  # Not there yet, so only its real path can match.
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            return None  # A device or pipe holds nothing that a write replaces.
+        earlier = owner_by_path.setdefault(os.path.realpath(path), owner)
+        if info is not None and earlier == owner:
+            earlier = owner_by_inode.setdefault((info.st_dev, info.st_ino), owner)
+        return None if earlier == owner else earlier
+
+    if baseline:
+        is_glob = any(ch in baseline for ch in "*?[") and not os.path.isfile(baseline)
+        for path in glob.glob(baseline) if is_glob else [baseline]:
+            claim("--baseline", path)
+    for owner, other in (("--save-baseline", save_baseline), ("--json", json_output)):
+        if other:
+            claim(owner, other)
+    for owner, path in reports:
+        earlier = claim(owner, path)
+        if earlier is not None:
+            raise ValueError(
+                f"{earlier} and {owner} name the same file ({path}); one would replace "
+                "the other. Use different files"
+            )
 
 
 def failed_run_reason(stats: WorkerStats, all_failed: "bool | None" = None) -> "str | None":

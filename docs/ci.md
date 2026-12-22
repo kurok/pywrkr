@@ -208,8 +208,9 @@ complete. A skipped save does not delete an existing file.
 ### Keeping a baseline up to date
 
 `--baseline`, `--save-baseline` and `--json` must name three different files. The same file for two
-of them, also through `./`, a symlink or a hard link, exits `64` before any request. Devices such
-as `/dev/null` may repeat.
+of them, also through `./`, a symlink or a hard link, exits `64` before any request. The same goes
+for a `--csv` or `--html-report` file that is also one of these three, or a file that a `--baseline`
+glob matches. Devices such as `/dev/null` may repeat.
 
 To refresh one file, save to a new file and move it into place only when the run passes. Delete the
 new file first, because a skipped save would leave an old one for `mv` to promote. Create the first
