@@ -308,11 +308,10 @@ def _json_matches(actual: Any, expected: Any) -> bool:
     either_is_str = isinstance(actual, str) or isinstance(expected, str)
     if isinstance(actual, bool) != isinstance(expected, bool) and not either_is_str:
         return False
-    if actual == expected:
-        return True
     if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
-        return float(actual) == float(expected)
-    return stringify(actual) == stringify(expected)
+        # Python compares mixed integers and floats without rounding the integer.
+        return actual == expected
+    return actual == expected or stringify(actual) == stringify(expected)
 
 
 @dataclass(frozen=True)
