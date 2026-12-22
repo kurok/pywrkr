@@ -72,14 +72,19 @@ class Target:
 
     def _serve(self) -> None:
         asyncio.set_event_loop(self._loop)
-        app = web.Application()
-        app.router.add_get("/{tail:.*}", self._handle)
-        runner = web.AppRunner(app)
-        self._loop.run_until_complete(runner.setup())
-        self._loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", self.port).start())
-        self._ready.set()
-        self._loop.run_forever()
-        self._loop.run_until_complete(runner.cleanup())
+        try:
+            app = web.Application()
+            app.router.add_get("/{tail:.*}", self._handle)
+            runner = web.AppRunner(app)
+            try:
+                self._loop.run_until_complete(runner.setup())
+                self._loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", self.port).start())
+                self._ready.set()
+                self._loop.run_forever()
+            finally:
+                self._loop.run_until_complete(runner.cleanup())
+        finally:
+            self._loop.close()
 
     def __enter__(self) -> "Target":
         self._thread.start()

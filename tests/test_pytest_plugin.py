@@ -209,32 +209,29 @@ def base_url():
     async def handler(request):
         return web.json_response({"ok": True})
 
-    def serve():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-        async def main():
-            app = web.Application()
-            app.router.add_get("/{tail:.*}", handler)
-            runner = web.AppRunner(app)
+    async def serve():
+        app = web.Application()
+        app.router.add_get("/{tail:.*}", handler)
+        runner = web.AppRunner(app)
+        try:
             await runner.setup()
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
             holder["port"] = site._server.sockets[0].getsockname()[1]
-            holder["runner"] = runner
             ready.set()
             while not holder.get("stop"):
                 await asyncio.sleep(0.05)
+        finally:
             await runner.cleanup()
 
-        loop.run_until_complete(main())
-
-    thread = threading.Thread(target=serve, daemon=True)
+    thread = threading.Thread(target=asyncio.run, args=(serve(),), daemon=True)
     thread.start()
-    ready.wait(10)
-    yield f"http://127.0.0.1:{holder['port']}"
-    holder["stop"] = True
-    thread.join(timeout=5)
+    try:
+        assert ready.wait(10), "test server did not start"
+        yield f"http://127.0.0.1:{holder['port']}"
+    finally:
+        holder["stop"] = True
+        thread.join(timeout=5)
 '''
 
 
