@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both Terraform stacks and the single-region Jenkins pipeline refuse a negative `rate`. The master command leaves out `--rate` for such a value, so the load test ran without a limit. Only 0 means unlimited. (#651)
 - A test that asks for `pywrkr_bench` with `request.getfixturevalue()` is skipped without `--pywrkr-run`, like every other benchmark. It started real load in a normal test run. (#668)
 - A failed `extract` rule counts as an error of its scenario step, so a `step:<name> error_rate` threshold sees it. It counted only in the total, and a login step without its token passed the threshold. **Behaviour change:** such a threshold can now fail with exit code 2. (#650)
+- The Jenkins pipelines could report the results and exit code of an earlier build's master that finished in the same time window. Each build now sets a Terraform `run_id`, the master prints it after the results, and the pipelines wait for and read only the log stream that has it. `extract_results.py` has a new `--run-id` option (#662)
 
 ## [6.0.0] - 2026-12-22
 

@@ -155,6 +155,7 @@ module "master" {
   pywrkr_tags           = var.pywrkr_tags
   otel_endpoint         = var.otel_endpoint
   prom_remote_write     = var.prom_remote_write
+  run_id                = var.run_id
   deny_private_targets  = var.deny_private_targets
   worker_secret_arn     = data.aws_ssm_parameter.worker_secret.arn
   worker_secret_version = data.aws_ssm_parameter.worker_secret.version

@@ -219,7 +219,8 @@ terraform destroy
 ```
 
 The master prints its JSON results between `---PYWRKR_JSON_START---` and
-`---PYWRKR_JSON_END---` in its log.
+`---PYWRKR_JSON_END---` in its log, then `---PYWRKR_RUN_ID=<run_id>---`. Each Jenkins build sets
+its own `run_id` and takes the results only from a master that printed it.
 
 ## Jenkins pipeline
 
@@ -354,6 +355,7 @@ To make a scenario from a browser recording, use
 | `log_retention_days` | `7` | Log retention |
 | `enable_flow_logs` | `false` | VPC flow logs to CloudWatch (`/vpc/<prefix>/flow-logs`) |
 | `flow_log_retention_days` | `7` | Flow log retention |
+| `run_id` | `""` | Printed in the master log after the results. The pipeline sets one per build |
 | `deny_private_targets` | `true` | Refuse non-public target addresses |
 | `max_duration_seconds` | `300` | Cap for `test_duration` |
 | `max_workers_per_region` | `10` | Cap for `worker_count` |

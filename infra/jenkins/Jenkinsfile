@@ -169,6 +169,10 @@ pipeline {
         stage('Prepare Terraform Vars') {
             steps {
                 script {
+                    // The master prints this after its results. The log group is
+                    // shared by all builds, so only this id marks our own run.
+                    env.PYWRKR_RUN_ID = "${env.BUILD_NUMBER}-${System.currentTimeMillis()}"
+
                     // Use JSON tfvars to avoid HCL injection via user-supplied parameters.
                     // groovy.json.JsonOutput serializes values safely without string interpolation.
                     def tfvars = [
@@ -185,6 +189,7 @@ pipeline {
                                                 ? params.THRESHOLDS.split(',').collect { it.trim() }
                                                 : [],
                         scenario_file:       params.SCENARIO_FILE ?: '',
+                        run_id:              env.PYWRKR_RUN_ID,
                         enable_nat_gateway:  false,
                     ]
                     writeFile(
@@ -316,7 +321,9 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    // Poll CloudWatch for the JSON end marker (max 10 min)
+                    // Poll CloudWatch for the end of this build's run (max 10 min).
+                    // A master of an earlier build can finish in the same window, so
+                    // the marker counts only with the run id of this build.
                     // This accounts for: Fargate task startup + test duration + result upload
                     def foundJson = false
                     for (int i = 0; i < 60; i++) {
@@ -325,16 +332,16 @@ pipeline {
                                 aws logs filter-log-events \
                                     --log-group-name "$MASTER_LOG_GROUP" \
                                     --start-time "$TEST_START_TIME" \
-                                    --filter-pattern "PYWRKR_JSON_END" \
+                                    --filter-pattern "PYWRKR_RUN_ID" \
                                     --region "$AWS_DEFAULT_REGION" \
                                     --no-cli-pager \
                                     --output text \
-                                    --query 'events[0].message' 2>/dev/null || true
+                                    --query 'events[].message' 2>/dev/null || true
                             ''',
                             returnStdout: true
                         ).trim()
 
-                        if (check.contains('PYWRKR_JSON_END')) {
+                        if (check.contains("---PYWRKR_RUN_ID=${env.PYWRKR_RUN_ID}---")) {
                             foundJson = true
                             echo "Test complete. JSON results found in CloudWatch."
                             break
@@ -360,7 +367,7 @@ pipeline {
                             --no-cli-pager \
                             --output json > raw_logs.json
 
-                        python3 infra/jenkins/extract_results.py raw_logs.json \
+                        python3 infra/jenkins/extract_results.py --run-id "$PYWRKR_RUN_ID" raw_logs.json \
                             pywrkr-report/results.json pywrkr-report/exit_code
 
                         python3 infra/jenkins/generate_report.py pywrkr-report/results.json pywrkr-report/report.html

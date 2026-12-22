@@ -35,9 +35,10 @@ def _events(stream, *messages):
     return [{"logStreamName": stream, "message": m} for m in messages]
 
 
-def _run(stream, code, results):
+def _run(stream, code, results, run_id=None):
     lines = [] if code is None else [f"---PYWRKR_EXIT_CODE={code}---"]
     lines += ["---PYWRKR_JSON_START---", *results, "---PYWRKR_JSON_END---"]
+    lines += [] if run_id is None else [f"---PYWRKR_RUN_ID={run_id}---"]
     return _events(stream, "banner", *lines)
 
 
@@ -58,6 +59,86 @@ def _run(stream, code, results):
 )
 def test_results_and_exit_code_of_one_run(events, expected):
     assert extract_results.extract(events) == expected
+
+
+_OLD = _run("old", 0, ['{"x": 1}'], "11-1700")
+_NEW = _run("new", 2, ['{"x": 2}'], "12-1800")
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        (_OLD + _NEW, ({"x": 2}, 2)),
+        (_NEW + _OLD, ({"x": 2}, 2)),
+        # The earlier build finished in our window and our own master did not.
+        (_OLD, (None, 1)),
+        (_OLD + _NEW[:-1], (None, 1)),
+        # A master from before the run id, or one that got none.
+        (_run("old", 0, ['{"x": 1}']) + _run("none", 0, ['{"x": 1}'], ""), (None, 1)),
+        # An id that only starts like ours.
+        (_run("old", 0, ['{"x": 1}'], "12-18001"), (None, 1)),
+        # ECS restarted our own master: the first complete run counts.
+        (_NEW + _run("again", 0, ['{"x": 3}'], "12-1800"), ({"x": 2}, 2)),
+        # Our own run failed without results, whatever the earlier one says.
+        (_OLD + _run("new", 64, [], "12-1800"), (None, 64)),
+    ],
+)
+def test_only_the_run_with_the_id_of_the_build_counts(events, expected):
+    assert extract_results.extract(events, "12-1800") == expected
+
+
+def test_helper_takes_the_run_id_from_the_command_line(tmp_path, capsys):
+    (tmp_path / "events.json").write_text(json.dumps({"events": _OLD + _NEW}))
+    paths = [str(tmp_path / n) for n in ("events.json", "results.json", "exit_code")]
+    assert extract_results.main(["--run-id", "12-1800", *paths]) == 0
+    assert (tmp_path / "exit_code").read_text() == "2\n"
+    assert json.loads((tmp_path / "results.json").read_text()) == {"x": 2}
+    assert extract_results.main(["--run-id", "13-1900", *paths]) == 1
+    assert "13-1900" in capsys.readouterr().err
+    assert (tmp_path / "exit_code").read_text() == "1\n"
+    # An unset variable in the pipeline must not match a master without an id.
+    with pytest.raises(SystemExit):
+        extract_results.main(["--run-id", "", *paths])
+
+
+@pytest.mark.parametrize("path", [_SINGLE, _MULTI], ids=["single", "multi"])
+def test_pipeline_waits_for_and_reads_only_its_own_run(path):
+    text = path.read_text()
+    assert 'env.PYWRKR_RUN_ID = "${env.BUILD_NUMBER}-${System.currentTimeMillis()}"' in text
+    assert re.search(r"run_id:\s+env\.PYWRKR_RUN_ID", text)
+
+    # The poll must end on the id of this build, not on any finished run.
+    marker = re.search(r'\.contains\("(---PYWRKR_RUN_ID=\$\{env\.PYWRKR_RUN_ID\}---)"\)', text)
+    assert marker
+    assert "contains('PYWRKR_JSON_END')" not in text
+    needle = marker.group(1).replace("${env.PYWRKR_RUN_ID}", "12-1800")
+    server_side = re.search(r"--filter-pattern ['\"](\w+)['\"]", text).group(1)
+
+    def finished(events):
+        return needle in "\t".join(e["message"] for e in events if server_side in e["message"])
+
+    assert not finished(_OLD)
+    assert not finished(_OLD + _NEW[:-1])
+    assert finished(_OLD + _NEW) and finished(_NEW + _OLD)
+
+    command = next(line for line in text.splitlines() if "extract_results.py" in line)
+    assert re.search(r'--run-id \\?"\\?\$PYWRKR_RUN_ID\\?" ', command)
+
+
+@pytest.mark.parametrize("module", _MODULES, ids=["single", "multi"])
+def test_run_id_reaches_the_master(module):
+    assert '{ name = "PYWRKR_RUN_ID", value = var.run_id }' in module.read_text()
+    root = module.parents[2]
+    chain = [root, module.parent] + (
+        [root / "modules" / "regional"] if "multi" in str(root) else []
+    )
+    for folder in chain:
+        assert 'variable "run_id" {' in (folder / "variables.tf").read_text()
+        text = (folder / "main.tf").read_text()
+        # Everything that passes one per-run setting on passes the id on too.
+        if folder != module.parent:
+            passed = re.findall(r"\bprom_remote_write\s*= var\.prom_remote_write", text)
+            assert len(re.findall(r"\brun_id\s*= var\.run_id\n", text)) == len(passed) > 0
 
 
 def test_helper_writes_a_failing_code_when_there_are_no_results(tmp_path):
@@ -107,12 +188,17 @@ def test_master_wrapper_logs_the_exit_code_before_the_results(module, tmp_path):
     script = "\n".join(lines).replace("/tmp/results.json", str(results))
     done = subprocess.run(
         ["sh", "-c", script, "sh"],
-        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "PYWRKR_RUN_ID": "12-1800"},
         capture_output=True,
         text=True,
     )
     assert done.returncode == 2
-    assert extract_results.extract(_events("a", *done.stdout.splitlines())) == ({"x": 1}, 2)
+    events = _events("a", *done.stdout.splitlines())
+    assert extract_results.extract(events) == ({"x": 1}, 2)
+    assert extract_results.extract(events, "12-1800") == ({"x": 1}, 2)
+    assert extract_results.extract(events, "11-1700") == (None, 1)
+    # The pipelines wait for this line, so nothing they need may come after it.
+    assert done.stdout.splitlines()[-1] == "---PYWRKR_RUN_ID=12-1800---"
 
 
 @pytest.mark.parametrize(

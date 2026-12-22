@@ -226,6 +226,17 @@ variable "confirm_production" {
   default     = "no"
 }
 
+variable "run_id" {
+  description = "Identifier of this run. The master prints it in its log after the results, so a pipeline can tell its own run from an earlier one. The Jenkins pipelines set a new one for each build."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]*$", var.run_id))
+    error_message = "run_id may hold only letters, digits, '_' and '-'."
+  }
+}
+
 variable "deny_private_targets" {
   description = "Make the master and worker tasks refuse to connect to non-public addresses (PYWRKR_DENY_PRIVATE_TARGETS), whatever DNS answers when the task runs. Jenkins sets false only when the TARGET_URL host is in INTERNAL_TARGET_HOSTS. An IMAGE_TAG older than the release with this setting ignores it."
   type        = bool
