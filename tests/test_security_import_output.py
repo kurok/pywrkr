@@ -1,5 +1,6 @@
 """Control characters from HAR and OpenAPI documents in messages (#500)."""
 
+import contextlib
 import json
 import logging
 import urllib.error
@@ -125,14 +126,12 @@ def test_openapi_report_is_neutralized(where, tmp_path, capsys):
     argv = ["openapi-import", str(spec_path), "-o", str(tmp_path / "out.json")]
     if where == "media":
         argv += ["--method", "POST"]
-    with mock.patch("sys.argv", ["pywrkr", *argv]):
-        try:
-            main_mod.main()
-        except SystemExit:
-            pass
-    err = capsys.readouterr().err
-    assert err.strip()
-    _assert_no_raw_control(err)
+    # Inspect the report whether the import returns normally or exits with an error.
+    with mock.patch("sys.argv", ["pywrkr", *argv]), contextlib.suppress(SystemExit):
+        main_mod.main()
+    captured = capsys.readouterr()
+    assert captured.err.strip()
+    _assert_no_raw_control(captured.err)
 
 
 def test_openapi_http_reason_is_neutralized(capsys):
