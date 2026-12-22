@@ -336,7 +336,9 @@ All users share one position in a data set. When every user has stopped, the run
 
 The `unique` check runs before the test. It needs one row per virtual user: `-u` users, or without
 `-u` the `-c` connections (10 by default), times the number of worker nodes. With `-n` below that
-number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows.
+number, `n` users are enough. With `-n` it also needs at least `ceil(n / steps)` rows. In a
+distributed run this is counted for each worker's share of `-n` and then added: `-c 1 -n 6` with
+2 steps needs 3 rows on one node, but 4 on two workers, because each worker's 3 requests need 2 rows.
 
 In a distributed run, the master sends the rows to the workers. `sequential` and `unique` rows are
 split into separate slices, one per worker.
@@ -411,6 +413,8 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
   needs `expect_message_contains`, and `header` rules always fail.
 - The step latency covers the handshake, the send and the wait for the expected message. `hold` is
   not included.
+- If the server closes the socket during `hold`, the step fails with `ws_closed_by_peer`, also when it
+  closes with a normal code such as 1000.
 - A failed `ws:` step ends the iteration. Error keys include `WSHandshake 404` with
   `ws_handshake_404`, `WSTimeout` and `WsExpect: no message containing '...'`.
 - `ws:` steps do not work with `--http2`.

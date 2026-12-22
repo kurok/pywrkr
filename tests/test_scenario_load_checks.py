@@ -47,6 +47,31 @@ def refused(capsys, path, *args):
     return capsys.readouterr().err
 
 
+@pytest.mark.parametrize("suffix", ["json", "yaml"])
+@pytest.mark.parametrize("value", [12, None, {"key": 1}, ["a"]])
+def test_invalid_header_value_is_a_step_usage_error(tmp_path, capsys, suffix, value):
+    import yaml
+
+    data = {"steps": [{"path": "/a"}, {"path": "/b", "headers": {"X-Count": value}}]}
+    path = tmp_path / f"scenario.{suffix}"
+    path.write_text(json.dumps(data) if suffix == "json" else yaml.safe_dump(data))
+    message = refused(capsys, str(path), "-n", "1")
+    assert "Step 1" in message and "headers" in message and "string" in message
+    assert "Traceback" not in message
+
+
+def test_yaml_header_names_must_be_strings(tmp_path, capsys):
+    path = tmp_path / "scenario.yaml"
+    path.write_text("steps:\n  - path: /\n    headers: {12: 'value'}\n")
+    assert "Step 0" in refused(capsys, str(path), "-n", "1")
+
+
+def test_quoted_header_stays_a_string(tmp_path):
+    path = tmp_path / "scenario.yaml"
+    path.write_text("steps:\n  - path: /\n    headers: {X-Count: '12'}\n")
+    assert load_scenario(str(path)).steps[0].headers == {"X-Count": "12"}
+
+
 # -- think_time ---------------------------------------------------------------
 
 BAD_THINK_TIMES = ["1", True, -1, -0.5, float("inf"), float("nan"), [1], {}]

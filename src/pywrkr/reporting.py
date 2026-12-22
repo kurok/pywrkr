@@ -42,6 +42,7 @@ from pywrkr.compare import (
     SCHEMA_VERSION,
     TAIL_PERCENTILE_MIN_SAMPLES,
     ResultsError,
+    _parse_metric_amount,
     compare_results,
     load_baseline,
     metric_unit,
@@ -398,7 +399,10 @@ def print_latency_histogram(
 
 def _nearest_rank_idx(percentile: float, n: int) -> int:
     """Return the nearest-rank index for *percentile* in a sorted list of length *n*."""
-    return min(int(math.ceil(percentile / 100 * n)) - 1, n - 1)
+    # All supported percentiles have at most two decimal places. Compute
+    # ceil(rank) - 1 in basis points so p99.9 of 1000 stays at index 998.
+    basis_points = round(percentile * 100)
+    return min((basis_points * n - 1) // 10_000, n - 1)
 
 
 def compute_percentiles(latencies: list[float]) -> list[tuple[float, float]]:
@@ -542,15 +546,11 @@ def parse_threshold(expr: str) -> "Threshold":
             f"Invalid operator '==' for {metric!r} in: {expr!r}. "
             "'==' applies to counts and error_rate; use <= or >="
         )
-    value = float(raw_value)
+    value = _parse_metric_amount(raw_value, unit)
     kind = metric_unit(metric)
 
     if kind == _SECONDS:
-        if unit == "ms":
-            value /= 1000.0
-        elif unit == "us":
-            value /= 1_000_000.0
-        elif unit == "%":
+        if unit == "%":
             raise ValueError(f"Invalid unit '%' for latency metric {metric!r} in: {expr!r}")
         elif unit is None:
             # A bare latency number is interpreted as seconds, which silently
@@ -564,7 +564,6 @@ def parse_threshold(expr: str) -> "Threshold":
                 raw_value,
                 raw_value,
             )
-        # else: unit == "s" -> already in seconds, nothing to convert
     elif kind == _PERCENT:
         # '%' is optional; value is always a percentage number
         if unit in ("ms", "s", "us"):
@@ -661,9 +660,8 @@ def _get_step_metric_value(
     Nothing is computed here. The step's block is built by :func:`step_block`
     (through :func:`build_step_stats`) and read by the same
     :func:`pywrkr.compare.step_metric_value` that evaluates a results file, so
-    the live gate and ``pywrkr summary`` agree by construction, rounding
-    included. *step_stats* lets a caller evaluating several thresholds build the
-    blocks once.
+    the live gate and ``pywrkr summary`` agree by construction. *step_stats*
+    lets a caller evaluating several thresholds build the blocks once.
     """
     if step_stats is None:
         step_stats = build_step_stats(stats, duration)
@@ -684,13 +682,13 @@ def _get_metric_value(
         if not stats.latencies:
             return None
         if metric == "avg_latency":
-            return sum(stats.latencies) / len(stats.latencies)
+            return statistics.mean(stats.latencies)
         return max(stats.latencies) if metric == "max_latency" else min(stats.latencies)
     if metric == "error_rate":
         # A rate over no requests is undefined, not zero.
         if stats.total_requests == 0:
             return None
-        return stats.errors / stats.total_requests * 100
+        return stats.errors * 100 / stats.total_requests
     if metric == "rps":
         return stats.total_requests / duration if duration > 0 else None
     if metric == "total_requests":
@@ -708,13 +706,12 @@ def _get_metric_value(
         # The results file stores round(duration, 3); gate on the same number.
         return round(duration, 3)
     if metric == "median_latency":
-        median = pct_map.get(50)
-        return None if median is None else round(median, 6)
+        return pct_map.get(50)
     if metric == "stdev_latency":
         finite = [x for x in stats.latencies if math.isfinite(x)]
         if not finite:
             return None
-        return round(statistics.stdev(finite), 6) if len(finite) > 1 else 0.0
+        return statistics.stdev(finite) if len(finite) > 1 else 0.0
     return None
 
 
@@ -729,9 +726,7 @@ def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
     if operator == ">=":
         return actual >= threshold
     if operator == "==":
-        # Absolute tolerance: error_rate is a float ratio (7/25*100 is
-        # 28.000000000000004), while counts are whole numbers and stay exact.
-        return math.isclose(actual, threshold, rel_tol=0.0, abs_tol=1e-9)
+        return actual == threshold
     return False
 
 
@@ -948,27 +943,27 @@ def step_block(samples: Sequence[float], errors: int, attempts: int, duration: f
     Latency fields come from the finite samples only and are left out when there
     are none (the step then reports "not measured" for a latency rule, not 0).
     Every percentile the vocabulary knows is written, with p99.9 and p99.99 only
-    when the sample count resolves them. Rounding happens here and nowhere else,
-    so a live threshold and one read back from the results file see one number.
+    when the sample count resolves them. Keep full precision for both live
+    and saved thresholds. Round only when displaying the metrics.
     """
     block: dict = {
         "count": attempts,
         "errors": errors,
-        "requests_per_sec": round(attempts / duration, 2) if duration > 0 else 0.0,
-        "error_rate": round(errors / attempts * 100, 8) if attempts > 0 else 0.0,
+        "requests_per_sec": attempts / duration if duration > 0 else 0.0,
+        "error_rate": errors * 100 / attempts if attempts > 0 else 0.0,
     }
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:
         return block
     pct_map = dict(compute_percentiles(finite))
-    block["min"] = round(min(finite), 6)
-    block["max"] = round(max(finite), 6)
-    block["mean"] = round(statistics.mean(finite), 6)
-    block["median"] = round(pct_map.get(50, statistics.median(finite)), 6)
+    block["min"] = min(finite)
+    block["max"] = max(finite)
+    block["mean"] = statistics.mean(finite)
+    block["median"] = pct_map.get(50, statistics.median(finite))
     for pct, value in pct_map.items():
-        block[f"p{pct:g}"] = round(value, 6)
+        block[f"p{pct:g}"] = value
     if len(finite) > 1:
-        block["stdev"] = round(statistics.stdev(finite), 6)
+        block["stdev"] = statistics.stdev(finite)
     return block
 
 
@@ -1069,10 +1064,14 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         mode = "duration"
     if config.scenario is not None:
         mode = f"scenario:{mode}"
+    # With -u, "connections" is the number of users, so -c has its own key. Files
+    # from before it lack the key, and a comparison skips what a file lacks.
+    pool = {} if config.users is None else {"pool_size": config.connections}
     return {
         "mode": mode,
         "connections": connections,
         "users": config.users,
+        **pool,
         "duration": config.duration,
         # The floor the run was gated on, so a stored result says why it failed.
         "fail_on_rate": getattr(config, "fail_on_rate", None),
@@ -1150,8 +1149,8 @@ def build_results_dict(
         "total_requests": stats.total_requests,
         "total_errors": stats.errors,
         "successful_requests": successful,
-        "requests_per_sec": round(rps, 2),
-        "successful_requests_per_sec": round(successful / duration if duration > 0 else 0, 2),
+        "requests_per_sec": rps,
+        "successful_requests_per_sec": successful / duration if duration > 0 else 0.0,
         "transfer_per_sec_bytes": round(transfer_rate, 2),
         "total_bytes": stats.total_bytes,
         # Which Content-Encoding the client decoded before counting, so a reader
@@ -1263,15 +1262,13 @@ def build_results_dict(
         # also use nearest-rank).
         median = pct_map.get(50, statistics.median(finite_latencies))
         result["latency"] = {
-            "min": round(min(finite_latencies), 6),
-            "max": round(max(finite_latencies), 6),
-            "mean": round(statistics.mean(finite_latencies), 6),
-            "median": round(median, 6),
-            "stdev": (
-                round(statistics.stdev(finite_latencies), 6) if len(finite_latencies) > 1 else 0
-            ),
+            "min": min(finite_latencies),
+            "max": max(finite_latencies),
+            "mean": statistics.mean(finite_latencies),
+            "median": median,
+            "stdev": statistics.stdev(finite_latencies) if len(finite_latencies) > 1 else 0,
         }
-        result["percentiles"] = {f"p{p}": round(v, 6) for p, v in pct_pairs}
+        result["percentiles"] = {f"p{p}": v for p, v in pct_pairs}
     # Per-step latency stats for scenario mode
     step_stats = build_step_stats(stats, duration)
     if step_stats:
@@ -1393,6 +1390,8 @@ def generate_html_report(
     )
 
     def cell(value: object) -> str:
+        if isinstance(value, float):
+            value = round(value, 6)  # the JSON file has the full precision
         # Nested dicts used to render as a Python repr, which is unreadable
         # and, unescaped, just as injectable.
         text = json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
@@ -2880,7 +2879,9 @@ def _compare_with_baseline(
         return EXIT_FAILED
     baseline, sources = preloaded.baseline, preloaded.sources
 
-    report = compare_results(baseline, results, config.fail_on, sources)
+    report = compare_results(
+        baseline, results, config.fail_on, sources, strict_config=config.strict_config
+    )
     render_report(report, config.compare_format, file=out)
 
     if report.config_warnings and config.strict_config:
@@ -2888,7 +2889,6 @@ def _compare_with_baseline(
             "\n  ERROR: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        return EXIT_FAILED
     return report.exit_code
 
 

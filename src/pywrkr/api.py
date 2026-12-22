@@ -299,14 +299,15 @@ class Result:
     def exit_code(self) -> int:
         """The exit code the CLI would use for this result.
 
-        Precedence 2 (threshold breached) > 1 (every request failed or a worker
-        crashed) > 4 (only the metrics export failed) > 0. The CLI's 3 (baseline
-        regression) is not computed by the library. See
+        Precedence 2 (threshold breached) > 1 (every request failed, a worker
+        crashed or the rate floor failed) > 4 (only the metrics export failed)
+        > 0. The library does not compute baseline regressions (code 3). See
         :func:`pywrkr.exit_codes.combine_exit_codes`.
         """
+        floor_failed = (self._data.get("rate_verdict") or {}).get("floor_failed", False)
         return combine_exit_codes(
             EXIT_OK if self.passed else EXIT_THRESHOLD,
-            EXIT_FAILED if self.all_failed or self.crashed_workers else EXIT_OK,
+            EXIT_FAILED if self.all_failed or self.crashed_workers or floor_failed else EXIT_OK,
             EXIT_EXPORT_FAILED if self.export_errors else EXIT_OK,
         )
 
@@ -358,6 +359,8 @@ def _check_load_options(config: BenchmarkConfig) -> None:
         raise ValueError(
             f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
         )
+    if config.users is not None and config.num_requests is not None:
+        raise ValueError("users cannot be combined with num_requests")
     if config.duration is None and config.num_requests is None and config.users is None:
         raise ValueError("Set duration or num_requests: nothing would end the run")
 
