@@ -190,7 +190,19 @@ runs:
         # Stage beside the final destination so publishing is an atomic rename.
         PUBLISHED_RESULTS="$RESULTS_FILE"
         DESTINATION=$("$PYWRKR_PY" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PUBLISHED_RESULTS")
-        STAGED_DIR=$(mktemp -d "$(dirname -- "$DESTINATION")/.pywrkr-results.XXXXXXXXXX")
+        DESTINATION_DIR=$(dirname -- "$DESTINATION")
+        if [ ! -d "$DESTINATION_DIR" ]; then
+          echo "::error::The folder of the results-file input does not exist: $PUBLISHED_RESULTS. Create it before this step."
+          exit 64
+        fi
+        if ! STAGED_DIR=$(mktemp -d "$DESTINATION_DIR/.pywrkr-results.XXXXXXXXXX" 2>/dev/null); then
+          # The folder takes no new files, but an existing file can be overwritten.
+          if [ ! -f "$DESTINATION" ] || [ ! -w "$DESTINATION" ]; then
+            echo "::error::Cannot write the results-file input: $PUBLISHED_RESULTS. Its folder is not writable."
+            exit 64
+          fi
+          STAGED_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pywrkr-results.XXXXXXXXXX")
+        fi
         trap 'rm -rf -- "$STAGED_DIR"' EXIT
         RESULTS_FILE="$STAGED_DIR/results.json"
         CMD=("$PYWRKR_BIN")
@@ -240,7 +252,27 @@ runs:
           echo "::error::pywrkr exited $RC with invalid JSON results"
           exit 1
         fi
-        "$PYWRKR_PY" -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$RESULTS_FILE" "$DESTINATION"
+        # Copy only when a rename is not possible (read-only folder, other device).
+        if ! "$PYWRKR_PY" - "$RESULTS_FILE" "$DESTINATION" <<'PY'
+        import os
+        import shutil
+        import sys
+
+        staged, destination = sys.argv[1:]
+        try:
+            os.replace(staged, destination)
+        except OSError:
+            try:
+                shutil.copyfile(staged, destination)
+            except OSError as exc:
+                sys.exit(f"{type(exc).__name__}: {exc.strerror}")
+        PY
+        then
+          echo "::error::Could not write the results to $PUBLISHED_RESULTS"
+          exit 1
+        fi
+        # pywrkr printed the staged path, which is gone after this step.
+        echo "JSON results published to: $PUBLISHED_RESULTS"
         echo "results-file=$PUBLISHED_RESULTS" >> "$GITHUB_OUTPUT"
         echo "run-exit-code=$RC" >> "$GITHUB_OUTPUT"
 

@@ -106,8 +106,10 @@ def main() -> int:
     save_baseline = os.environ.get("SAVE_BASELINE", "") or save_baseline
     results_file = os.environ.get("RESULTS_FILE", "")
     error = validate_baseline_paths(os.environ.get("BASELINE", ""), save_baseline, results_file)
-    if error is None and baseline:
-        error = validate_baseline_paths(baseline, save_baseline, results_file)
+    # pywrkr reads a --baseline from `args` before it writes anything, so a glob
+    # that matches an output is fine there. Only the same file is refused.
+    if error is None and baseline and results_file and _same_file(baseline, results_file):
+        error = "--baseline in args and results-file name the same file. Use different files."
     if error:
         print(f"::error::{error}")
         return 64
