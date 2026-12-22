@@ -19,11 +19,14 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Iterable, Mapping, MutableMapping
 from contextvars import ContextVar
+from typing import TYPE_CHECKING
 
 import aiohttp
+from aiohttp.client_reqrep import ClientRequest
 from aiohttp.http import SERVER_SOFTWARE
 
-from pywrkr.config import WorkerStats
+if TYPE_CHECKING:
+    from pywrkr.config import WorkerStats
 
 # Never removed: Cookie (the library decides), and what frames the request and
 # the WebSocket handshake. Content-Type describes a body that 307/308 sends again.
@@ -40,10 +43,10 @@ _KEPT = frozenset(
     }
 )
 
-# Restored when a custom value for one of these is removed.
+# Restored when a custom value for one of these is removed: the values aiohttp
+# itself sends, which depend on the codecs installed.
 _AIOHTTP_DEFAULTS = {
-    "accept": "*/*",
-    "accept-encoding": "gzip, deflate",
+    **{name.lower(): value for name, value in ClientRequest.DEFAULT_HEADERS.items()},
     "user-agent": SERVER_SOFTWARE,
 }
 

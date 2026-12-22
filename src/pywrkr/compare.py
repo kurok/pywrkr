@@ -602,6 +602,7 @@ _AVERAGED_KEYS = (
     "content_length_errors",
     "extract_failures",
     "template_errors",
+    "redirect_headers_withheld",
     "latency",
     "percentiles",
     "step_stats",
