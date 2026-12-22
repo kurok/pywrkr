@@ -9,7 +9,12 @@ from dataclasses import replace
 from pywrkr.backends import check_ca_bundle
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
-from pywrkr.multi_baseline import check_multi_url_baseline, run_multi_baseline_gate
+from pywrkr.multi_baseline import (
+    _save_skip_reason,
+    check_multi_url_baseline,
+    run_multi_baseline_gate,
+    save_multi_url_baseline,
+)
 from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import (
     OutputWriteError,
@@ -253,8 +258,12 @@ async def _run_multi_url(
     # Print comparison summary
     print_multi_url_summary(results, interrupted=interrupted)
 
+    # Judge save eligibility on the benchmark's results before applying the gate.
+    save_baseline = bool(results and base_config.save_baseline)
+    skip_reason = _save_skip_reason(results, interrupted) if save_baseline else None
+
     # Before --json, so the recorded exit codes include the gate's verdict.
-    if results and (base_config.baseline or base_config.save_baseline):
+    if results and base_config.baseline:
         run_multi_baseline_gate(results, url_entries, base_config, interrupted)
 
     # JSON output
@@ -268,5 +277,8 @@ async def _run_multi_url(
                 result=results,
             ) from exc
         logger.info("  JSON results written to: %s", base_config.json_output)
+
+    if save_baseline:
+        save_multi_url_baseline(results, base_config, interrupted, skip_reason)
 
     return results

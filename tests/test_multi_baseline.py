@@ -33,7 +33,7 @@ from pywrkr.multi_baseline import (
     endpoint_key,
     load_multi_baseline,
     render_multi_report,
-    run_multi_baseline_gate,
+    save_multi_url_baseline,
 )
 from pywrkr.multi_url import MultiUrlResult, UrlEntry, run_multi_url
 from pywrkr.reporting import build_multi_url_json
@@ -544,7 +544,7 @@ def test_unwritable_baseline_exits_1(tmp_path: Path) -> None:
     config = BenchmarkConfig(url="http://h/", save_baseline=str(tmp_path), duration=1.0)
     err = io.StringIO()
     with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+        save_multi_url_baseline(results, config, interrupted=False, skip_reason=None)
     assert results[0].exit_code == 1
     assert "could not write baseline" in err.getvalue()
 
@@ -558,7 +558,7 @@ def test_non_finite_number_leaves_existing_baseline_identical(tmp_path: Path) ->
     err = io.StringIO()
     broken = patch("pywrkr.multi_baseline.build_multi_url_json", return_value={"x": float("nan")})
     with broken, patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+        save_multi_url_baseline(results, config, interrupted=False, skip_reason=None)
     assert path.read_bytes() == before
     assert results[0].exit_code == 1
     assert "could not write baseline" in err.getvalue()
@@ -569,7 +569,7 @@ def _gate_save(path: str, results=None) -> tuple[list[MultiUrlResult], str]:
     config = BenchmarkConfig(url="http://h/", save_baseline=path, duration=1.0)
     out = io.StringIO()
     with patch("sys.stdout", out), patch("sys.stderr", io.StringIO()):
-        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+        save_multi_url_baseline(results, config, interrupted=False, skip_reason=None)
     return results, out.getvalue()
 
 
@@ -604,7 +604,7 @@ def test_saved_file_mode_follows_umask_like_other_outputs(tmp_path: Path) -> Non
     results = [_result("http://h/a")]
     config = BenchmarkConfig(url="http://h/", save_baseline=str(path), duration=1.0)
     with patch("sys.stdout", io.StringIO()):
-        run_multi_baseline_gate(results, [UrlEntry("http://h/a")], config, interrupted=False)
+        save_multi_url_baseline(results, config, interrupted=False, skip_reason=None)
     umask = os.umask(0)
     os.umask(umask)
     assert path.stat().st_mode & 0o777 == 0o666 & ~umask
@@ -785,3 +785,53 @@ def test_nan_in_one_endpoint_fails_only_that_endpoint(target: Target, tmp_path: 
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert "[UNKNOWN] error_rate" in proc.stdout
     assert [e["exit_code"] for e in json.loads(out.read_text())["endpoints"]] == [3, 0]
+
+
+class TestBaselineWriteOrder:
+    def test_json_write_failure_preserves_existing_baseline(self, target, tmp_path):
+        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+        baseline = tmp_path / "baseline.json"
+        baseline.write_bytes(b"prior baseline")
+        report_dir = tmp_path / "report-dir"
+        report_dir.mkdir()
+
+        proc = cli(
+            "--url-file",
+            urls,
+            "-n",
+            "1",
+            "--save-baseline",
+            str(baseline),
+            "--json",
+            str(report_dir),
+        )
+
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert target.hits == {"/a": 1, "/b": 1}
+        assert "JSON results" in proc.stderr
+        assert baseline.read_bytes() == b"prior baseline"
+        assert "Baseline written to:" not in proc.stdout
+
+    def test_comparison_verdict_reaches_both_outputs(self, tmp_path, saved):
+        baseline, lines = saved
+        skew_p95(baseline, {"/a": HUGE_P95, "/b": TINY_P95, "/c": HUGE_P95})
+        new = tmp_path / "new-baseline.json"
+        report = tmp_path / "report.json"
+
+        proc = run_multi(
+            urls_file(tmp_path, lines),
+            "--baseline",
+            str(baseline),
+            "--fail-on",
+            REGRESS_RULE,
+            "--save-baseline",
+            str(new),
+            "--json",
+            str(report),
+        )
+
+        assert proc.returncode == 3, proc.stdout + proc.stderr
+        result = json.loads(report.read_text())
+        assert [endpoint["exit_code"] for endpoint in result["endpoints"]] == [0, 3, 0]
+        assert result["exit_code"] == 3
+        assert json.loads(new.read_text()) == result

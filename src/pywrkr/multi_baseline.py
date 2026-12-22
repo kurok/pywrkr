@@ -382,43 +382,41 @@ def run_multi_baseline_gate(
     interrupted: bool,
     file: "TextIO | None" = None,
 ) -> None:
-    """Apply ``--baseline`` per endpoint, then write ``--save-baseline``.
-
-    The results' ``exit_code`` is updated in place with each gate code, so the
-    combined summary file and the process exit code carry the gate's verdict.
-
-    A baseline file is only replaced by a run that completed: not when it was
-    interrupted and not when an endpoint failed (see :func:`_save_skip_reason`).
-    """
-    if not results or not (config.baseline or config.save_baseline):
-        return
+    """Compare against the baseline and record per-endpoint verdicts in place."""
     out = file if file is not None else sys.stdout
-    # Judged first: the gate's codes below must not change the decision.
-    skip_reason = _save_skip_reason(results, interrupted)
 
-    if config.baseline:
-        try:
-            baseline_doc = load_multi_baseline(config.baseline)
-        except ResultsError as exc:
-            print(f"\n  ERROR: {exc}", file=sys.stderr)
-            _fail(results, everything=True)
-        else:
-            current = build_multi_url_json(results, interrupted=interrupted, config=config)
-            comparison = compare_multi_results(
-                baseline_doc,
-                current,
-                _entry_keys(entries),
-                config.fail_on,
-                [config.baseline],
-                config.strict_config,
-            )
-            render_multi_report(comparison, config.compare_format, out)
-            _announce(comparison)
-            for r, code in zip(results, comparison.result_codes):
-                r.exit_code = combine_exit_codes(r.exit_code, code)
-            if comparison.removed_code:
-                _fail(results, everything=False)
+    if not config.baseline:
+        return
+    try:
+        baseline_doc = load_multi_baseline(config.baseline)
+    except ResultsError as exc:
+        print(f"\n  ERROR: {exc}", file=sys.stderr)
+        _fail(results, everything=True)
+    else:
+        current = build_multi_url_json(results, interrupted=interrupted, config=config)
+        comparison = compare_multi_results(
+            baseline_doc,
+            current,
+            _entry_keys(entries),
+            config.fail_on,
+            [config.baseline],
+            config.strict_config,
+        )
+        render_multi_report(comparison, config.compare_format, out)
+        _announce(comparison)
+        for r, code in zip(results, comparison.result_codes):
+            r.exit_code = combine_exit_codes(r.exit_code, code)
+        if comparison.removed_code:
+            _fail(results, everything=False)
 
+
+def save_multi_url_baseline(
+    results: list[MultiUrlResult],
+    config: BenchmarkConfig,
+    interrupted: bool,
+    skip_reason: "str | None",
+) -> None:
+    """Save a completed run once all its required reports have been written."""
     if not config.save_baseline:
         return
     if skip_reason is not None:
@@ -431,7 +429,7 @@ def run_multi_baseline_gate(
         print(f"\n  ERROR: could not write baseline: {exc}", file=sys.stderr)
         _fail(results, everything=False)
         return
-    print(f"\n  Baseline written to: {config.save_baseline}", file=out)
+    print(f"\n  Baseline written to: {config.save_baseline}")
 
 
 def _announce(comparison: MultiComparison) -> None:
