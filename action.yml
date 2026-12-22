@@ -175,6 +175,7 @@ runs:
         RESULTS_FILE: ${{ inputs.results-file }}
         SAVE_BASELINE: ${{ inputs.save-baseline }}
         HTML_REPORT: ${{ inputs.html-report }}
+        SUMMARY_FILE: ${{ inputs.summary-file }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -300,12 +301,11 @@ runs:
         while IFS= read -r line; do
           if [ -n "${line//[[:space:]]/}" ]; then CMD+=(--threshold "$line"); fi
         done <<< "$THRESHOLDS"
-        if [ -n "$BASELINE" ]; then
-          CMD+=(--baseline "$BASELINE")
-          while IFS= read -r line; do
-            if [ -n "${line//[[:space:]]/}" ]; then CMD+=(--fail-on "$line"); fi
-          done <<< "$FAIL_ON"
-        fi
+        if [ -n "${BASELINE:-}" ]; then CMD+=(--baseline "$BASELINE"); fi
+        # Forward the rule even without a baseline so summary reports a usage error.
+        while IFS= read -r line; do
+          if [ -n "${line//[[:space:]]/}" ]; then CMD+=(--fail-on "$line"); fi
+        done <<< "$FAIL_ON"
 
         # pywrkr does not create the folder of --output. A failure here is left
         # for pywrkr, and then for the Verdict step, to report.

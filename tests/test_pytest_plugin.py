@@ -80,9 +80,10 @@ class TestResolveTarget(unittest.TestCase):
 
 class TestJsonFilename(unittest.TestCase):
     def test_a_node_id_becomes_a_safe_filename(self):
-        self.assertEqual(
-            json_filename("tests/test_perf.py::test_health"), "tests-test_perf.py-test_health.json"
-        )
+        nodeid = "tests/test_perf.py::test_health"
+        name = json_filename(nodeid)
+        self.assertRegex(name, r"^tests-test_perf[.]py-test_health-[0-9a-f]{16}[.]json$")
+        self.assertEqual(name, json_filename(nodeid))
 
     def test_parametrised_ids_stay_distinct(self):
         a = json_filename("t.py::test_x[1-a]")
@@ -95,7 +96,19 @@ class TestJsonFilename(unittest.TestCase):
         self.assertNotIn("\\", name)
 
     def test_an_empty_id_still_produces_a_name(self):
-        self.assertEqual(json_filename("///"), "benchmark.json")
+        self.assertRegex(json_filename("///"), r"^benchmark-[0-9a-f]{16}[.]json$")
+
+
+def test_json_artifacts_distinguish_colliding_ids_and_keep_last_call(tmp_path):
+    from pytest_pywrkr import PywrkrPlugin
+
+    plugin = PywrkrPlugin(None)
+    for case, requests in [("a/b", 1), ("a-b", 2), ("a/b", 3)]:
+        nodeid = f"tests/test_perf.py::test_health[{case}]"
+        plugin._write_json(str(tmp_path), nodeid, make_result(data={"total_requests": requests}))
+    files = list(tmp_path.glob("*.json"))
+    assert sorted(json.loads(f.read_text())["total_requests"] for f in files) == [2, 3]
+    assert len(json_filename("t.py::test_long[" + "a" * 300 + "]")) <= 255
 
 
 class TestFormatSummary(unittest.TestCase):
@@ -164,6 +177,20 @@ class TestFormatSummary(unittest.TestCase):
 
     def test_the_record_name_drops_the_file_path(self):
         self.assertEqual(record("test_health").name, "test_health")
+
+
+@pytest.mark.parametrize("workers", [0, 1, 2])
+def test_xdist_opt_in_is_consistent_across_processes(pytester, workers):
+    pytester.makepyfile("def test_normal(): pass")
+    result = pytester.runpytest_subprocess(
+        "--pywrkr-run", "-n", str(workers), "--max-worker-restart=0"
+    )
+    if workers > 1:
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+        result.stderr.fnmatch_lines(["*cannot be combined with pytest-xdist*"])
+    else:
+        result.assert_outcomes(passed=1)
+    assert "node down" not in result.stdout.str()
 
 
 class TestXdistDetection(unittest.TestCase):
@@ -711,3 +738,32 @@ class TestPercentilesAccessor(unittest.TestCase):
         pct = Percentiles({})
         self.assertEqual((pct.p50, pct.p95, pct.p99), (0.0, 0.0, 0.0))
         self.assertEqual(format_summary([record(data={"percentiles": {}})])[2].count("0.00ms"), 3)
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_dynamic_fixture_lookup_requires_opt_in(pytester, opt_in):
+    pytester.makepyfile(
+        """
+        from pathlib import Path
+        from pywrkr.api import Result
+        from pywrkr.config import WorkerStats
+
+        def test_dynamic(request, monkeypatch):
+            def run(target, **kwargs):
+                with Path("calls").open("a") as calls:
+                    print(target, file=calls)
+                return Result(_data={"total_requests": 1, "total_errors": 0},
+                              stats=WorkerStats(), thresholds=())
+
+            monkeypatch.setattr("pywrkr.api.run", run)
+            request.getfixturevalue("pywrkr_bench")("http://localhost/")
+        """
+    )
+    result = pytester.runpytest(*(["--pywrkr-run"] if opt_in else []))
+    calls = pytester.path / "calls"
+    if opt_in:
+        result.assert_outcomes(passed=1)
+        assert calls.read_text().splitlines() == ["http://localhost/"]
+    else:
+        result.assert_outcomes(skipped=1)
+        assert not calls.exists()

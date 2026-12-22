@@ -7,6 +7,7 @@ import bisect
 import csv
 import math
 import time
+from collections.abc import Iterable
 
 # ---------------------------------------------------------------------------
 # Traffic profiles -- advanced traffic shaping
@@ -61,10 +62,8 @@ class TrafficProfile:
     ) -> float:
         """Mean rate over the first *window* seconds of a run of *duration*.
 
-        The rate is integrated with the midpoint rule on *steps* slices, which
-        is exact for a linear segment and off by well under a tenth of a percent
-        across the jumps of the stepped profiles. Profiles with periodic jumps
-        override this with a closed form.
+        Smooth profiles use the midpoint rule on *steps* slices. Profiles with
+        jumps can instead integrate each segment or use a closed form.
         """
         if window <= 0:
             return self.rate_at(0.0, duration, base_rate)
@@ -72,6 +71,22 @@ class TrafficProfile:
         for i in range(steps):
             total += self.rate_at((i + 0.5) * window / steps, duration, base_rate)
         return total / steps
+
+    def _average_segments(
+        self, window: float, duration: float, base_rate: float, edges: Iterable[float]
+    ) -> float:
+        """Integrate linear segments at their midpoints, away from either jump."""
+        if window <= 0:
+            return self.rate_at(0.0, duration, base_rate)
+        total = left = 0.0
+        for right in edges:
+            if right >= window:
+                break
+            if right > left:  # ignore duplicate timestamps and points before t=0
+                total += (right - left) * self.rate_at((left + right) / 2, duration, base_rate)
+                left = right
+        total += (window - left) * self.rate_at((left + window) / 2, duration, base_rate)
+        return total / window
 
 
 _EDGE_EPS = 1e-9
@@ -161,6 +176,13 @@ class StepProfile(TrafficProfile):
             return None
         nxt = _next_multiple(elapsed, duration / len(self.levels))
         return nxt if nxt < duration - _EDGE_EPS else None
+
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        n = len(self.levels)
+        edges = (duration * (i / n) for i in range(1, n))
+        return self._average_segments(window, duration, base_rate, edges)
 
     def describe(self) -> str:
         return f"step (levels={','.join(f'{lv:.0f}' for lv in self.levels)})"
@@ -506,6 +528,11 @@ class CsvProfile(TrafficProfile):
         i = bisect.bisect_right(self._times, elapsed + _EDGE_EPS)
         return self._times[i] if i < len(self._times) else None
 
+    def average_rate(
+        self, window: float, duration: float, base_rate: float, steps: int = 10_000
+    ) -> float:
+        return self._average_segments(window, duration, base_rate, self._times)
+
     def describe(self) -> str:
         mode = "multiplier" if self._is_multiplier else "absolute RPS"
         count = len(self._times)
@@ -615,8 +642,10 @@ class RateLimiter:
         ramp_duration: float | None = None,
         traffic_profile: TrafficProfile | None = None,
         duration: float | None = None,
+        phase: float = 0.0,
     ):
         self.start_rate = rate
+        self._phase = phase
         self.end_rate = end_rate
         self.ramp_duration = ramp_duration
         self.traffic_profile = traffic_profile
@@ -637,6 +666,7 @@ class RateLimiter:
         #: non-zero means the caller (the client) could not keep to the schedule.
         self._max_late: float = 0.0
         self.waits: int = 0  # how many times we actually slept
+        self.exhausted = False  # no more slots in the measurement window
 
     def _current_rate(self, now: float) -> float:
         """Return the target RPS at the given monotonic time.
@@ -670,8 +700,12 @@ class RateLimiter:
         still visible.
         """
         first, last = self._first_release, self._last_release
-        if first is None or last is None or self._last_interval <= 0:
+        if first is None or last is None:
             return None
+        if self._last_interval <= 0:
+            # The immediate first release reserves no gap, but still occupies
+            # one slot of a fixed-rate request budget.
+            return 1.0 / self.start_rate if self._is_flat() and self.start_rate > 0 else None
         if self._start_time is None:  # pragma: no cover - set with the first release
             return None
         scheduled = (self._last_time - self._start_time) + self._last_interval
@@ -743,14 +777,19 @@ class RateLimiter:
         if deadline is not None and now >= deadline:
             return False
         flat = self._is_flat()
-        if self._start_time is None:
+        first = self._start_time is None
+        if first:
             self._start_time = now
             self._last_time = now
             # The first request of a flat run goes out at once. A shaped run
             # does too, unless its curve is at 0 right now: then it takes its
             # slot like any other, so a profile that starts at 0 sends nothing
             # at t=0.
-            if flat or self._current_rate(now) > 0:
+            if flat and self._phase and self.start_rate > 0:
+                # Shard i starts i cluster slots later. Reserve its first slot
+                # below, before sleeping, just like any subsequent slot.
+                self._start_time = self._last_time = now + self._phase / self.start_rate
+            elif flat or self._current_rate(now) > 0:
                 self._note_release()
                 return True
 
@@ -762,8 +801,9 @@ class RateLimiter:
                 self._note_release()
                 return True
             interval = 1.0 / rate
-            target = self._last_time + interval
+            target = self._last_time if first else self._last_time + interval
             if deadline is not None and target >= deadline:
+                self.exhausted = True
                 return False
         else:
             # One slot is the point on the curve at which exactly one more
@@ -775,6 +815,7 @@ class RateLimiter:
             # None: the curve gives no further slot before the deadline or the
             # end of the run (a zero tail). Refuse without reserving.
             if found is None or (deadline is not None and found >= deadline):
+                self.exhausted = True
                 return False
             target = found
             interval = max(target - self._last_time, 0.0)
@@ -863,6 +904,11 @@ class RateLimiter:
             cut = nb is not None and nb < end
             if cut:
                 end = nb  # type: ignore[assignment]
+            # An elapsed breakpoint can round back to t on the absolute clock.
+            # Cross it by one representable tick before looking up the next phase.
+            if end <= t:
+                t = math.nextafter(t, limit)
+                continue
             if end > limit:
                 end = limit
                 cut = True

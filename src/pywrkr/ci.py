@@ -13,6 +13,7 @@ never disagree about what ``p95`` means.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import urllib.error
 from contextlib import suppress
@@ -23,6 +24,7 @@ from pywrkr.compare import (
     _PERCENT,
     _RATE,
     _SECONDS,
+    SCHEMA_VERSION,
     ComparisonReport,
     config_value,
     format_value,
@@ -123,6 +125,19 @@ def _endpoint_label(index: int, endpoint: dict) -> str:
     return " ".join(str(part) for part in parts if part)
 
 
+def _validate_run_fields(result: dict, label: str) -> None:
+    """Check counters and metric blocks shared by single runs and endpoints."""
+    for name in _SUMMED_METRICS:
+        if name != "total_requests" and name not in result:
+            continue
+        count = metric_value(result, name)
+        if count is None or count < 0 or not count.is_integer():
+            raise ValueError(f"{label}: expected a non-negative integer for {name}")
+    for name in ("latency", "percentiles"):
+        if name in result and not isinstance(result[name], dict):
+            raise ValueError(f"{label}: expected a JSON object for {name}")
+
+
 def endpoint_outcomes(
     results: dict, thresholds: "Iterable[Threshold] | None"
 ) -> "list[tuple[str, list[ThresholdOutcome]]]":
@@ -147,17 +162,7 @@ def endpoint_outcomes(
         malformed = malformed_result_field(endpoint)
         if malformed is not None:
             raise ValueError(f"endpoint #{index}: has a malformed {malformed!r}")
-        # Like a single-run result, each endpoint needs a request count.
-        # Older reports may omit the other counters and latency blocks.
-        for name in _SUMMED_METRICS:
-            if name != "total_requests" and name not in endpoint:
-                continue
-            count = metric_value(endpoint, name)
-            if count is None or count < 0 or not count.is_integer():
-                raise ValueError(f"endpoint #{index}: expected a non-negative integer for {name}")
-        for name in ("latency", "percentiles"):
-            if name in endpoint and not isinstance(endpoint[name], dict):
-                raise ValueError(f"endpoint #{index}: expected a JSON object for {name}")
+        _validate_run_fields(endpoint, f"endpoint #{index}")
         rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 
@@ -591,15 +596,61 @@ def _verdict_line(
     return "_No thresholds or baseline configured — reporting only._"
 
 
+def _validate_autofind(data: dict, path: str) -> None:
+    """Validate ramp values before rendering Markdown or publishing outputs."""
+    steps = data["steps"]
+    if not isinstance(steps, list):
+        raise ValueError(f"{path}: steps must be an array")
+    maximum = data["max_sustainable_users"]
+    if maximum is not None and (type(maximum) is not int or maximum < 1):
+        raise ValueError(f"{path}: max_sustainable_users must be a positive integer or null")
+    if "interrupted" in data and not isinstance(data["interrupted"], bool):
+        raise ValueError(f"{path}: interrupted must be a boolean")
+    if "config" in data and not isinstance(data["config"], dict):
+        raise ValueError(f"{path}: config must be an object")
+    passed = set()
+    for index, step in enumerate(steps):
+        label = f"{path}: steps[{index}]"
+        if not isinstance(step, dict):
+            raise ValueError(f"{label} must be an object")
+        for name in ("users", "total_requests", "total_errors", "latency_samples"):
+            if name in ("total_errors", "latency_samples") and name not in step:
+                continue
+            value = step.get(name)
+            if type(value) is not int or value < (1 if name == "users" else 0):
+                raise ValueError(f"{label}: invalid {name} count")
+        for name in ("passed", "interrupted", "measured"):
+            if name == "passed" or name in step:
+                if not isinstance(step.get(name), bool):
+                    raise ValueError(f"{label}: {name} must be a boolean")
+        for name in ("p50", "p95", "p99", "rps", "error_rate"):
+            value = step.get(name)
+            if value is None:
+                continue
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{label}: invalid {name} measurement")
+        if step["passed"] and not step.get("interrupted") and step.get("measured", True):
+            passed.add(step["users"])
+    if maximum is not None and (maximum not in passed or data.get("interrupted")):
+        raise ValueError(f"{path}: max_sustainable_users must identify a passing step")
+
+
 def load_results(path: str) -> dict:
     """Read a results file written by ``--json``."""
     with open(path, "r", encoding="utf-8") as handle:
         data: Any = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if type(version) is not int or not 1 <= version <= SCHEMA_VERSION:
+        raise ValueError(f"{path}: unsupported schema_version {version!r}")
+    if data.get("mode") != "multi_url" and not is_autofind_result(data):
+        _validate_run_fields(data, path)
     malformed = malformed_result_field(data)
     if malformed is not None:
         raise ValueError(f"{path}: has a malformed {malformed!r}")
+    if is_autofind_result(data):
+        _validate_autofind(data, path)
     return data
 
 

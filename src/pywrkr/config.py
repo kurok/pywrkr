@@ -332,7 +332,7 @@ def check_think_time(value: object, where: str) -> None:
 
 
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
-    """Refuse a scenario step whose path or ``ws`` URL pywrkr will not use.
+    """Refuse an empty scenario or steps that pywrkr cannot use.
 
     Shared by a distributed worker (a config from its master) and the library
     API. A path that starts with ``${`` is only known once rendered and is
@@ -340,7 +340,8 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     check. Does nothing when *config* has no scenario.
 
     Raises:
-        ValueError: A step path is not a string, a ``ws`` step names a different
+        ValueError: The scenario is empty, a step path is not a string, a
+            ``ws`` step names a different
             path, a path has a bad scheme or a whitespace or control character,
             or a literal HTTP step path does not start with ``/``, ``?`` or
             ``#`` (it would change the target host). Also: a ``think_time`` that
@@ -349,6 +350,8 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     """
     if config.scenario is None:
         return
+    if not config.scenario.steps:
+        raise ValueError(f"Scenario{context} must contain at least one step")
     check_think_time(config.scenario.think_time, f"Scenario{context}")
     for i, step in enumerate(config.scenario.steps, 1):
         if not isinstance(step.path, str):
@@ -793,8 +796,9 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             merged.step_requests[k] += count
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     # Nodes send in parallel, so the cluster's send span is the longest of them.
-    # One node without a span leaves the cluster's unknown, never understated.
-    spans = [ws.rate_span for ws in all_stats]
+    # A non-empty node without a span leaves the cluster's unknown. An empty
+    # shard (e.g. fewer requests than nodes) had no releases to measure.
+    spans = [ws.rate_span for ws in all_stats if ws.total_requests]
     if spans and all(sp is not None for sp in spans):
         merged.rate_span = max(sp for sp in spans if sp is not None)
     merged.latencies = merge_reservoirs([ws.latencies for ws in all_stats], lat_capacity)
@@ -1084,6 +1088,7 @@ class BenchmarkConfig:
     #: Nodes whose absolute traffic-profile levels add up to the cluster rate;
     #: set by a distributed master on its report config, 1 for a single run.
     rate_nodes: int = 1
+    _rate_phase: float = 0.0  # Fraction of a local interval before this shard starts.
     # Scenario mode
     scenario: "Scenario | None" = None
     # Latency breakdown mode
@@ -1337,7 +1342,9 @@ def _parse_choice(data: dict, key: str, choices: tuple[str, ...]) -> str:
     return value
 
 
-def parse_data_spec(raw: object, base_dir: str) -> "dict[str, Feeder]":
+def parse_data_spec(
+    raw: object, base_dir: str, *, skip_data: frozenset[str] = frozenset()
+) -> "dict[str, Feeder]":
     """Load the scenario's ``data`` block into feeders.
 
     Each entry names a data set and gives its ``file`` plus an optional
@@ -1357,6 +1364,8 @@ def parse_data_spec(raw: object, base_dir: str) -> "dict[str, Feeder]":
 
     feeders: dict[str, Feeder] = {}
     for name, spec in raw.items():
+        if name in skip_data:
+            continue
         if not isinstance(spec, dict):
             raise ValueError(
                 f"Scenario data {name!r} must be an object like "
@@ -1518,17 +1527,12 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
         )
 
     hold = step_data.get("hold")
-    if hold is not None and isinstance(hold, str):
+    # Numeric zero disables the hold. All other durations use the same
+    # finite, positive bounds as assert_max_latency.
+    if hold is not None and (isinstance(hold, bool) or hold != 0):
         from pywrkr.assertions import parse_duration
 
-        try:
-            hold = parse_duration(hold, f"Step {index} 'hold'")
-        except ValueError as e:
-            raise ValueError(str(e)) from None
-    if hold is not None and (isinstance(hold, bool) or not isinstance(hold, (int, float))):
-        raise ValueError(f"Step {index} 'hold' must be a duration, got {type(hold).__name__}")
-    if hold is not None and hold < 0:
-        raise ValueError(f"Step {index} 'hold' must be >= 0")
+        hold = parse_duration(hold, f"Step {index} 'hold'")
 
     normalized = dict(step_data)
     normalized["path"] = ws_url
@@ -1574,8 +1578,8 @@ def _parse_scenario_content(content: str, ext: str) -> object:
         raise ScenarioParseError(f"{json_failure}YAML: {exc}") from None
 
 
-def load_scenario(path: str) -> Scenario:
-    """Load a scenario from a JSON or YAML file."""
+def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scenario:
+    """Load a JSON or YAML scenario, skipping data sets replaced by the caller."""
     logger.debug("Loading scenario from %s", path)
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Scenario file not found: {path}")
@@ -1673,7 +1677,9 @@ def load_scenario(path: str) -> Scenario:
             ):
                 raise ValueError(f"Scenario step {i} path must start with '/', '?' or '#'")
 
-    feeders = parse_data_spec(data.get("data"), os.path.dirname(os.path.abspath(path)))
+    feeders = parse_data_spec(
+        data.get("data"), os.path.dirname(os.path.abspath(path)), skip_data=skip_data
+    )
     # Not strict about unknown data sets yet: --data may still supply one.
     _validate_step_templates(steps, feeders, strict_datasets=False)
 

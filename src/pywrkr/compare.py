@@ -110,6 +110,8 @@ def _error_rate(results: dict) -> "float | None":
     zero. Returning 0.0 there let ``error_rate < 1%`` pass on a run that never
     completed a request. See #213.
     """
+    if "baseline_runs" in results and "baseline_mean_error_rate" in results:
+        return _dig(results, "baseline_mean_error_rate")
     total = _dig(results, "total_requests")
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
@@ -658,7 +660,9 @@ def _average_node(nodes: Sequence[Any]) -> Any:
         if any(_non_finite(n) for n in nodes):
             return None  # the mean of a run that was not measured is not measured
         numbers = [n for n in map(_num, nodes) if n is not None]
-        return sum(numbers) / len(numbers)
+        # Use the same decimal representation as the rule evaluator. Rounding
+        # a binary sum first can shift an exact threshold across its boundary.
+        return float(sum(Decimal(str(n)) for n in numbers) / len(numbers))
     if isinstance(first, dict):
         dicts = [n for n in nodes if isinstance(n, dict)]
         keys = list(dict.fromkeys(key for node in dicts for key in node))
@@ -756,6 +760,12 @@ def average_results(runs: Sequence[dict]) -> dict:
     differing = _baseline_config_differences(runs, [f"run {i}" for i in range(1, len(runs) + 1)])
     if differing:
         merged["baseline_config_warnings"] = differing
+    # A ratio of the two averaged counts would give large runs more weight.
+    # Zero-request runs have no rate. Invalid measurements remain unmeasured.
+    rates = [_error_rate(run) for run in runs if _dig(run, "total_requests") != 0]
+    merged["baseline_mean_error_rate"] = (
+        _average_node(rates) if rates and None not in rates else None
+    )
     merged["baseline_runs"] = len(runs)
     return merged
 

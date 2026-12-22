@@ -78,7 +78,10 @@ scenario runs.
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
 - A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
-  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+  headers. JSON object and array bodies are written as JSON. URL-encoded forms stored as
+  `postData.params` keep their field order and repeated names. Recorded text takes precedence.
+  The importer warns if the parameters cannot be represented as a URL-encoded body.
+  Steps are named `Step N: METHOD /path`.
 - The pause on a step runs after its request. It is the time between the end of this request and the
   start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
   Without timestamps, this request's duration is used. A zero pause is not written, and the last

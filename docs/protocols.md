@@ -284,7 +284,7 @@ pywrkr http://localhost:8080/ --latency-breakdown -n 200 -c 5
 | Phase | Measured from and to |
 |-------|----------------------|
 | DNS Lookup | Name resolution |
-| TCP Connect | Opening the connection, including the TLS handshake on `https://` |
+| TCP Connect | Opening the connection, excluding DNS lookup and including the TLS handshake on `https://` |
 | TLS Handshake | Never measured separately |
 | TTFB | Request headers sent to response headers received |
 | Transfer | Response headers to the body fully read |

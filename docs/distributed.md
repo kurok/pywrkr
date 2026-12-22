@@ -70,6 +70,10 @@ scenario has a `base_url`.
 | Data sets with `unique` or `sequential` | Each worker gets its own slice of the rows. |
 | Data sets with `loop` or `random` | Every worker gets all rows. |
 
+With a fixed `--rate`, workers take turns starting requests. For example, with two workers
+at 10 RPS, the first worker starts at 0, 0.2 and 0.4 seconds and the second at 0.1 and
+0.3 seconds for a five-request run. Times are relative to each worker receiving its config.
+
 ## Secrets and what they protect
 
 With a secret, master and worker prove to each other that they know it (HMAC-SHA256

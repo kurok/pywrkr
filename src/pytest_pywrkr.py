@@ -111,9 +111,12 @@ def resolve_target(url: str, base_url: "str | None") -> str:
 
 
 def json_filename(nodeid: str) -> str:
-    """Turn a pytest node id into a safe, unique-ish JSON filename."""
+    """Keep a readable basename and disambiguate IDs lost in sanitization."""
+    from hashlib import blake2s
+
     stem = _UNSAFE_IN_FILENAME.sub("-", nodeid).strip("-")
-    return f"{stem or 'benchmark'}.json"
+    suffix = blake2s(nodeid.encode("utf-8"), digest_size=8).hexdigest()
+    return f"{stem[:230] or 'benchmark'}-{suffix}.json"
 
 
 def format_summary(records: "list[BenchRecord]") -> list[str]:
@@ -224,7 +227,9 @@ def xdist_worker_count(config: pytest.Config) -> int:
     carries ``workerinput`` instead).
     """
     if hasattr(config, "workerinput"):
-        return 2  # We are *inside* a worker; the exact count does not matter.
+        # xdist sends the actual pool size to each worker. Stay conservative
+        # with older versions that omit the count.
+        return config.workerinput.get("workercount", 2)
     count = config.getoption("numprocesses", default=None)
     if count in (None, 0, "0", "no"):
         return 0
@@ -328,6 +333,10 @@ def pywrkr_bench(request: pytest.FixtureRequest, _pywrkr_defaults: _Defaults):
     Every call is recorded for the end-of-run summary and, with
     ``--pywrkr-json DIR``, written out for ``pywrkr compare``.
     """
+    # Dynamic getfixturevalue calls are invisible at collection time.
+    if not request.config.getoption("pywrkr_run"):
+        pytest.skip(_SKIP_REASON)
+
     plugin = request.config.pluginmanager.get_plugin("pywrkr-plugin")
     if plugin is None:  # pragma: no cover - pytest_configure always registers it
         raise pytest.UsageError("pywrkr: the plugin is not registered")

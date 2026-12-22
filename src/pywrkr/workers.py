@@ -281,6 +281,7 @@ def _record_extract_failures(
     stats.extract_failures += len(failures)
     if not already_counted:
         stats.errors += 1
+        _record_step_error(stats, step_name)
     first = False
     for failure in failures:
         key = f"ExtractFailure: {failure}"
@@ -712,6 +713,8 @@ async def _execute_request(
         stats.errors += 1
         stats.error_types[error_name] += 1
         stats.latencies.append(latency)
+        if stats.window_latencies is not None:
+            stats.window_latencies.append(latency)
         if step_name:
             _record_step_request(stats, step_name)
             _record_step_error(stats, step_name)
@@ -756,14 +759,14 @@ def _calc_effective_timeout(
     :func:`_run_deadline`); without it the deadline is derived from
     ``config.duration`` and *start_time*.
 
-    Returns at least 0.1s to avoid zero/negative timeouts when the
-    benchmark has overrun its duration window.
+    Floor the remaining budget at 0.1s on overrun, but never increase
+    the configured request timeout.
     """
     if deadline is None and config.duration is not None:
         deadline = start_time + config.duration
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        return max(0.1, min(config.timeout_sec, remaining + 1))
+        return min(config.timeout_sec, max(0.1, remaining + 1))
     return config.timeout_sec
 
 
@@ -1684,6 +1687,7 @@ def _create_rate_limiter(config: BenchmarkConfig, duration: float | None) -> Rat
     ramp_duration = duration if config.rate_ramp is not None else None
     return RateLimiter(
         rate=config.rate,
+        phase=config._rate_phase,
         end_rate=config.rate_ramp,
         ramp_duration=ramp_duration,
         traffic_profile=config.traffic_profile,
@@ -1850,6 +1854,11 @@ async def _finalize_run(
     interrupted = False
     try:
         results = await _await_workers(tasks, stop_event, config.timeout_sec, force_event)
+        # Refusing the next slot can leave a timed run idle well before its
+        # deadline. Keep measuring until the deadline or an interrupt. A count
+        # cap ends workers without exhausting the schedule.
+        if deadline_task is not None and rate_limiter is not None and rate_limiter.exhausted:
+            await stop_event.wait()
         # Read here, not from stop_event: the deadline sets that too, and a run
         # that reached its -d is a complete run.
         interrupted = interrupt is not None and interrupt.interrupted.is_set()
@@ -2263,6 +2272,10 @@ async def run_benchmark(
             interrupt=interrupt,
         )
     finally:
+        # Normal finalization drains the exporter. Cancellation can skip or
+        # interrupt that drain, so always reap any tasks still running.
+        if streaming is not None:
+            await streaming.abort()
         await _cancel_task(deadline_task)
         await _cancel_task(relay_task)
 
@@ -2513,6 +2526,9 @@ async def run_user_simulation(
         await backend.aclose()
         raise
     finally:
+        # Also covers cancellation during ramp-up, before _finalize_run.
+        if streaming is not None:
+            await streaming.abort()
         await _cancel_task(relay_task)
 
 

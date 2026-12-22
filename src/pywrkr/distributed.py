@@ -553,6 +553,8 @@ def _shard_config_load(config_data: dict, index: int, count: int) -> dict:
         value = config_data.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             sharded[key] = value / count
+    if sharded.get("rate") and not sharded.get("rate_ramp") and not sharded.get("traffic_profile"):
+        sharded["rate_phase"] = index / count
     return sharded
 
 
@@ -714,6 +716,9 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
 
 def _deserialize_config(data: dict) -> BenchmarkConfig:
     """Deserialize a dict back into a BenchmarkConfig."""
+    phase = _field_number(data, "rate_phase")
+    if not 0 <= phase < 1:
+        raise ValueError("rate_phase must be in [0, 1)")
     body = base64.b64decode(data["body"]) if data.get("body") is not None else None
     return BenchmarkConfig(
         url=data["url"],
@@ -736,6 +741,7 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         verbosity=data.get("verbosity", 0),
         random_param=data.get("random_param", False),
         rate=data.get("rate"),
+        _rate_phase=phase,
         rate_ramp=data.get("rate_ramp"),
         fail_on_rate=data.get("fail_on_rate"),
         traffic_profile=_deserialize_traffic_profile(data.get("traffic_profile")),
@@ -2138,6 +2144,17 @@ async def run_master(
                             "  Worker %s: malformed result discarded: %s", idx, _peer_repr(exc, 200)
                         )
                     else:
+                        if (
+                            ws.rate_span is not None
+                            and config.rate
+                            and not config.rate_ramp
+                            and config.traffic_profile is None
+                            and expect_workers > 1
+                        ):
+                            # Local spans end a full node interval after the last
+                            # release. Add the start offset and replace that final
+                            # interval with one cluster slot before taking the max.
+                            ws.rate_span += (idx + 1 - expect_workers) / config.rate
                         all_stats.append(ws)
                         if "rps_per_second" not in msg["stats"]:
                             # An older node: its seconds cannot be summed in.
@@ -2246,6 +2263,26 @@ async def run_master(
 
     # Merge and report
     merged = merge_worker_stats(all_stats)
+    if (
+        config.rate
+        and config.duration is None
+        and config.traffic_profile is None
+        and config.num_requests == merged.total_requests
+        and len(all_stats) == expect_workers
+        and any(ws.total_requests == 1 for ws in all_stats)
+        and all(
+            ws.rate_span is not None
+            and math.isclose(
+                ws.rate_span, ws.total_requests * expect_workers / config.rate, rel_tol=1e-6
+            )
+            for ws in all_stats
+            if ws.total_requests
+        )
+    ):
+        # A singleton can leave a partly filled last round of releases. When
+        # every node kept its schedule, charge only the occupied cluster slots.
+        # Keep the measured span if any node was late or omitted its metrics.
+        merged.rate_span = merged.total_requests / config.rate
     # Use the real measured wall-clock reported by the workers (max, since they
     # run in parallel) instead of fabricating a fixed window: in request-count
     # (-n) mode config.duration is None, and in duration mode the run may end a

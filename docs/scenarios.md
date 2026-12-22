@@ -361,7 +361,8 @@ pywrkr http://localhost:8080/ --scenario flow.yaml --data users=users.csv --data
 
 `--data NAME=FILE` adds a data set or replaces one of the same name. The path is relative to the
 current directory. Its strategy is `loop` unless you also pass `--data-strategy NAME=...`, even if
-the replaced set declared another one. `--data-strategy` alone changes the strategy of a set the
+the replaced set declared another one. The replaced file is never opened.
+`--data-strategy` alone changes the strategy of a set the
 file declares.
 
 A placeholder for a data set that neither the file nor `--data` declares, or for a column that a

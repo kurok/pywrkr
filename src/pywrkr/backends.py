@@ -584,6 +584,12 @@ def finalize_breakdown(stats: WorkerStats, ctx: dict, read_body: bool) -> None:
     connect_total = 0.0
     if ctx.get("conn_start") is not None and ctx.get("conn_end") is not None:
         connect_total = ctx["conn_end"] - ctx["conn_start"]
+        # aiohttp resolves the host inside connection creation. Only remove
+        # the intersection, since the trace may span more than one hop.
+        if dns > 0:
+            overlap_start = max(ctx["conn_start"], ctx["dns_start"])
+            overlap_end = min(ctx["conn_end"], ctx["dns_end"])
+            connect_total -= max(overlap_end - overlap_start, 0.0)
 
     # NOTE: TLS time is an *estimate*.  aiohttp's connection_create
     # callback spans TCP+TLS combined and does not provide a separate
@@ -944,6 +950,27 @@ class HttpxSession(BackendSession):
         # skip. Documented rather than silently different.
         deadline = time.monotonic() + timeout_sec
         collect = self._collect_phases and trace_ctx is not None
+        if self._backend is None:
+            return await self._send_request(method, url, headers, body, deadline, collect)
+
+        # Waiting for a stream uses the same budget as sending the request.
+        # A queue timeout has no connection to evict.
+        async with asyncio.timeout(timeout_sec):
+            await self._backend.request_slots.acquire()
+        try:
+            return await self._send_request(method, url, headers, body, deadline, collect)
+        finally:
+            self._backend.request_slots.release()
+
+    async def _send_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None,
+        deadline: float,
+        collect: bool,
+    ) -> BackendResponse:
         # httpx.Timeout caps each phase (connect, write, read, pool) separately,
         # so a body that trickles in with small gaps never trips it. The total
         # deadline is enforced by _send_with_deadline, by shrinking the read
@@ -1131,6 +1158,8 @@ class HttpxBackend(Backend):
             H2ConnectionError,
             UnsendableRequestError,
         )
+        # httpx limits TCP connections, not concurrent HTTP/2 streams.
+        self.request_slots = asyncio.Semaphore(max(1, pool_limit))
         self._limits = self._httpx.Limits(
             max_connections=max(1, pool_limit),
             max_keepalive_connections=0 if not config.keepalive else max(1, pool_limit),

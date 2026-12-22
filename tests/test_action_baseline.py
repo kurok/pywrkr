@@ -219,3 +219,30 @@ class TestActionUsesTheGuard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_summary_collisions_are_rejected_before_benchmark(tmp_path, monkeypatch):
+    from action.check_baseline import main
+
+    action = yaml.safe_load((REPO_ROOT / "action.yml").read_text())
+    step = next(step for step in action["runs"]["steps"] if step.get("id") == "run")
+    assert step["env"].get("SUMMARY_FILE") == "${{ inputs.summary-file }}"
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "report.json"
+    report.write_text("untouched")
+    (tmp_path / "alias").symlink_to(report)
+    monkeypatch.setenv("SUMMARY_FILE", "alias")
+    fields = ["RESULTS_FILE", "BASELINE", "SAVE_BASELINE", "HTML_REPORT", "PYWRKR_ARGS"]
+    for field in fields:
+        monkeypatch.setenv(field, "")
+    for field in fields:
+        monkeypatch.setenv(
+            field, "--baseline report.json" if field == "PYWRKR_ARGS" else "report.json"
+        )
+        assert main() == 64, field
+        monkeypatch.setenv(field, "")
+    monkeypatch.setenv("BASELINE", "rep*.json")
+    assert main() == 64
+    monkeypatch.setenv("SUMMARY_FILE", "summary.md")
+    assert main() == 0
+    assert report.read_text() == "untouched"

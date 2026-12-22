@@ -235,7 +235,9 @@ pywrkr compare 'baselines/*.json' current.json --fail-on "p95 > +10%"
 - The glob is read before the current run writes anything, so a run is never part of its own
   average.
 - Each value is a mean of the per-run values, percentiles included.
-- A step's `error_rate` is pooled: total errors over total attempts.
+- The overall error rate gives each measured run equal weight. Runs with zero requests have
+  no measured rate and are excluded. When all runs are empty, the rate is unmeasured.
+- A step's error rate pools total errors over total attempts.
 - A step or percentile that only some files have is averaged over those files. The output notes
   steps with fewer runs.
 - Files that disagree on a config field are reported, and fail under `--strict-config`.
@@ -426,7 +428,7 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `args` | `""` | Other pywrkr options, for example `-c 50 -d 30 --rate 200`. Split with shell-like quoting, never run by a shell |
 | `thresholds` | `""` | Thresholds, one per line |
 | `baseline` | `""` | Results file or glob to compare with. It must not name or match `save-baseline` or `results-file` |
-| `fail-on` | `""` | Regression rules, one per line. Used only with `baseline` |
+| `fail-on` | `""` | Regression rules, one per line. A nonblank rule requires a baseline (exit 64 otherwise) |
 | `save-baseline` | `""` | Also write this run's results here. Skipped under the [save rules](#when-the-save-is-skipped) |
 | `version` | `latest` | pywrkr version to install (for example `6.0.0`), `latest`, or `local` for the checked-out tree |
 | `comment-pr` | `false` | Post or update the report on the pull request |

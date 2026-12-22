@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
+from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlencode, urlparse, urlsplit
 
 from pywrkr.config import (
     _WORD_SHAPE_RE,
@@ -160,6 +160,24 @@ def _matches_patterns(url: str, patterns: list[re.Pattern[str]]) -> bool:
     return False
 
 
+def _encode_form_params(params: object, content_type: object) -> str | None:
+    if not (
+        isinstance(content_type, str)
+        and content_type.partition(";")[0].strip().lower() == "application/x-www-form-urlencoded"
+        and isinstance(params, list)
+    ):
+        return None
+    pairs = []
+    for param in params:
+        if not isinstance(param, dict) or "fileName" in param:
+            return None
+        name, value = param.get("name"), param.get("value", "")
+        if not isinstance(name, str) or not isinstance(value, str):
+            return None
+        pairs.append((name, value))
+    return urlencode(pairs)
+
+
 def parse_har(path: str) -> list[HarEntry]:
     """Parse a HAR file and return a list of HarEntry objects.
 
@@ -254,7 +272,7 @@ def parse_har(path: str) -> list[HarEntry]:
         # a bare string/list. Guard so a non-dict postData is ignored rather
         # than crashing on post_data.get(...).
         if isinstance(post_data, dict):
-            text = post_data.get("text", "")
+            text = post_data.get("text")
             content_type = post_data.get("mimeType", "")
             if text and post_data.get("encoding") == "base64":
                 try:
@@ -267,8 +285,16 @@ def parse_har(path: str) -> list[HarEntry]:
                         safe_text(loggable_url(url)),
                         exc,
                     )
-            else:
+            elif isinstance(text, str):
                 body = text
+            elif post_data.get("params"):
+                body = _encode_form_params(post_data["params"], content_type)
+                if body is None:
+                    logger.warning(
+                        "Cannot replay HAR form parameters for %r %s as a URL-encoded body",
+                        method,
+                        safe_text(loggable_url(url)),
+                    )
 
         # Response status. Some exporters emit status as a string ("200");
         # coerce to int so HarEntry.status matches its int annotation and

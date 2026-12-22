@@ -91,7 +91,7 @@ from pywrkr.exit_codes import (
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
-from pywrkr.multi_url import load_url_file, run_multi_url
+from pywrkr.multi_url import _per_endpoint_path, load_url_file, run_multi_url
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
@@ -2288,6 +2288,7 @@ def _apply_data_options(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
     scenario: "Scenario | None",
+    data_options: list[tuple[str, str]],
 ) -> None:
     """Merge ``--data`` / ``--data-strategy`` into the loaded scenario.
 
@@ -2295,9 +2296,8 @@ def _apply_data_options(
     strategy may be given for a set the file already declares. Everything is
     resolved here so a bad path or an unknown strategy is a startup error.
     """
-    data_args = getattr(args, "data", []) or []
     strategy_args = getattr(args, "data_strategies", []) or []
-    if not data_args and not strategy_args:
+    if not data_options and not strategy_args:
         # The scenario's data sets are final, so an undeclared one can be refused.
         if scenario is not None:
             try:
@@ -2316,8 +2316,7 @@ def _apply_data_options(
         name, strategy = _split_named_option(parser, raw, "--data-strategy")
         strategies[name] = strategy
 
-    for raw in data_args:
-        name, path = _split_named_option(parser, raw, "--data")
+    for name, path in data_options:
         try:
             scenario.data[name] = load_feeder(
                 name, path, strategies.pop(name, FEEDER_STRATEGIES[0])
@@ -2347,6 +2346,43 @@ def _apply_data_options(
         validate_scenario_templates(scenario)
     except ValueError as e:
         parser.error(str(e))
+
+
+def _check_report_collisions(args: argparse.Namespace) -> None:
+    """Check actual output names, including every numbered endpoint, before starting load."""
+    if not (args.csv or args.html_report):
+        return
+    names: dict[str, str] = {}
+    inodes: dict[tuple[int, int], str] = {}
+
+    def register(flag: str, path: str | None) -> None:
+        if not path:
+            return
+        try:
+            info = os.stat(path)
+        except OSError:
+            info = None
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            return  # Multiple writers may intentionally share a sink such as /dev/null.
+        previous = names.setdefault(os.path.realpath(path), flag)
+        if info is not None:
+            previous = inodes.setdefault((info.st_dev, info.st_ino), flag)
+        if previous != flag:
+            raise ValueError(f"{previous} and {flag} name the same file: {path}")
+
+    if args.baseline:
+        matches = [args.baseline] if os.path.isfile(args.baseline) else glob.glob(args.baseline)
+        for path in matches or [args.baseline]:
+            register("--baseline", path)
+    register("--save-baseline", args.save_baseline)
+    register("--json", args.json)
+    entries = getattr(args, "url_entries", None)
+    for flag, path in (("--csv", args.csv), ("--html-report", args.html_report)):
+        if entries:
+            for index in range(1, len(entries) + 1):
+                register(f"{flag} (endpoint {index})", _per_endpoint_path(path, index))
+        else:
+            register(flag, path)
 
 
 def _check_output_paths(args: argparse.Namespace) -> None:
@@ -2426,6 +2462,10 @@ def _parse_and_validate_args(
     """
     _validate_url_and_mode(parser, args)
     _check_output_paths(args)
+    try:
+        _check_report_collisions(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
     _validate_export_interval(parser, args)
@@ -2435,17 +2475,22 @@ def _parse_and_validate_args(
     body = _resolve_body(parser, args)
     tags, thresholds = _parse_tags_and_thresholds(parser, args)
 
+    data_options = [
+        _split_named_option(parser, raw, "--data") for raw in (getattr(args, "data", []) or [])
+    ]
     # Load scenario file (JSON or YAML) if provided
     scenario = None
     if hasattr(args, "scenario") and args.scenario:
         try:
-            scenario = load_scenario(args.scenario)
+            scenario = load_scenario(
+                args.scenario, skip_data=frozenset(name for name, _ in data_options)
+            )
         except (json.JSONDecodeError, ScenarioParseError) as e:
             parser.exit(EXIT_USAGE, f"Error: could not parse scenario file {args.scenario}: {e}\n")
         except (OSError, ValueError, ImportError) as e:
             parser.error(f"Invalid --scenario: {e}")
 
-    _apply_data_options(parser, args, scenario)
+    _apply_data_options(parser, args, scenario, data_options)
 
     # Scenario mode: use scenario's base_url as fallback when no positional URL given
     if scenario and args.url is None:

@@ -67,8 +67,8 @@ any logging setup Python writes them to stderr.
 | `users` | `None` | Virtual users. Setting it selects user simulation |
 | `ramp_up` | `0.0` | Seconds to start all users |
 | `think_time`, `think_time_jitter` | `0.0`, `0.5` | Pause between requests per user |
-| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end |
-| `fail_on_rate` | `None` | Minimum percentage of `rate` |
+| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end. A ramp requires a rate and duration. |
+| `fail_on_rate` | `None` | Minimum percentage of `rate` in (0, 100]. Requires a rate. |
 | `traffic_profile` | `None` | A traffic profile object |
 | `scenario` | `None` | A `Scenario`, see [scenarios.md](scenarios.md) |
 | `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
@@ -86,7 +86,8 @@ whatever these say. Use `compare_results` or `pywrkr compare` for baselines. `al
 Notes:
 
 - `duration` defaults to 10 seconds even with `num_requests`. The run stops at whichever limit comes
-  first. Pass `duration=None` to run exactly `num_requests` requests.
+  first. Pass `duration=None` to run exactly `num_requests` requests. When the request cap
+  ends a flat-rate run early, the rate floor uses the measured send span, capped at the duration.
 - Virtual users run for a duration. Combining `users` with `num_requests` raises `ValueError`
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
@@ -307,9 +308,13 @@ own selection.
 
 ### Feeding a baseline
 
+Artifact names include a stable suffix derived from the full node ID. This keeps distinct
+parametrizations separate even when their names contain punctuation that the plugin replaces.
+Repeated calls within the same test still keep the last result.
+
 ```bash
 pytest -p no:xdist -m pywrkr --pywrkr-run --pywrkr-json perf-results/
-pywrkr compare baseline.json perf-results/test_perf.py-test_health_meets_slo.json \
+pywrkr compare baseline.json perf-results/test_perf.py-test_health_meets_slo-*.json \
     --fail-on "p95 > +10%"
 ```
 

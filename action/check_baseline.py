@@ -11,6 +11,7 @@ import fnmatch
 import glob
 import os
 import shlex
+from itertools import combinations
 
 
 def _same_file(first: str, second: str) -> bool:
@@ -52,13 +53,21 @@ def _baseline_reads(baseline: str, target: str) -> bool:
     return any(_pattern_will_match(baseline, path) for path in {target, os.path.realpath(target)})
 
 
-def validate_baseline_paths(baseline: str, save_baseline: str, results_file: str) -> str | None:
+def validate_baseline_paths(
+    baseline: str,
+    save_baseline: str,
+    results_file: str,
+    summary_file: str = "",
+    html_report: str = "",
+) -> str | None:
     """Check the Action's path inputs before the benchmark.
 
     Args:
         baseline: The ``baseline`` input, a path or a glob.
         save_baseline: The ``save-baseline`` input.
-        results_file: The ``results-file`` input.
+        results_file: The results-file input.
+        summary_file: Markdown destination for both normal and fallback reports.
+        html_report: The HTML report destination.
 
     Returns:
         An error message when *baseline* names or matches one of the files this
@@ -67,11 +76,18 @@ def validate_baseline_paths(baseline: str, save_baseline: str, results_file: str
     resolved_results = os.path.realpath(results_file) if results_file else ""
     if os.path.lexists(resolved_results) and not os.path.isfile(resolved_results):
         return f"results-file {results_file!r} must name a regular file."
-    if save_baseline and results_file and _same_file(save_baseline, results_file):
-        return "save-baseline and results-file name the same file. Use different files."
+    outputs = {
+        "save-baseline": save_baseline,
+        "results-file": results_file,
+        "summary-file": summary_file,
+        "html-report": html_report,
+    }
+    for (left, a), (right, b) in combinations(outputs.items(), 2):
+        if a and b and _same_file(a, b):
+            return f"{left} and {right} name the same file. Use different files."
     if not baseline:
         return None
-    for label, target in (("save-baseline", save_baseline), ("results-file", results_file)):
+    for label, target in outputs.items():
         if target and _baseline_reads(baseline, target):
             return (
                 f"baseline {baseline!r} includes the {label} file {target!r}, so this run "
@@ -105,11 +121,19 @@ def main() -> int:
     baseline, save_baseline = _cli_baseline_paths(os.environ.get("PYWRKR_ARGS", ""))
     save_baseline = os.environ.get("SAVE_BASELINE", "") or save_baseline
     results_file = os.environ.get("RESULTS_FILE", "")
-    error = validate_baseline_paths(os.environ.get("BASELINE", ""), save_baseline, results_file)
+    summary_file = os.environ.get("SUMMARY_FILE", "")
+    error = validate_baseline_paths(
+        os.environ.get("BASELINE", ""),
+        save_baseline,
+        results_file,
+        summary_file,
+        os.environ.get("HTML_REPORT", ""),
+    )
     # pywrkr reads a --baseline from `args` before it writes anything, so a glob
     # that matches an output is fine there. Only the same file is refused.
-    if error is None and baseline and results_file and _same_file(baseline, results_file):
-        error = "--baseline in args and results-file name the same file. Use different files."
+    for label, target in (("results-file", results_file), ("summary-file", summary_file)):
+        if error is None and baseline and target and _same_file(baseline, target):
+            error = f"--baseline in args and {label} name the same file. Use different files."
     if error:
         print(f"::error::{error}")
         return 64
