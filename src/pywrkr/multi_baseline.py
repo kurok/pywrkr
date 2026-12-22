@@ -28,8 +28,10 @@ from pywrkr.compare import (
     _read_document,
     compare_results,
     is_autofind_result,
+    malformed_counter,
     malformed_result_field,
     render_report,
+    schema_version_error,
 )
 from pywrkr.config import BenchmarkConfig, loggable_url
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_REGRESSION, combine_exit_codes
@@ -132,16 +134,12 @@ def load_multi_baseline(path: str) -> dict:
         if not entry["url"].isprintable():
             # Not echoed, for the same reason: pywrkr never writes such a URL.
             raise ResultsError(f"{path}: endpoint #{number} has a URL with control characters")
-        malformed = malformed_result_field(entry)
+        malformed = malformed_result_field(entry) or malformed_counter(entry, comparison=True)
         if malformed is not None:
             raise ResultsError(f"{path}: endpoint #{number} has a malformed {malformed!r}")
-        version = entry.get("schema_version", SCHEMA_VERSION)
-        if not isinstance(version, int) or version > SCHEMA_VERSION:
-            raise ResultsError(
-                f"{path}: endpoint #{number} has schema_version {version!r}, newer than this "
-                f"pywrkr understands (supported: {SCHEMA_VERSION}). Upgrade pywrkr or "
-                "regenerate the file."
-            )
+        unsupported = schema_version_error(entry)
+        if unsupported is not None:
+            raise ResultsError(f"{path}: endpoint #{number}: {unsupported}")
         key = endpoint_key(entry["method"], entry["url"])
         if key in seen:
             raise ResultsError(
