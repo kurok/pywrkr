@@ -1259,6 +1259,17 @@ async def scenario_worker(
     interval_count = 0
     per_second = stats.rps_per_second
 
+    def record_throughput() -> None:
+        """Bucket each completed attempt, including failures before a send."""
+        nonlocal interval_start, interval_count
+        interval_count += 1
+        now = time.monotonic()
+        _count_second(per_second, now, start_time)
+        if now - interval_start >= 1.0:
+            stats.rps_timeline.append((interval_start, interval_count))
+            interval_start = now
+            interval_count = 0
+
     # Per-VU correlation scope; reset at the start of every iteration.
     variables: dict[str, str] = {}
     keep_literal = scenario.on_template_error == "keep_literal"
@@ -1346,7 +1357,7 @@ async def scenario_worker(
                         template_key = f"TemplateError: {exc}"
                         stats.error_types[template_key] += 1
                         stats.errors += 1
-                        interval_count += 1
+                        record_throughput()
                         if stats.error_types[template_key] == 1:
                             logger.warning(
                                 "Scenario user %d step '%s' template error: %s",
@@ -1366,7 +1377,7 @@ async def scenario_worker(
                         key = f"HeaderInjection: {exc.template}"
                         stats.error_types[key] += 1
                         stats.errors += 1
-                        interval_count += 1
+                        record_throughput()
                         if stats.error_types[key] == 1:
                             # Every iteration hits the same bad header, so log
                             # the first and let error_types carry the count --
@@ -1385,7 +1396,7 @@ async def scenario_worker(
                         # counted error, the iteration ends, the user lives on.
                         # The key is fixed: the value may hold a token.
                         _record_unsendable_step(stats, step_name, "StepPathError", exc, user_id)
-                        interval_count += 1
+                        record_throughput()
                         iteration_aborted = True
                         break
 
@@ -1420,11 +1431,11 @@ async def scenario_worker(
                             # attempt once, not twice.
                             if stats.errors == errors_before_ws:
                                 stats.errors += 1
-                            interval_count += 1
+                            record_throughput()
                             iteration_aborted = True
                             break
                         stats.total_requests += 1
-                        interval_count += 1
+                        record_throughput()
                         _record_step_request(stats, step_name)
                         _record_step_latency(stats, step_name, outcome.latency)
                         stats.latencies.append(outcome.latency)
@@ -1458,7 +1469,7 @@ async def scenario_worker(
                         _record_unsendable_step(
                             stats, step_name, "InvalidURL", "the request URL is not valid", user_id
                         )
-                        interval_count += 1
+                        record_throughput()
                         iteration_aborted = True
                         break
 
@@ -1488,13 +1499,7 @@ async def scenario_worker(
                     if result.cancelled:
                         return
 
-                    interval_count += 1
-                    now = time.monotonic()
-                    _count_second(per_second, now, start_time)
-                    if now - interval_start >= 1.0:
-                        stats.rps_timeline.append((interval_start, interval_count))
-                        interval_start = now
-                        interval_count = 0
+                    record_throughput()
 
                     if step.extract:
                         if result.error_name is None:
