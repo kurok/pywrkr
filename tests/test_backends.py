@@ -124,6 +124,15 @@ class TestCreateBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(backend.aclose)
         self.assertEqual(backend.connector.limit, 7)
 
+    async def test_connector_uses_ssl_cleanup_only_when_needed(self):
+        config = pywrkr.BenchmarkConfig(url="https://example.com/")
+        for needs_cleanup in (True, False):
+            with self.subTest(needs_cleanup=needs_cleanup):
+                with patch("aiohttp.connector.NEEDS_CLEANUP_CLOSED", needs_cleanup):
+                    backend = create_backend(config, 1)
+                self.addAsyncCleanup(backend.aclose)
+                self.assertEqual(backend.connector._cleanup_closed_disabled, not needs_cleanup)
+
     async def test_aclose_is_idempotent(self):
         backend = create_backend(pywrkr.BenchmarkConfig(url="http://example.com/"), 1)
         await backend.aclose()

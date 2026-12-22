@@ -71,7 +71,7 @@ where = ["src"]
 testpaths = ["tests"]
 addopts = "-n 7"
 filterwarnings = [
-    "ignore:enable_cleanup_closed:DeprecationWarning:aiohttp",
+    "error:enable_cleanup_closed ignored:DeprecationWarning:aiohttp.connector",
     "error:Bare functions are deprecated:DeprecationWarning:aiohttp.web_urldispatcher",
     "error::aiohttp.web.NotAppKeyWarning",
     "error:coroutine .* was never awaited:RuntimeWarning",

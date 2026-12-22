@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
+from aiohttp import connector as aiohttp_connector
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
@@ -759,7 +760,8 @@ class AiohttpBackend(Backend):
             # reached for http:// targets, where the setting is unused anyway.
             ssl=ssl_ctx if ssl_ctx is not None else True,
             force_close=not config.keepalive,
-            enable_cleanup_closed=True,
+            # Older interpreters need aiohttp to abort lingering SSL transports.
+            enable_cleanup_closed=aiohttp_connector.NEEDS_CLEANUP_CLOSED,
             # None unless PYWRKR_DENY_PRIVATE_TARGETS is set (#485).
             socket_factory=socket_factory_for_env(),
         )
