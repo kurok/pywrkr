@@ -1822,6 +1822,8 @@ def _validate_url_and_mode(
             w_port = int(port_str)
         except ValueError:
             parser.error(f"Invalid port in --worker: {port_str}")
+        if not 1 <= w_port <= 65535:
+            parser.error(f"--worker port must be between 1 and 65535, got {port_str}")
         host = normalize_host(host)
         worker_secret = _resolve_worker_secret(args)
         try:
@@ -1875,6 +1877,8 @@ def _validate_url_and_mode(
             parser.error("--master requires --expect-workers N (N >= 1)")
         if args.url is None:
             parser.error("--master requires a target URL")
+        if not 1 <= args.port <= 65535:
+            parser.error(f"--port must be between 1 and 65535, got {args.port}")
         args.worker_wait_timeout = _resolve_worker_wait_timeout(parser, args)
 
     # URL is required for all remaining modes
