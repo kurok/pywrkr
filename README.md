@@ -832,9 +832,22 @@ A failed assertion counts the request as **one** error however many rules broke,
 rule gets its own key in the error distribution. Those keys name the *rule*, never the observed
 value — otherwise a per-request latency or payload id would mint a fresh key every time and
 overflow the breakdown. The observed value goes to the log at `-v 2`.
+The one exception is the status code in `AssertStatus: expected 200, got 503`, which is
+named as [Status codes in error keys](#status-codes-in-error-keys) describes.
 
 Bad regexes, unsupported JSONPaths, and nonsense durations are rejected when the scenario file
 loads, naming the step.
+
+#### Status codes in error keys
+
+The target chooses its status codes, so only the registered ones (Python's `http.HTTPStatus`) are
+named in the error distribution: `HTTP 404`, `ws_handshake_401`, `WSHandshake 503`,
+`AssertStatus: expected 200, got 500`. Every other code is grouped by class, as
+`HTTP 1xx (unregistered)` to `HTTP 5xx (unregistered)`, or `HTTP other` outside 100-599 (the same
+labels follow `ws_handshake_`, `WSHandshake` and `got`). The status code distribution
+(`status_codes` in JSON) still counts each code from 100 to 999 on its own; a status below 100
+or above 999 (HTTP/1.1 accepts `000`-`099`, and HTTP/2 any integer) is counted as `other` (key `0`
+in JSON).
 
 #### Per-step reporting
 

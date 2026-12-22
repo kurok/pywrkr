@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from pywrkr.status_keys import status_label
 from pywrkr.templating import ExtractError, parse_json_path, resolve_json_path, stringify
 from pywrkr.user_regex import (
     SCAN_MAX,
@@ -332,9 +333,15 @@ def evaluate_assertions(
     failures: list[AssertionFailure] = []
 
     if rules.status is not None and status != rules.status:
-        # Status codes are a small bounded set, so the observed one is safe in
-        # the key and genuinely useful there.
-        failures.append(AssertionFailure(f"AssertStatus: expected {rules.status}, got {status}"))
+        # The target chooses the observed code, so the key takes its bounded
+        # label; a grouped one is still logged exactly, as the detail.
+        label = status_label(status)
+        failures.append(
+            AssertionFailure(
+                f"AssertStatus: expected {rules.status}, got {label}",
+                "" if label == str(status) else f"got {status}",
+            )
+        )
 
     if rules.max_latency is not None and latency > rules.max_latency:
         failures.append(

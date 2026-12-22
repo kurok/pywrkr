@@ -74,6 +74,7 @@ from pywrkr.reporting import (
     run_observability_exports,
     started_at_now,
 )
+from pywrkr.status_keys import OTHER_STATUS, normalize_status_key
 from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
 from pywrkr.workers import apply_verbosity_logging, run_benchmark, run_user_simulation
@@ -943,14 +944,17 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
         len(lat_items),
     )
     ws.latencies = ReservoirSampler.from_list(lat_items, total_seen=lat_seen)
-    ws.error_types.update(_count_map(data, "error_types"))
+    # One key at a time: update() would skip the cap, and an older worker sends
+    # every code as its own key.
+    for k, n in _count_map(data, "error_types").items():
+        ws.error_types[normalize_status_key(k)] += n
     for k, n in _count_map(data, "status_codes").items():
         # Length first: int() of a very long digit string raises ValueError.
         if (
             not isinstance(k, str)
             or not 1 <= len(k) <= 3
             or not (k.isascii() and k.isdigit())
-            or not 100 <= int(k) <= 999
+            or not (100 <= int(k) <= 999 or int(k) == OTHER_STATUS)
         ):
             raise ValueError(f"status_codes key {_peer_repr(k)} is not a status code")
         ws.status_codes[int(k)] = n
