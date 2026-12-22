@@ -72,7 +72,7 @@ See [Load modes](load-modes.md) for the profile parameters and how the achieved 
 | `--max-users` | `10000` | Must be greater than `--start-users` |
 | `--step-multiplier` | `2.0` | Must be greater than `1` |
 | `--step-duration` | `30` | Seconds per step, > 0 |
-| `--max-p95` | `5.0` | Seconds, > 0. A step fails above this p95 latency |
+| `--max-p95` | `5.0` | Seconds, > 0. A step fails above this p95 latency. Also how long a step waits for its last answers |
 | `--max-error-rate` | `1.0` | Percent, >= 0. A step fails above this error rate |
 
 The `--autofind`-only options have no effect without `--autofind`.
@@ -352,7 +352,7 @@ The environment variables for TLS apply to this command too.
 Exit `1` covers these cases:
 
 - Every request failed (connection errors, or HTTP 4xx/5xx that no `assert_status` expects).
-  In `--autofind`, every request of every step failed.
+  In `--autofind`, every request of every step failed or got no answer.
 - A virtual user or connection crashed, on any node.
 - An output file could not be written, or the CA bundle stopped working during the run.
 - A master got too few workers or results, or a worker lost or never reached its master.
