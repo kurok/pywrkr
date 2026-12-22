@@ -201,10 +201,10 @@ See [Distributed mode](distributed.md).
 | `--master` | off | Coordinate workers. Needs `--expect-workers` and `URL`, also when the scenario has a `base_url` |
 | `--expect-workers` | none | Integer >= 1 |
 | `--bind` | `0.0.0.0` | Master listen address. A non-loopback address needs a secret |
-| `--port` | `9220` | Master listen port |
+| `--port` | `9220` | Master listen port, from 1 to 65535 |
 | `--worker-wait-timeout` | `300` | Seconds, > 0. How long the master waits for workers. Only with `--master` |
 | `--allow-partial` | off | Do not fail the run when some workers returned no results. Only with `--master` |
-| `--worker` | none | `HOST:PORT` of the master. The worker takes its test settings from the master |
+| `--worker` | none | `HOST:PORT` of the master, with port 1 to 65535. The worker takes its test settings from the master |
 | `--worker-secret` | none | Shared secret for master and workers. Required when the master address is not loopback |
 
 `--master` conflicts with `--autofind`, `--url-file` and a `ws://` target.

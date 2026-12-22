@@ -207,9 +207,16 @@ runs:
         RESULTS_FILE="$STAGED_DIR/results.json"
         CMD=("$PYWRKR_BIN")
         # shlex, not the shell: `args` must never be re-parsed as code.
-        while IFS= read -r token; do
-          if [ -n "$token" ]; then CMD+=("$token"); fi
-        done < <("$PYWRKR_PY" -c 'import os,shlex;print("\n".join(shlex.split(os.environ["PYWRKR_ARGS"])))')
+        ARG_FILE=$(mktemp)
+        if ! "$PYWRKR_PY" -c 'import os,shlex,sys; sys.stdout.buffer.write(b"".join(os.fsencode(arg) + b"\0" for arg in shlex.split(os.environ["PYWRKR_ARGS"])))' > "$ARG_FILE"; then
+          rm -f -- "$ARG_FILE"
+          echo "::error::Could not parse the args input. Check its quoting."
+          exit 64
+        fi
+        while IFS= read -r -d '' token; do
+          CMD+=("$token")
+        done < "$ARG_FILE"
+        rm -f -- "$ARG_FILE"
         CMD+=(--json "$RESULTS_FILE")
         if [ -n "$SAVE_BASELINE" ]; then CMD+=(--save-baseline "$SAVE_BASELINE"); fi
         if [ -n "$HTML_REPORT" ]; then CMD+=(--html-report "$HTML_REPORT"); fi

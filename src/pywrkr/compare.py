@@ -21,10 +21,11 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Sequence, TextIO
 
+from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
-from pywrkr.exit_codes import EXIT_USAGE
 from pywrkr.markdown import code_span, inline_text
 
 logger = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ def _error_rate(results: dict) -> "float | None":
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return _num(errors / total * 100)
+    return _num(errors * 100 / total)
 
 
 #: metric name -> (accessor, unit, higher_is_better)
@@ -231,14 +232,21 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
 
     if metric == "error_rate":
         if "error_rate" in block:
-            return _num(block["error_rate"])
+            rate = _num(block["error_rate"])
+            errors, count = _num(block.get("errors")), _num(block.get("count"))
+            if rate is None or errors is None or not count:
+                return rate
+            # 6.0.0 and earlier rounded the rate to 8 places. Against a full one,
+            # an equal run would look like a change.
+            full = errors * 100 / count
+            return full if round(full, 8) == round(rate, 8) else rate
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
         errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
-        return _num(errors / attempts * 100) if attempts else None
+        return _num(errors * 100 / attempts) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -348,6 +356,19 @@ _FAIL_ON_STEP_PATTERN = re.compile(
 )
 
 
+def _parse_metric_amount(raw: str, unit: str | None) -> float:
+    """Scale the decimal literal before rounding once to a float.
+
+    Both gate grammars accept plain decimals. Adding the exponent here avoids
+    the double rounding of e.g. float("4.1") / 1000 for a 4.1ms limit.
+    """
+    if unit == "ms":
+        return float(raw + "e-3")
+    if unit == "us":
+        return float(raw + "e-6")
+    return float(raw)
+
+
 def parse_fail_on(expr: str) -> FailOn:
     """Parse a ``--fail-on`` expression such as ``"p95 > +10%"``.
 
@@ -378,21 +399,17 @@ def parse_fail_on(expr: str) -> FailOn:
             "or step:<name>.<field>"
         )
 
-    amount = float(match.group("value"))
+    unit = match.group("unit")
+    amount = _parse_metric_amount(match.group("value"), unit)
     if match.group("sign") == "-":
         amount = -amount
-    unit = match.group("unit")
     relative = unit == "%"
 
     if not relative:
         unit_kind = metric_unit(metric)
         if unit in ("ms", "us", "s") and unit_kind != _SECONDS:
             raise ValueError(f"Invalid unit {unit!r} for {metric!r} in --fail-on {expr!r}")
-        if unit == "ms":
-            amount /= 1000.0
-        elif unit == "us":
-            amount /= 1_000_000.0
-        elif unit is None and unit_kind == _SECONDS:
+        if unit is None and unit_kind == _SECONDS:
             logger.warning(
                 "--fail-on %r has no unit; reading %s as seconds. "
                 "Add 'ms' if that is what you meant.",
@@ -699,7 +716,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
             block["error_rate"] = None  # not measured: the pool would be wrong
         elif attempts > 0:
             errors = sum(_step_errors(b) for b in blocks)
-            block["error_rate"] = round(errors / attempts * 100, 8)
+            block["error_rate"] = errors * 100 / attempts
         else:
             block.pop("error_rate", None)
         block["baseline_runs"] = len(blocks)
@@ -752,6 +769,7 @@ _CONFIG_FIELDS = (
     "mode",
     "connections",
     "users",
+    "pool_size",
     "duration",
     "num_requests",
     "rate",
@@ -879,6 +897,7 @@ class ComparisonReport:
     #: Names what was compared in the heading (one endpoint of a ``--url-file``
     #: run). Empty for a single run, whose output is unchanged.
     label: str = ""
+    strict_config: bool = False
 
     @property
     def regressed(self) -> bool:
@@ -891,6 +910,9 @@ class ComparisonReport:
 
     @property
     def exit_code(self) -> int:
+        # A strict mismatch takes precedence even when a rule also fired.
+        if self.strict_config and self.config_warnings:
+            return EXIT_FAILED
         return EXIT_REGRESSION if self.regressed else 0
 
 
@@ -939,19 +961,24 @@ def _evaluate(
             reason += f" ({note})"
         return Verdict(rule, delta, True, reason, evaluated=False)
 
-    absolute = after - before
+    # Compare the decimal values from the reports. Subtracting binary floats
+    # first can turn an exact +50ms into a breach. A tolerance would also
+    # swallow real changes just beyond the limit.
+    baseline = Decimal(str(before))
+    absolute = Decimal(str(after)) - baseline
     if rule.relative:
         if before == 0:
             # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
-            observed = 0.0 if absolute == 0 else math.copysign(math.inf, absolute)
+            observed = Decimal(0) if not absolute else Decimal("Infinity").copy_sign(absolute)
         else:
-            observed = absolute / abs(before) * 100
-        rendered = f"{observed:+.2f}%"
+            observed = absolute * 100 / abs(baseline)
+        rendered = f"{float(observed):+.2f}%"
     else:
         observed = absolute
-        rendered = format_value(observed, delta.unit, signed=True)
+        rendered = format_value(float(observed), delta.unit, signed=True)
 
-    regressed = observed > rule.amount if rule.operator == ">" else observed < rule.amount
+    amount = Decimal(str(rule.amount))
+    regressed = observed > amount if rule.operator == ">" else observed < amount
     verb = "exceeded" if regressed else "within"
     return Verdict(rule, delta, regressed, f"{rendered} {verb} {rule.describe()}")
 
@@ -972,6 +999,8 @@ def compare_results(
     current: dict,
     rules: "Sequence[FailOn] | None" = None,
     baseline_sources: "Sequence[str] | None" = None,
+    *,
+    strict_config: bool = False,
 ) -> ComparisonReport:
     """Diff two result docs and evaluate the regression rules against it."""
     names = list(dict.fromkeys(known_metrics(baseline) + known_metrics(current)))
@@ -979,6 +1008,7 @@ def compare_results(
     report = ComparisonReport(
         metrics=[_build_delta(baseline, current, name) for name in names],
         config_warnings=config_differences(baseline, current),
+        strict_config=strict_config,
         baseline_notes=(
             [
                 "steps averaged over fewer baseline runs than the "

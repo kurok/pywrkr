@@ -293,3 +293,21 @@ class TestNormalizeContentEncoding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+URL = "http://127.0.0.1:8080/"
+
+
+def test_malformed_args_stop_before_the_benchmark():
+    rc, _, _, argv = _run_benchmark_step(URL, '-n 1 -H "bad quote')
+
+    assert rc != 0
+    assert argv == []
+
+
+def test_quoted_args_reach_the_benchmark():
+    rc, _, _, argv = _run_benchmark_step(URL, '-n 1 -H "X-Label: two words"')
+
+    assert rc == 0
+    assert argv[:4] == ["-n", "1", "-H", "X-Label: two words"]
+    assert argv[-2:] == ["--", URL]
