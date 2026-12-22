@@ -17,6 +17,10 @@ from pywrkr.reporting import evaluate_thresholds, parse_threshold
         (0.30, 0.27, "p95 < -10%"),
         (0.15, 0.20, "p95 > +50ms"),
         (0.20, 0.15, "p95 < -50ms"),
+        (0.1, 0.1041, "p95 > +4.1ms"),
+        (0.1041, 0.1, "p95 < -4.1ms"),
+        (0.1, 0.1000019, "p95 > +1.9us"),
+        (0.1000019, 0.1, "p95 < -1.9us"),
     ],
 )
 @pytest.mark.parametrize("direction", [-1, 0, 1])
@@ -47,3 +51,17 @@ def test_error_rate_boundary_live_and_summary(
     saved = evaluate_from_results({"total_requests": total, "total_errors": errors}, [gate])[0]
     assert actual == saved.actual == errors * 100 / total
     assert passed == saved.passed == (direction in allowed)
+
+
+@pytest.mark.parametrize(("amount", "limit"), [("4.1ms", 0.0041), ("1.9us", 0.0000019)])
+@pytest.mark.parametrize("direction", [-1, 0, 1])
+def test_fractional_latency_boundary_live_and_summary(
+    amount: str, limit: float, direction: int
+) -> None:
+    sample = math.nextafter(limit, direction) if direction else limit
+    gates = [parse_threshold(f"p95 {op} {amount}") for op in ("<=", ">")]
+    stats = WorkerStats(total_requests=1, latencies=[sample])
+    expected = [direction <= 0, direction > 0]
+    assert [passed for _, _, passed in evaluate_thresholds(gates, stats, 1)] == expected
+    saved = evaluate_from_results({"percentiles": {"p95": sample}}, gates)
+    assert [outcome.passed for outcome in saved] == expected

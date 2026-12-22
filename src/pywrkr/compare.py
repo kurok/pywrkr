@@ -349,6 +349,19 @@ _FAIL_ON_STEP_PATTERN = re.compile(
 )
 
 
+def _parse_metric_amount(raw: str, unit: str | None) -> float:
+    """Scale the decimal literal before rounding once to a float.
+
+    Both gate grammars accept plain decimals. Adding the exponent here avoids
+    the double rounding of e.g. float("4.1") / 1000 for a 4.1ms limit.
+    """
+    if unit == "ms":
+        return float(raw + "e-3")
+    if unit == "us":
+        return float(raw + "e-6")
+    return float(raw)
+
+
 def parse_fail_on(expr: str) -> FailOn:
     """Parse a ``--fail-on`` expression such as ``"p95 > +10%"``.
 
@@ -379,21 +392,17 @@ def parse_fail_on(expr: str) -> FailOn:
             "or step:<name>.<field>"
         )
 
-    amount = float(match.group("value"))
+    unit = match.group("unit")
+    amount = _parse_metric_amount(match.group("value"), unit)
     if match.group("sign") == "-":
         amount = -amount
-    unit = match.group("unit")
     relative = unit == "%"
 
     if not relative:
         unit_kind = metric_unit(metric)
         if unit in ("ms", "us", "s") and unit_kind != _SECONDS:
             raise ValueError(f"Invalid unit {unit!r} for {metric!r} in --fail-on {expr!r}")
-        if unit == "ms":
-            amount /= 1000.0
-        elif unit == "us":
-            amount /= 1_000_000.0
-        elif unit is None and unit_kind == _SECONDS:
+        if unit is None and unit_kind == _SECONDS:
             logger.warning(
                 "--fail-on %r has no unit; reading %s as seconds. "
                 "Add 'ms' if that is what you meant.",
