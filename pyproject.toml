@@ -72,6 +72,11 @@ testpaths = ["tests"]
 addopts = "-n 7"
 filterwarnings = [
     "ignore:enable_cleanup_closed:DeprecationWarning:aiohttp",
+    "error:Bare functions are deprecated:DeprecationWarning:aiohttp.web_urldispatcher",
+    "error::aiohttp.web.NotAppKeyWarning",
+    "error:coroutine .* was never awaited:RuntimeWarning",
+    # Pytest reports errors raised while finalizing a coroutine as unraisable exceptions.
+    "error:.*coroutine object:pytest.PytestUnraisableExceptionWarning",
 ]
 
 [tool.mypy]

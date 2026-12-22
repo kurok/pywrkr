@@ -1386,8 +1386,11 @@ class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("boom")
             return await real(*args, **kwargs)
 
+        async def handle_ok(request):
+            return web.Response(text="ok")
+
         app = web.Application()
-        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        app.router.add_get("/", handle_ok)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)

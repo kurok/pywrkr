@@ -37,6 +37,7 @@ CUSTOM = {
     "Host": "vhost.test",
 }
 SECRET = ("X-Api-Key", "Authorization", "Proxy-Authorization")
+SERVER_NAME = web.AppKey("name", str)
 
 
 class _Servers:
@@ -48,7 +49,7 @@ class _Servers:
         self._runners: list[web.AppRunner] = []
 
     async def _handle(self, request: web.Request) -> web.StreamResponse:
-        name = request.app["name"]
+        name = request.app[SERVER_NAME]
         headers = request.headers.copy()
         self.seen.append((name, request.path, headers))
         target = request.query.get("to")
@@ -70,7 +71,7 @@ class _Servers:
     async def __aenter__(self) -> "_Servers":
         for name in ("A", "B"):
             app = web.Application()
-            app["name"] = name
+            app[SERVER_NAME] = name
             app.router.add_route("*", "/{tail:.*}", self._handle)
             runner = web.AppRunner(app)
             await runner.setup()
