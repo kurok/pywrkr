@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scenario `ws:` step that was still waiting when the run ended was not counted, so a run against a dead feed could pass. It now has the time limit of an HTTP step and counts as a request and an error. **Behaviour change:** `--timeout` now limits the handshake, the send and the wait for the expected message together, not each one. (#693)
+- A finished scenario `ws:` step was lost when the server did not answer the close before the run ended, and a large `send` to a server that does not read could hang a `-n` run. Both are now counted. (#693)
+- Every `wss:` scenario step built a new TLS context, which cut throughput about 5 times and inflated the latency. A run now builds one. **Behaviour change:** latencies of `wss:` steps are lower than in older baselines. (#695)
 - Load options and traffic profile parameters that are NaN, infinite or too large for a number are refused before the run, with exit code 64 (`ValueError` in the library, also from `run_autofind()`). `-d nan` never ended, and `step:nan` passed without a request. **Behaviour change:** `--max-p95 inf` and `--max-error-rate inf` no longer turn a gate off; use a large number. (#591)
 - `pywrkr.run()` and `pywrkr.arun()` raise `ValueError` when `users` is combined with `num_requests`, as the command line does. The request count was ignored and more load was sent. **Behaviour change:** remove `num_requests` from such a call. (#592)
 - `Result.exit_code` is 1 when the run misses the `fail_on_rate` floor, as on the command line. It was 0. **Behaviour change:** a Python gate on `exit_code` can now fail for a run that carried too little load. (#593)
