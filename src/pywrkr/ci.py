@@ -137,9 +137,15 @@ def endpoint_outcomes(
     """
     wanted = list(thresholds or ())
     rows: list[tuple[str, list[ThresholdOutcome]]] = []
-    for index, endpoint in enumerate(results.get("endpoints") or (), 1):
+    endpoints = results.get("endpoints")
+    if not isinstance(endpoints, list):
+        raise ValueError("expected an array of endpoints")
+    for index, endpoint in enumerate(endpoints, 1):
         if not isinstance(endpoint, dict):
-            continue
+            raise ValueError(f"endpoint #{index}: expected a JSON object")
+        malformed = malformed_result_field(endpoint)
+        if malformed is not None:
+            raise ValueError(f"endpoint #{index}: has a malformed {malformed!r}")
         rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 
@@ -457,7 +463,7 @@ def render_markdown(
     # The per-endpoint table above already names every expression and its
     # measured value; a flat list next to it repeated each one without saying
     # which endpoint it belonged to.
-    if outcomes and endpoint_rows is None:
+    if outcomes and not endpoint_rows:
         lines.append("")
         lines.append("### Thresholds")
         lines.append("")
@@ -535,6 +541,8 @@ def _verdict_line(
     breached a threshold.
     """
     if endpoint_rows is not None and comparison is None:
+        if not endpoint_rows and outcomes:
+            return "**Failed:** no endpoints were available to evaluate the thresholds."
         failed = [label for label, rows in endpoint_rows if any(not o.passed for o in rows)]
         if failed:
             return (
