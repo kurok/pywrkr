@@ -1,0 +1,251 @@
+# Importing HAR and OpenAPI
+
+`pywrkr har-import` turns a browser recording into a [scenario](scenarios.md) or URL file.
+`pywrkr openapi-import` does the same from an OpenAPI 3 document.
+
+## HAR import
+
+```bash
+pywrkr har-import recording.har -o scenario.json
+pywrkr --scenario scenario.json --think-time 0 -u 10 -c 10 -d 60
+
+pywrkr har-import recording.har --format url-file -o urls.txt
+pywrkr --url-file urls.txt -c 50 -d 30
+```
+
+Pass `--think-time 0` when you run an imported scenario. Otherwise steps without a recorded pause
+get the default of one second (see [think time](scenarios.md#think-time)).
+
+To record a HAR file in Chrome, open DevTools, go to the Network tab, use the application, then
+choose "Save all as HAR with content". Proxies such as Charles and Fiddler also export HAR.
+
+### Options
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `har_file` | required | The HAR file. |
+| `-o`, `--output FILE` | stdout | Where to write. |
+| `--format scenario\|url-file` | `scenario` | Output format. |
+| `--name NAME` | file name without extension | Scenario name. |
+| `--include-static` | off | Keep static assets. |
+| `--domain HOST[:PORT]` | all | Keep this host and its subdomains (repeatable). |
+| `--include REGEX` | all | Keep only URLs that match one of these (repeatable). |
+| `--exclude REGEX` | none | Drop URLs that match (repeatable). |
+| `--preserve-headers` | off | Keep recorded request headers. |
+| `--skip-headers NAME` | none | Add a header to the skip list (repeatable, one name each). |
+| `--keep-header NAME` | none | Remove a header from the skip list (repeatable). |
+| `--no-think-time` | off | Do not derive pauses from the recording. |
+| `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. |
+| `--assert-status` | off | Add `assert_status` for recorded 2xx and 3xx responses. |
+
+Filter rules:
+
+- `--domain` accepts a host, `host:port` or a pasted URL. A bare host matches any port. An IP
+  address matches only itself. A URL without a port means the scheme's default port.
+- `--include` and `--exclude` are searched in the full URL (first 8,192 characters). A pattern with
+  heavy backtracking can hang the import.
+
+### What is kept and what is dropped
+
+Dropped:
+
+- Entries that are not `http` or `https`. `ws`, `wss` and `ftp` entries are counted in a warning.
+  `data:` and similar are dropped silently. Entries with an invalid method are skipped.
+- Static assets, unless `--include-static`. The extension of the URL path decides: `.css`, `.js`,
+  `.map`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.ico`, `.webp`, `.avif`, `.woff`, `.woff2`,
+  `.ttf`, `.eot`, `.otf`, `.mp4`, `.webm`, `.mp3`, `.ogg`.
+- Binary request bodies recorded as base64 (with a warning). Base64 text is decoded and kept.
+- Response bodies and cookies from the response. Only the status is used, for `--assert-status`.
+
+Headers:
+
+- Without `--preserve-headers`, a step gets only `Content-Type`, and only when it has a body. This
+  drops `Cookie` and `Authorization`.
+- With `--preserve-headers`, all headers are kept except the skip list: `accept-encoding`,
+  `connection`, `content-length`, `host`, `origin`, `referer`, `sec-ch-ua`, `sec-ch-ua-mobile`,
+  `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
+  `upgrade-insecure-requests`, `user-agent`. Dropped names are listed in a warning.
+- Several recorded `Cookie` fields are joined with `; `.
+- HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`), which browsers record, are
+  **not** in the skip list. The server rejects a request that carries them. Skip them:
+
+```bash
+pywrkr har-import recording.har --preserve-headers \
+  --skip-headers :authority --skip-headers :method \
+  --skip-headers :path --skip-headers :scheme -o scenario.json
+```
+
+Recorded text that contains `${...}` is treated as a [template](scenarios.md#templates) when the
+scenario runs.
+
+### Scenario output
+
+- All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
+  Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
+- A step keeps the method, path and query, body and chosen headers. JSON object and array bodies are
+  written as JSON. Steps are named `Step N: METHOD /path`.
+- The pause on a step is the time between the end of the previous kept request and the start of this
+  one, times the multiplier, limited to 30 seconds and rounded to 0.01. Without timestamps, the
+  previous request's duration is used. A zero pause is not written.
+
+### URL-file output
+
+One `METHOD URL` line per request (`GET` lines have only the URL). Duplicates are removed. Hosts may
+differ. **Headers, bodies, pauses and assertions are not carried.** pywrkr warns when bodies are
+dropped.
+
+### Recorded credentials
+
+A HAR from a logged-in session contains its secrets. They can end up in the output:
+
+- query strings are always copied into step paths and URL lines;
+- request bodies (such as a login password) are copied in scenario format;
+- `--preserve-headers` keeps `Cookie`, `Authorization`, `X-API-Key` and similar;
+- `user:password@` in a recorded URL stays in `base_url`, and no warning mentions it.
+
+pywrkr keeps these values because a scenario is usually replayed against the same system. It warns
+when a header, query parameter or body field has a credential-like name, or a body's text mentions a
+password, secret, token, API key or credential. The warning names fields, not values; a name that
+looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss things.
+Read the file before you commit it. Replace secrets with `${...}` placeholders and supply them with
+a [data set](scenarios.md#data-sets) or an [`extract`](scenarios.md#extraction-and-correlation) step.
+
+```text
+WARNING [pywrkr.har_import] The generated output contains headers Authorization, Cookie and query parameters access_token and request body fields password, which may hold live credentials from the recorded session. Replace the values with a template such as ${token} and supply them at run time before committing this file.
+```
+
+## OpenAPI import
+
+```bash
+pywrkr openapi-import openapi.json -o scenario.json
+pywrkr openapi-import http://localhost:8000/openapi.json -o scenario.json
+pywrkr openapi-import spec.yaml --include '/api/v2' --exclude '/admin' \
+  --method GET --method POST --tag public \
+  --base-url https://api.example.com --assert-status -o scenario.json
+```
+
+The input is an OpenAPI 3.0 or 3.1 document: a file or an `http(s)` URL, in JSON or YAML. YAML
+needs `pip install "pywrkr[yaml]"`. Swagger 2.0 is rejected; convert it first.
+
+### Options
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `spec` | required | File path or URL. |
+| `-o`, `--output FILE` | stdout | Where to write. |
+| `--format scenario\|url-file` | `scenario` | Output format. |
+| `--name NAME` | `info.title` | Scenario name. |
+| `--method METHOD` | `GET`, `HEAD` | Method to include (repeatable). **Replaces** the default. |
+| `--include REGEX` | all | Keep paths that match (repeatable). |
+| `--exclude REGEX` | none | Drop paths that match (repeatable). Wins over `--include`. |
+| `--tag TAG`, `--tag-filter TAG` | all | Keep operations with this tag, ignoring case (repeatable). |
+| `--base-url URL` | first usable `servers[].url` | Target URL to write. |
+| `--assert-status` | off | Assert the lowest documented 2xx status. |
+| `--think-time SECONDS` | `0` | Scenario `think_time`. |
+| `--timeout SECONDS` | `30` | Timeout for fetching the spec. |
+| `--ssl-verify` | off | Verify the spec host's certificate (`PYWRKR_SSL_VERIFY`). |
+| `--ca-bundle FILE` | none | Trust this CA; implies `--ssl-verify` (`PYWRKR_CA_BUNDLE`). |
+| `--allow-insecure-credentials` | off | Send URL credentials without verification (`PYWRKR_ALLOW_INSECURE_CREDENTIALS`). |
+
+`--include` and `--exclude` match the path key in the document, such as `/widgets/{id}`.
+
+To add write operations, name all the methods you want: `--method GET --method POST`.
+`--method POST` alone generates only `POST` operations.
+
+### How values are filled
+
+pywrkr does not invent data such as ids.
+
+- A schema value comes from `example`, then `examples[0]`, `default`, the first `enum` value or
+  `const`. A parameter's or request body's own `example` wins. For `allOf`, `anyOf` and `oneOf`,
+  only the first option is read.
+- A required or path parameter with no such value becomes `${name}` and is listed in the report.
+- An optional parameter with no such value is left out. Cookie parameters are not written.
+- A request body is generated only for JSON content types. Every property is filled, required or
+  not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
+  formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
+  A required property with no usable type becomes `${name}`; an optional one is left out.
+- `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
+  every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
+  API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
+  the report. Per-operation `security` is not read. No credentials are written.
+
+Steps are named after `operationId`, or `METHOD /path`.
+
+### The report
+
+The report goes to stderr, so `> scenario.json` still gives valid JSON.
+
+```text
+Authentication (no credentials were invented):
+  - `bearerAuth` is HTTP bearer: the Authorization header is templated as `${token}`. Supply it with --data or extract it from a login step.
+
+Needs input -- 2 value(s) the spec did not supply. Each is a ${placeholder}; bind them with --data or an earlier extract step:
+  - listWidgets: query `cursor` -- required, and the spec gives no example/default/enum
+  - getWidget: path `widgetId` -- required, and the spec gives no example/default/enum
+
+Skipped:
+  - 2 mutating operation(s) (POST/PUT/PATCH/DELETE). Only safe methods are generated by default; add --method POST to include them.
+```
+
+A placeholder such as `${widgetId}` is a plain variable. Set it with an `extract` step, or change it
+to `${set.column}` and add a [data set](scenarios.md#data-sets). `--data` cannot set a plain
+variable.
+
+Which `POST` produces the id a later `GET` needs is not inferred. When nothing matches, pywrkr
+writes a scenario with no steps, which cannot be run.
+
+### Before you run the scenario
+
+- **A path in the server URL is not applied.** If `base_url` is `https://api.example.com/v1`, the
+  run requests `/widgets`, not `/v1/widgets`. Add the prefix to each step `path`
+  ([target host rules](scenarios.md#target-host-rules)).
+- With no usable `servers[].url` (relative or templated) and no `--base-url`, pass the URL when you
+  run.
+- An `https` scenario with an `Authorization` header needs `--ssl-verify`.
+- Pass `--think-time 0` to run without the default one-second pause.
+
+### URL-file output
+
+`--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
+It needs an absolute `--base-url` or `servers[].url`. Headers, bodies, names, pauses and assertions
+are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
+file.
+
+### Text from the spec is data
+
+- Only placeholders the importer creates are live. A parameter example such as `${id}` is
+  URL-encoded.
+- An operation whose path key, header parameters or body contain `${` is skipped and listed under
+  Skipped, without the value. Add it by hand.
+- Path keys that do not start with `/` are skipped.
+- A `servers[].url` that is not a clean absolute `http(s)` URL is ignored. A bad `--base-url` is an
+  error.
+- `$ref` must point inside the same document. Bundle multi-file specs first
+  (for example `redocly bundle`).
+
+### Fetching a remote spec
+
+- At most 5 redirects, to `http` or `https` only, never from `https` to `http`.
+- The spec may be at most 32 MiB.
+- `user:password@` in the URL is sent as Basic auth on the first request only, and is not printed.
+  Over `https` it needs `--ssl-verify` or `--allow-insecure-credentials`.
+- Without verification, an `https` URL prints a one-line note.
+- System proxy settings apply.
+
+## Exit codes of the importers
+
+| Code | Meaning |
+|------|---------|
+| 0 | Output written. |
+| 1 | The spec could not be fetched (refused, timeout, 5xx), or the output file could not be written. |
+| 64 | Bad option, unreadable or invalid input, nothing left after HAR filtering, or an output directory that does not exist. |
+
+See also [exit codes](cli-reference.md#exit-codes).
+
+## Examples
+
+- [`sample-recording.har`](../examples/sample-recording.har) and
+  [`har-import-scenario.json`](../examples/har-import-scenario.json)
+- [`openapi-widget-api.json`](../examples/openapi-widget-api.json) and
+  [`openapi-import-scenario.json`](../examples/openapi-import-scenario.json)

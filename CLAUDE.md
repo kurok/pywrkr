@@ -6,7 +6,7 @@ Async Python HTTP benchmarking tool (wrk/ab-inspired) with virtual user simulati
 
 - Python 3.11+, async/await with aiohttp
 - Project packaging via `pyproject.toml` (src layout: `src/pywrkr/`)
-- Optional extras: `[tui]`, `[otel]`, `[http2]`, `[pytest]`, `[dev]`, `[lint]`, `[security]`, `[all]`
+- Optional extras: `[tui]`, `[otel]`, `[http2]`, `[yaml]`, `[pytest]`, `[dev]`, `[lint]`, `[security]`, `[all]`
 
 ## Commands
 
@@ -26,17 +26,17 @@ uv run pytest tests/test_pywrkr.py::TestMakeUrl -v
 # Sequential (useful for debugging)
 uv run pytest tests/ -v -n 0
 
-# Lint & format
-uv run ruff format src/ tests/
-uv run ruff check src/ tests/
+# Lint & format (CI checks the whole repository)
+uv run ruff format .
+uv run ruff check .
 
 # Type check
 uv run python -m mypy src/pywrkr/ --ignore-missing-imports --disable-error-code import-untyped
 
-# Security scan
+# Security scan (needs the `security` extra)
 uv run python -m bandit -r src/pywrkr/ -c pyproject.toml
 
-# Pre-commit (all hooks)
+# Pre-commit (all hooks; install it first with `uv pip install pre-commit`)
 uv run pre-commit run --all-files
 
 # Build
@@ -48,10 +48,13 @@ uv run python -m pywrkr http://localhost:8080/
 
 ## Architecture
 
-- `src/pywrkr/` — main package (worker logic, stats, reporting, HAR import, distributed, observability)
-- `tests/` — unit + integration tests (aiohttp test server, HAR import, reporting, distributed, multi-URL)
+- `src/pywrkr/` — main package (worker logic, backends, WebSockets, scenarios, reporting, HAR/OpenAPI import, distributed, observability, Python API)
+- `src/pytest_pywrkr.py` — pytest plugin
+- `tests/` — unit + integration tests (aiohttp test server, HAR import, reporting, distributed, multi-URL, security, workflows)
+- `docs/` — reference documentation
 - `examples/` — usage examples and sample files
-- `infra/` — infrastructure (Terraform/HCL)
+- `action.yml`, `action/` — GitHub Action
+- `infra/` — Terraform and Jenkins pipelines for AWS (single-region and multi-region)
 - `Dockerfile` — container build
 
 ## Code Style
@@ -96,7 +99,7 @@ Branches MUST use one of these prefixes — other names are **rejected** by GitH
 
 All jobs run on `push` to main and on every PR:
 
-1. **lint** — ruff format check + ruff lint
+1. **lint** — `ruff format --check .` + `ruff check .`
 2. **pre-commit** — trailing whitespace, EOF fixer, YAML/JSON check, ruff
 3. **test** — ubuntu-latest × 3.14 (Ubuntu 26.04 LTS python3), with coverage (85% threshold). macOS is not tested here: see `macos-tests.yml` below
 4. **typecheck** — mypy with configured overrides
@@ -105,7 +108,7 @@ All jobs run on `push` to main and on every PR:
 7. **release-build** — builds the sdist/wheel from the hash-pinned `requirements-build.txt`
 8. **all-checks-pass** — gate job that fails unless every job above succeeded
 
-Separate workflows: `codeql.yml` (CodeQL, `security-and-quality` queries), `action-test.yml` (the GitHub Action), `docker-publish.yml`, `release.yml`/`publish.yml` (releases).
+Separate workflows: `codeql.yml` (CodeQL, `security-and-quality` queries), `action-test.yml` (the GitHub Action), `docker-publish.yml`, `multi-region-image.yml` (builds `infra/multi-region/Dockerfile` on PRs), `sanitize-pr-description.yml`, `release.yml`/`publish.yml` (releases).
 
 **macOS tests** (`macos-tests.yml`, macos-latest × 3.15, Homebrew's python3) run only for a release: `publish.yml` calls them on a `v*` tag and builds and publishes to PyPI only after they pass. To check `main` before tagging: `gh workflow run macos-tests.yml --ref main`. If GitHub has no macOS runner, re-run the failed jobs of the publish run.
 
@@ -135,8 +138,8 @@ for a build with `gh workflow run docker-publish.yml --ref main -f tag=nightly`.
 3. **Make changes** in `src/pywrkr/`, add/update tests in `tests/`
 4. **Run all local checks before committing**:
    ```bash
-   uv run ruff format src/ tests/
-   uv run ruff check src/ tests/ --fix
+   uv run ruff format .
+   uv run ruff check . --fix
    uv run pytest tests/ -v
    uv run python -m mypy src/pywrkr/ --ignore-missing-imports --disable-error-code import-untyped
    uv run pre-commit run --all-files
@@ -151,11 +154,11 @@ for a build with `gh workflow run docker-publish.yml --ref main -f tag=nightly`.
 
 - Never commit `.env` files or secrets
 - The test suite uses real aiohttp test servers — tests may bind local ports
-- `infra/` contains HCL/Terraform — do not modify without understanding the deployment context
-- When adding new CLI flags, update both the argparse setup and the README usage table
+- `infra/` contains HCL/Terraform, Jenkinsfiles and Python scripts — do not modify without understanding the deployment context
+- When adding new CLI flags, update the argparse setup and the docs: every CLI flag must be documented in `docs/cli-reference.md`, the topic pages live in `docs/`, `README.md` is a short overview, and the wiki holds the how-tos
 - HAR import is a subcommand (`pywrkr har-import`) — keep it decoupled from core benchmarking logic
-- Distributed mode uses TCP protocol on port 9220 — be careful with serialization changes
-- Observability exports (OTel, Prometheus) are optional deps — guard imports with try/except
+- Distributed mode uses TCP protocol on port 9220 by default (the single-region stack uses 9000) — be careful with serialization changes
+- OpenTelemetry export is an optional dependency — guard imports with try/except (the Prometheus push needs no extra package)
 - When releasing, update `version` in `pyproject.toml` only — `__version__` is derived from installed package metadata via `importlib.metadata` (see #149), so there is no second location to update
 - Release automation triggers on `v*` tags — verifies version matches pyproject.toml
 - Timing-sensitive tests should assert on **total elapsed time**, not individual intervals (CI runners have jitter)

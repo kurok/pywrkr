@@ -3217,7 +3217,7 @@ def _print_console_results(
             send_span=stats.rate_span,
         )
         print(f"  Target RPS:        {config.rate:,.2f}", file=out)
-        # The README promises "Target RPS vs Actual RPS"; print it under that
+        # docs/load-modes.md promises "Target RPS vs Actual RPS"; print it under that
         # name so the comparison is literal, and say so when the target was
         # missed instead of leaving the operator to subtract two lines. The
         # achieved rate is measured over the send window, so a run that ends by

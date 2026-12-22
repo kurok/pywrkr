@@ -455,7 +455,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         help="Release the connection instead of reading the response body. "
         "Opt-in because it changes what is measured: a released response's "
         "latency excludes receiving it, and total_bytes counts only what was "
-        "read. Steps that inspect the body still read it. See the README",
+        "read. Steps that inspect the body still read it. See docs/load-modes.md",
     )
     parser.add_argument(
         "-R",

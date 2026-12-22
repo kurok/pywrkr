@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 4.0.x   | Yes       |
-| < 4.0   | No        |
+| 5.0.x   | Yes       |
+| < 5.0   | No        |
 
 ## Reporting a Vulnerability
 
@@ -14,7 +14,7 @@ If you discover a security vulnerability in pywrkr, **please do not open a publi
 Instead, report it privately:
 
 1. Go to [Security Advisories](https://github.com/kurok/pywrkr/security/advisories)
-2. Click **"New draft security advisory"**
+2. Click **"Report a vulnerability"**
 3. Provide a clear description of the vulnerability, steps to reproduce, and potential impact
 
 Alternatively, contact the maintainers directly through GitHub.
@@ -44,11 +44,14 @@ Alternatively, contact the maintainers directly through GitHub.
 
 ## Security Practices
 
-- **CI scanning**: CodeQL runs on every push and weekly, covering Python and GitHub Actions
+- **CI scanning**: CodeQL covers Python and GitHub Actions on every pull request, on pushes to `main` and weekly. CI also runs bandit and pip-audit
 - **Least-privilege CI**: All workflows use explicit, minimal `GITHUB_TOKEN` permissions
-- **Pull requests get read-only tokens**: a job that can run for a pull request carries no write scope, with two exceptions: `sanitize-pr-description` writes the description only for branches of this repository, and CodeQL holds `security-events: write` to upload its results. (`release.yml`, which runs only on tag pushes, keeps `contents: write` to create the release.) The image build on a pull request runs in its own read-only job, and the job that pushes and attests to GHCR runs only on `main` and releases. This is stated in the workflows themselves, not left to the repository's fork-token setting, and `tests/test_workflow_permissions.py` enforces it. No workflow uses `pull_request_target`
+- **Pull requests get read-only tokens**: a job that can run for a pull request carries no write scope, with two exceptions: `sanitize-pr-description` writes the description only for branches of this repository, and CodeQL holds `security-events: write` to upload its results. (`release.yml`, which runs only on tag pushes, keeps `contents: write` to create the release.) The image build on a pull request runs in its own read-only job, and the job that pushes and attests the images never runs for a pull request. This is stated in the workflows themselves, not left to the repository's fork-token setting, and `tests/test_workflow_permissions.py` enforces it. No workflow uses `pull_request_target`
 - **Minimal dependencies**: Only `aiohttp` is required at runtime
-- **No secrets in code**: pywrkr does not store credentials; `--basic-auth`, `--cookie` and `--header` values are held in memory during the test run. A value given on the command line is visible to other local users in the process table, so give it in a file (`-A @FILE`) or an environment variable (`PYWRKR_BASIC_AUTH`, `PYWRKR_COOKIE`, `PYWRKR_HEADERS`) instead. In `--master` mode the credentials are sent to every worker in the run configuration, in clear text (the connection is plain TCP, authenticated but not encrypted by `--worker-secret`), so use that mode only on a network you trust
+- **Pinned release inputs**: the release build and the container images install hash-pinned dependencies
+- **Credentials**: pywrkr does not store credentials; `-A`/`--basic-auth`, `-C`/`--cookie` and `-H`/`--header` values are held in memory during the test run. A value given on the command line is visible to other local users in the process table, so give it in a file (`-A @FILE`) or an environment variable (`PYWRKR_BASIC_AUTH`, `PYWRKR_COOKIE`, `PYWRKR_HEADERS`) instead. See [Credentials](docs/cli-reference.md#credentials)
+- **TLS**: certificate verification is off by default. See [TLS verification](docs/cli-reference.md#tls-verification)
+- **Distributed mode**: the master sends the run configuration, including credentials, to every worker in clear text. The connection is plain TCP, authenticated but not encrypted by `--worker-secret`, so use this mode only on a network you trust
 - **Trusted publishing**: PyPI releases use OpenID Connect trusted publishing, no long-lived API tokens
 
 ## Responsible Disclosure

@@ -74,9 +74,9 @@ class TestLaterStepsAlwaysRun(unittest.TestCase):
         out = action["outputs"]["summary-exit-code"]
         self.assertEqual(out["value"], "${{ steps.summary.outputs.summary-exit-code }}")
 
-    def test_summary_exit_code_is_in_the_readme_outputs(self):
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("`summary-exit-code`", readme)
+    def test_summary_exit_code_is_in_the_documented_outputs(self):
+        docs = (REPO_ROOT / "docs" / "ci.md").read_text(encoding="utf-8")
+        self.assertIn("`summary-exit-code`", docs)
 
 
 class TestSummaryFallback(unittest.TestCase):

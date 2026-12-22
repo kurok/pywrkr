@@ -38,7 +38,7 @@ inputs:
     required: false
     default: ""
   save-baseline:
-    description: Write this run's results here as well, to be committed or cached as the new baseline. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched. With `--url-file` in `args` it holds every endpoint (see the README on per-endpoint baselines). The `baseline` input still goes through `summary`, which refuses a `--url-file` result. `--baseline` and `--fail-on` passed in `args` do gate each endpoint and can fail the step, but the `verdict` output stays `pass`.
+    description: Write this run's results here as well, to be committed or cached as the new baseline. Not written when the run was interrupted or failed; a file left from an earlier run is then untouched. With `--url-file` in `args` it holds every endpoint (see "Baselines with --url-file" in docs/ci.md). The `baseline` input still goes through `summary`, which refuses a `--url-file` result. `--baseline` and `--fail-on` passed in `args` do gate each endpoint and can fail the step, but the `verdict` output stays `pass`.
     required: false
     default: ""
   version:

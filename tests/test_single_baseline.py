@@ -1075,13 +1075,13 @@ def test_case_variant_is_the_same_file_on_a_case_insensitive_filesystem(tmp_path
         check_baseline_paths(str(first), str(variant))
 
 
-# --- README recipe -----------------------------------------------------------------------------
+# --- docs recipe -------------------------------------------------------------------------------
 
 
-def test_readme_move_recipe_removes_the_stale_file_first():
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
-    recipe = readme[readme.index("rm -f new.json") :]
+def test_docs_move_recipe_removes_the_stale_file_first():
+    docs = (Path(__file__).resolve().parent.parent / "docs" / "ci.md").read_text(encoding="utf-8")
+    recipe = docs[docs.index("rm -f new.json") :]
     assert recipe.index("--save-baseline new.json") < recipe.index("&& mv new.json baseline.json")
-    for line in readme.splitlines():
+    for line in docs.splitlines():
         if "&& mv " in line:
-            assert "rm -f new.json" in readme[: readme.index(line)]
+            assert "rm -f new.json" in docs[: docs.index(line)]
