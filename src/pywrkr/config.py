@@ -666,6 +666,14 @@ class LatencySampler(ReservoirSampler):
         self._total = sum(p.total for p in parts) - sum(self)
         self._squares = sum(p.squares for p in parts) - sum(x * x for x in self)
 
+    def __eq__(self, other):
+        # Not the sums: rounding can make them differ for the same latencies.
+        if isinstance(other, LatencySampler) and self.totals()[:2] != other.totals()[:2]:
+            return False
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
     @classmethod
     def from_list(
         cls, items: list, capacity: int = DEFAULT_RESERVOIR_SIZE, total_seen: int | None = None
@@ -747,6 +755,13 @@ class BreakdownSampler(ReservoirSampler):
         self._new = sum(p.new_connections for p in parts) - sum(not b.is_reused for b in self)
         self._lows = [min(phase) for phase in zip(*(p.lows for p in parts))]
         self._highs = [max(phase) for phase in zip(*(p.highs for p in parts))]
+
+    def __eq__(self, other):
+        if isinstance(other, BreakdownSampler) and self.totals() != other.totals():
+            return False
+        return super().__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
 
     @classmethod
     def from_list(

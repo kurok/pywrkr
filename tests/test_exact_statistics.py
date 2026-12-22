@@ -117,6 +117,26 @@ def test_non_finite_latencies_are_not_extremes() -> None:
         assert (totals.low, totals.high) == (0.1, 0.2)
 
 
+def test_equal_samples_with_other_totals_are_not_equal() -> None:
+    def latencies(high: float) -> cfg.LatencySampler:
+        sampler = cfg.LatencySampler.from_list([0.1, 0.2], 2, total_seen=9)
+        sampler.set_totals([cfg.LatencyTotals(0.1, high, 2.0, 1.0)])
+        return sampler
+
+    def breakdowns(new: int) -> cfg.BreakdownSampler:
+        kept = [cfg.LatencyBreakdown(ttfb=0.1, is_reused=True)] * 2
+        sampler = cfg.BreakdownSampler.from_list(kept, 2, total_seen=9)
+        sampler.set_totals([sampler.totals()._replace(new_connections=new)])
+        return sampler
+
+    assert latencies(0.5) == latencies(0.5)
+    assert not latencies(0.5) == latencies(0.9)
+    assert breakdowns(3) == breakdowns(3)
+    assert not breakdowns(3) == breakdowns(4)
+    # A plain list still compares by its values.
+    assert latencies(0.5) == [0.1, 0.2]
+
+
 def test_worker_stats_fields_are_still_reservoir_samplers() -> None:
     stats = WorkerStats()
     for samples in (stats.latencies, stats.breakdowns, stats.step_latencies["s"]):
