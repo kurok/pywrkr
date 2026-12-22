@@ -972,6 +972,51 @@ def count_content_encoding(counts: "dict[str, int]", encoding: str, n: int = 1) 
     counts[encoding] = counts.get(encoding, 0) + n
 
 
+class DeclaredLengths:
+    """The ``Content-Length`` values that one target declared in one process.
+
+    ``counts`` maps each value to its number of responses, in the order of the
+    first response, so its first key is the reference. A master needs the counts
+    to compare the responses of its nodes with one reference (#661). It holds at
+    most ``MAX_VALUES`` values: a later one still differs from the reference, but
+    is not counted on its own.
+    """
+
+    __slots__ = ("counts",)
+
+    MAX_VALUES = 1000
+
+    def __init__(self, counts: "dict[int, int] | None" = None):
+        self.counts: dict[int, int] = {} if counts is None else counts
+
+    def matches(self, length: int) -> bool:
+        """Count one response; return whether it has the length of the first one."""
+        counts = self.counts
+        if length in counts or len(counts) < self.MAX_VALUES:
+            counts[length] = counts.get(length, 0) + 1
+        return length == next(iter(counts))
+
+
+def _length_errors_between_nodes(all_stats: "list[WorkerStats]") -> int:
+    """What to add to the nodes' own mismatches to count them against one reference.
+
+    Every node compared its responses with its own first one. The reference of a
+    target in the cluster is that of the first node with a response from it. On
+    another node, the responses equal to that node's own reference become
+    mismatches, and those equal to the cluster's reference stop being any.
+    """
+    references: dict[tuple[str, str], int] = {}
+    extra = 0
+    for stats in all_stats:
+        for target, lengths in (stats.declared_lengths or {}).items():
+            if not lengths.counts:
+                continue
+            own = next(iter(lengths.counts))
+            reference = references.setdefault(target, own)
+            extra += lengths.counts[own] - lengths.counts.get(reference, 0)
+    return extra
+
+
 def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     """Merge a list of WorkerStats into one aggregated WorkerStats.
 
@@ -1016,6 +1061,7 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
             if k not in merged.step_requests and len(merged.step_requests) >= _MAX_STEP_NAMES:
                 k = "[other steps]"
             merged.step_requests[k] += count
+    merged.content_length_errors += _length_errors_between_nodes(all_stats)
     merged.rps_timeline = bound_timeline(merged.rps_timeline)
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     # Nodes send in parallel, so the cluster's send span is the longest of them.
@@ -1228,6 +1274,9 @@ class WorkerStats:
     # element-wise sum and fitted to ceil(duration) when the run is finalised.
     rps_per_second: list[int] = field(default_factory=list)
     content_length_errors: int = 0
+    # With --verify-length, the lengths each (method, URL or step path) declared.
+    # Set on the result of a whole process, for a master; None when not recorded.
+    declared_lengths: "dict[tuple[str, str], DeclaredLengths] | None" = None
     # Redirects that left the origin of the request, so the caller's headers,
     # cookie or credential were not sent there (#536).
     redirect_headers_withheld: int = 0

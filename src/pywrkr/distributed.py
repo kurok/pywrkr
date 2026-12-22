@@ -34,6 +34,7 @@ from pywrkr.config import (
     BenchmarkConfig,
     BreakdownSampler,
     BreakdownTotals,
+    DeclaredLengths,
     Interrupt,
     LatencyBreakdown,
     LatencySampler,
@@ -833,6 +834,15 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "total_bytes": stats.total_bytes,
         "errors": stats.errors,
         "content_length_errors": stats.content_length_errors,
+        # Additive: null without --verify-length; absent from older workers,
+        # whose lengths the master cannot compare with those of other nodes.
+        # Pairs, not an object: the first length is the node's reference.
+        "declared_lengths": None
+        if stats.declared_lengths is None
+        else [
+            [method, target, [list(pair) for pair in lengths.counts.items()]]
+            for (method, target), lengths in stats.declared_lengths.items()
+        ],
         # Additive: absent from older workers, which followed with the headers.
         "redirect_headers_withheld": stats.redirect_headers_withheld,
         "extract_failures": stats.extract_failures,
@@ -1155,6 +1165,48 @@ def _breakdown_sampler(items: list[LatencyBreakdown], data: dict) -> BreakdownSa
     return sampler
 
 
+def _declared_lengths(
+    data: dict, mismatches: int
+) -> "dict[tuple[str, str], DeclaredLengths] | None":
+    """The lengths a node saw per target, or None when it did not record any.
+
+    *mismatches* is the node's own count. Its lengths must account for no more
+    than that, or the merge could take mismatches of other nodes away.
+    """
+    if data.get("declared_lengths") is None:
+        return None
+    targets: dict[tuple[str, str], DeclaredLengths] = {}
+    differing = 0
+    for entry in _field_sequence(data, "declared_lengths"):
+        if (
+            not isinstance(entry, (list, tuple))
+            or len(entry) != 3
+            or not isinstance(entry[0], str)
+            or not isinstance(entry[1], str)
+            or not isinstance(entry[2], (list, tuple))
+        ):
+            raise ValueError("declared_lengths entry must be [method, target, lengths]")
+        method, target, pairs = entry
+        if (method, target) in targets or len(pairs) > DeclaredLengths.MAX_VALUES:
+            raise ValueError("declared_lengths has a repeated target or too many lengths")
+        counts: dict[int, int] = {}
+        for pair in pairs:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("declared_lengths length must be [length, count]")
+            length, count = pair
+            if isinstance(length, bool) or not isinstance(length, int) or length in counts:
+                raise ValueError("declared_lengths length must be an integer given once")
+            counts[length] = int(_non_negative("count", count, "declared_lengths"))
+        targets[method, target] = DeclaredLengths(counts)
+        differing += sum(list(counts.values())[1:])
+    if differing > mismatches:
+        raise ValueError(
+            f"declared_lengths has {differing} differing lengths, "
+            f"more than the {mismatches} content_length_errors"
+        )
+    return targets
+
+
 def _count_map(data: dict, key: str) -> dict:
     """The mapping at *key* with every value a non-negative integer."""
     return {k: int(_non_negative(k, v, key)) for k, v in _field_mapping(data, key).items()}
@@ -1199,6 +1251,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.content_length_errors = int(
         _non_negative("content_length_errors", data.get("content_length_errors", 0))
     )
+    ws.declared_lengths = _declared_lengths(data, ws.content_length_errors)
     ws.redirect_headers_withheld = int(
         _non_negative("redirect_headers_withheld", data.get("redirect_headers_withheld", 0))
     )
@@ -2441,6 +2494,14 @@ async def run_master(
         # A node without rps_per_second would leave holes in the sum; the
         # reports bucket rps_timeline instead for this run.
         merged.rps_per_second = []
+
+    if config.verify_content_length and any(
+        s.declared_lengths is None and s.total_requests for s in all_stats
+    ):
+        logger.warning(
+            "Master: a worker did not send the lengths it saw (an older version?); "
+            "--verify-length cannot compare its responses with those of the other workers."
+        )
 
     if merged.ws is not None and not all_have_ws:
         logger.warning(

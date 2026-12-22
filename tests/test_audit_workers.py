@@ -19,7 +19,7 @@ from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
 import pywrkr.workers as workers
-from pywrkr.config import Interrupt
+from pywrkr.config import DeclaredLengths, Interrupt
 
 # ---------------------------------------------------------------------------
 # wk-10: cache-busting must land in the query, not the fragment
@@ -474,7 +474,7 @@ class TestMalformedContentLength(unittest.IsolatedAsyncioTestCase):
             stats,
             config,
             None,
-            [None],
+            DeclaredLengths(),
         )
         self.assertFalse(result.cancelled)
         self.assertEqual(stats.content_length_errors, 1)
@@ -701,7 +701,7 @@ class TestRedirectHandling(AioHTTPTestCase):
                     stats,
                     config,
                     None,
-                    [None],
+                    DeclaredLengths(),
                     transport_errors=backend.transport_errors,
                 )
         finally:
@@ -824,7 +824,7 @@ class TestCrlfHeaderNotFatal(AioHTTPTestCase):
                     stats,
                     config,
                     None,
-                    [None],
+                    DeclaredLengths(),
                     transport_errors=backend.transport_errors,
                 )
         finally:

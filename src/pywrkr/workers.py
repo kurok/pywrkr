@@ -30,6 +30,7 @@ from pywrkr.config import (
     ActiveUsers,
     AutofindConfig,
     BenchmarkConfig,
+    DeclaredLengths,
     Interrupt,
     RequestCounter,
     StepResult,
@@ -625,7 +626,7 @@ async def _execute_request(
     stats: WorkerStats,
     config: BenchmarkConfig,
     trace_ctx: dict[str, object] | None,
-    expected_length_ref: list[int | None],
+    lengths: DeclaredLengths,
     step_name: str | None = None,
     assertions: "StepAssertions | None" = None,
     log_prefix: str = "",
@@ -726,9 +727,7 @@ async def _execute_request(
                     # and kill the worker.
                     stats.content_length_errors += 1
                 else:
-                    if expected_length_ref[0] is None:
-                        expected_length_ref[0] = declared
-                    if declared != expected_length_ref[0]:
+                    if not lengths.matches(declared):
                         stats.content_length_errors += 1
 
         # Assertion checks (scenario mode). Every failed rule gets its own key
@@ -890,7 +889,7 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 
 # One reference per configured endpoint per run. Use the scenario path template,
 # so generated parameters cannot grow the mapping with every request.
-_LengthRefs = defaultdict[tuple[str, str], list[int | None]]
+_LengthRefs = defaultdict[tuple[str, str], DeclaredLengths]
 
 
 async def worker(
@@ -931,8 +930,8 @@ async def worker(
 
     req_headers = _build_request_headers(config)
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
-    expected_length_ref = length_refs[config.method, config.url]
+        length_refs = _LengthRefs(DeclaredLengths)
+    lengths = length_refs[config.method, config.url]
     read_body = needs_body(config)
     client_timeout = config.timeout_sec
 
@@ -976,7 +975,7 @@ async def worker(
                 stats,
                 config,
                 trace_ctx,
-                expected_length_ref,
+                lengths,
                 read_body=read_body,
                 transport_errors=backend.transport_errors,
             )
@@ -1026,8 +1025,8 @@ async def user_worker(
         deadline = _run_deadline(config, start_time)
     req_headers = _build_request_headers(config)
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
-    expected_length_ref = length_refs[config.method, config.url]
+        length_refs = _LengthRefs(DeclaredLengths)
+    lengths = length_refs[config.method, config.url]
     read_body = needs_body(config)
     active_users.count += 1
     client_timeout = config.timeout_sec
@@ -1073,7 +1072,7 @@ async def user_worker(
                     stats,
                     config,
                     trace_ctx,
-                    expected_length_ref,
+                    lengths,
                     read_body=read_body,
                     log_prefix=f"User {user_id} ",
                     transport_errors=backend.transport_errors,
@@ -1355,7 +1354,7 @@ async def scenario_worker(
     parsed = urlparse(config.url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
+        length_refs = _LengthRefs(DeclaredLengths)
     client_timeout = config.timeout_sec
     interval_start = start_time
     interval_count = 0
@@ -1964,6 +1963,7 @@ async def _finalize_run(
     started_at: str | None = None,
     interrupt: "Interrupt | None" = None,
     tail: StepTail | None = None,
+    length_refs: _LengthRefs | None = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
 
@@ -2036,6 +2036,8 @@ async def _finalize_run(
     # what a distributed worker reports to its master.
     merged.rate_span = rate_limiter.send_span() if rate_limiter is not None else None
     merged.crashed_workers = crashed_workers
+    if config.verify_content_length and length_refs is not None:
+        merged.declared_lengths = dict(length_refs)
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
     )
@@ -2297,7 +2299,7 @@ async def run_benchmark(
     deadline = _run_deadline(config, start_time)
     # One runtime for the whole run so row cursors and counters are shared.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
-    length_refs = _LengthRefs(lambda: [None])
+    length_refs = _LengthRefs(DeclaredLengths)
 
     backend = create_backend(config, config.connections)
 
@@ -2397,6 +2399,7 @@ async def run_benchmark(
             deadline_task=deadline_task,
             started_at=started_at,
             interrupt=interrupt,
+            length_refs=length_refs,
         )
     finally:
         # Normal finalization drains the exporter. Cancellation can skip or
@@ -2536,7 +2539,7 @@ async def run_user_simulation(
     # One runtime for the whole run: row cursors are shared so `unique` is unique
     # across users, and counter() is monotonic across the run rather than per user.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
-    length_refs = _LengthRefs(lambda: [None])
+    length_refs = _LengthRefs(DeclaredLengths)
 
     # Ramp-up: stagger user launches
     ramp_delay = config.ramp_up / num_users if config.ramp_up > 0 and num_users > 1 else 0
@@ -2639,6 +2642,7 @@ async def run_user_simulation(
             started_at=started_at,
             interrupt=interrupt,
             tail=tail,
+            length_refs=length_refs,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:
