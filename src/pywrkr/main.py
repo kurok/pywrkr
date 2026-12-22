@@ -1237,7 +1237,7 @@ def _add_websocket_options(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=DEFAULT_WS_RECONNECT_DELAY,
         metavar="SECONDS",
-        help=f"Pause before reconnecting (default: {DEFAULT_WS_RECONNECT_DELAY})",
+        help=f"Pause before every reconnect (default: {DEFAULT_WS_RECONNECT_DELAY})",
     )
 
 

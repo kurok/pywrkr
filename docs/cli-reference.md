@@ -223,12 +223,12 @@ These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.m
 | `--ws-max-message-size` | `4194304` | Bytes, > 0 |
 | `--ws-close-timeout` | `5.0` | Seconds, > 0 |
 | `--ws-reconnect` | off | Reopen a socket that the server closed |
-| `--ws-reconnect-delay` | `1.0` | Seconds to wait after a failed handshake before the next attempt |
+| `--ws-reconnect-delay` | `1.0` | Seconds to wait before every reconnect |
 
 A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-l`, `-R`, `--http2`,
 `--follow-redirects`, `--latency-breakdown`, `--rate`, `--rate-ramp`, `--traffic-profile`,
-`--scenario`, `--autofind`, `--master` and `--url-file`. `-H` applies to the
-handshake. `-A` is accepted but not sent; use `-H 'Authorization: Basic ...'`.
+`--scenario`, `--autofind`, `--master` and `--url-file`. `-H` and `-A` apply to the
+handshake.
 
 On an HTTP target, `--ws-message`, `--ws-expect-reply`, `--ws-reply-timeout`, `--ws-subprotocol`,
 `--ws-ping-interval` and `--ws-reconnect` are errors. The other `--ws-*` options are ignored.

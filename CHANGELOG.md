@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `openapi-import` no longer loses the path of the server URL. With `servers: https://api.example.com/v1` (or `--base-url`) the generated scenario requested `/widgets` instead of `/v1/widgets`, because a run uses only the scheme, host and port of `base_url`. The path is now part of each step `path`, and `base_url` holds only the origin. **Behaviour change:** if you added the prefix to an imported file by hand, do not add it to a new import. The url-file output is unchanged. (#551)
 - `har-import --preserve-headers` no longer copies the HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`) into the scenario. A server refuses a request that carries them, so every replayed request failed with 400. (#555)
+- `-A` and `PYWRKR_BASIC_AUTH` are now sent with the handshake of a `ws://` or `wss://` target. They were accepted and silently dropped, so the run tested the anonymous path. (#563)
+- `--ws-reconnect-delay` now applies before every reconnect. It applied only after a failed handshake, so a server that accepted a socket and then closed it was flooded (thousands of handshakes per second from one connection). **Behaviour change:** a `--ws-reconnect` run against such a server now makes about one attempt per second and connection by default. (#564)
 
 ## [5.0.0] - 2026-12-22
 
