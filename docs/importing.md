@@ -166,6 +166,14 @@ pywrkr does not invent data such as ids.
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
   A required property with no usable type becomes `${name}`; an optional one is left out.
+- A step with a body gets the `Content-Type` the spec declares, such as `application/merge-patch+json`.
+  A range such as `application/*+json` becomes `application/json`.
+- For `application/json` and `+json` types, a number, boolean or string example is sent as JSON, so
+  `hello` goes out as `"hello"`. A string that is itself JSON text is sent as written when the
+  schema's type is not `string`. For other types, such as `application/x-ndjson`, a string is always
+  sent as written.
+- A body example or default that is null or empty is sent as `null` only when the schema allows null.
+  Otherwise it counts as not given.
 - `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
   every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
