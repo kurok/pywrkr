@@ -447,9 +447,7 @@ pipeline {
                     scaleToZero()
                 }
             }
-            node('') {
-                cleanWs()
-            }
+            cleanWs()
         }
     }
 }

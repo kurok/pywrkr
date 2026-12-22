@@ -554,7 +554,7 @@ def _build_operation(
     shared_params: list,
     skipped: list[str],
 ) -> Operation:
-    parameters: list[dict] = []
+    parameters: dict[tuple[str, str], dict] = {}
     for param in list(shared_params) + list(raw.get("parameters", [])):
         try:
             resolved = _resolve(param, spec)
@@ -562,7 +562,8 @@ def _build_operation(
             skipped.append(f"{method} {path}: parameter skipped ({e})")
             continue
         if isinstance(resolved, dict) and resolved.get("name"):
-            parameters.append(resolved)
+            key = (str(resolved["name"]), str(resolved.get("in", "query")).lower())
+            parameters[key] = resolved
 
     body, content_type = _select_body(spec, raw, f"{method} {path}", skipped)
     return Operation(
@@ -571,7 +572,7 @@ def _build_operation(
         operation_id=raw.get("operationId"),
         summary=raw.get("summary"),
         tags=tuple(str(t) for t in raw.get("tags", []) if isinstance(t, str)),
-        parameters=parameters,
+        parameters=list(parameters.values()),
         body=body,
         body_content_type=content_type,
         success_status=_success_status(raw),

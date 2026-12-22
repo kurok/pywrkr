@@ -174,9 +174,10 @@ The full output starts with a table of every metric with `Baseline`, `Current`, 
 
 ### Config differences
 
-pywrkr warns when the runs differ in `mode`, `connections`, `users`, `duration`, `num_requests`,
-`rate`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. A field that one file did
-not record is skipped. `--strict-config` turns the warning into exit `1`, even when a rule also
+pywrkr warns when the runs differ in `mode`, `connections`, `users`, `pool_size`, `duration`,
+`num_requests`, `rate`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. With `-u`,
+`connections` is the number of users and `pool_size` is `-c`. A field that one file did not record is
+skipped. `--strict-config` turns the warning into exit `1`, even when a rule also
 fired.
 
 ```text
@@ -433,7 +434,7 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `github-token` | `${{ github.token }}` | Token for the comment |
 | `soft-fail` | `false` | Report failures without failing the step |
 | `html-report` | `""` | Also write an HTML report here. With two or more `--url-file` entries it writes `name-1.html`, `name-2.html` and so on |
-| `results-file` | `pywrkr-results.json` | Where the JSON results go |
+| `results-file` | `pywrkr-results.json` | Where the JSON results go. The folder must exist |
 | `summary-file` | `pywrkr-report.md` | Where the markdown report goes |
 | `title` | `pywrkr performance report` | Report heading |
 | `job-summary` | `true` | Append the report to the job summary |
@@ -452,7 +453,7 @@ reproducible runs.
 | `error-rate` | Percentage |
 | `total-requests` | Request count |
 | `max-sustainable-users` | User count found by `--autofind`. Empty otherwise |
-| `results-file` | Path of the JSON results |
+| `results-file` | Path of the JSON results. Empty when the run wrote no result |
 | `summary-file` | Path of the markdown report |
 | `summary-exit-code` | Exit code of `pywrkr summary`: `0`, `2`, `3`, `4` or `64` |
 
@@ -464,7 +465,8 @@ values follow the [`summary`](#pywrkr-summary) rules.
 - The verdict is not `pass`, unless `soft-fail` is `true`.
 - The verdict is `pass` but the benchmark exited non-zero (for example every request failed), unless
   `soft-fail` is `true`.
-- The install, input check or benchmark produced no result. `soft-fail` does not apply.
+- The install, input check or benchmark produced no result. `soft-fail` does not apply. A file from
+  an earlier run at `results-file` is kept but not reported, and the `results-file` output is empty.
 
 The `verdict` output comes from the `thresholds`, `baseline` and `fail-on` inputs. Gates passed
 in `args` (such as `--threshold`, or `--baseline` with `--fail-on`) fail the step through the

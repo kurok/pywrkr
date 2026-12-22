@@ -63,6 +63,7 @@ from pywrkr.feeders import (
     FEEDER_STRATEGIES,
     Feeder,
     shard_rows,
+    validate_unique_capacity,
 )
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.reporting import (
@@ -1844,6 +1845,14 @@ async def run_master(
     if not (worker_wait_timeout > 0 and math.isfinite(worker_wait_timeout)):
         raise ValueError(
             f"worker_wait_timeout must be a positive number of seconds, got {worker_wait_timeout!r}"
+        )
+    if config.scenario and config.scenario.data:
+        validate_unique_capacity(
+            config.scenario.data,
+            config.users or config.connections,
+            config.num_requests,
+            len(config.scenario.steps),
+            nodes=expect_workers,
         )
     # In a thread: resolving ``localhost`` is a blocking getaddrinfo call.
     await asyncio.to_thread(check_master_auth, host, worker_secret)
