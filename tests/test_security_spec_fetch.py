@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import http.server
+import io
 import json
 import os
 import shutil
@@ -27,6 +28,7 @@ import ssl
 import subprocess  # nosec B404 - runs this interpreter with fixed arguments
 import sys
 import threading
+from urllib.request import Request
 
 import pytest
 
@@ -228,6 +230,35 @@ def test_redirect_to_ftp_is_refused(servers):
             listener.accept()
     finally:
         listener.close()
+
+
+@pytest.mark.parametrize(
+    ("location", "diagnostic"),
+    [
+        ("http://example.test/spec", "https to http"),
+        ("ftp://example.test/spec", "unsupported scheme"),
+    ],
+)
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_refused_redirect_closes_response(location, diagnostic, close_fails):
+    class RedirectResponse(io.BytesIO):
+        def read(self, *args, **kwargs):
+            pytest.fail("refused redirects must not read the response body")
+
+        def close(self):
+            super().close()
+            if close_fails:
+                raise OSError("error closing the response socket")
+
+    request = Request("https://example.test/redirect")
+    handler = oi._make_redirect_handler()()
+    response = RedirectResponse(b"unused response body")
+    try:
+        with pytest.raises(SpecError, match=diagnostic):
+            handler.redirect_request(request, response, 302, "Found", {}, location)
+        assert response.closed
+    finally:
+        io.BytesIO.close(response)
 
 
 def test_more_than_five_redirects_are_refused(servers):

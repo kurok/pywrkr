@@ -6599,14 +6599,16 @@ class TestRunMasterTimeout(unittest.TestCase):
         from pywrkr.distributed import run_master
 
         async def _run():
-            config = pywrkr.BenchmarkConfig(url="http://example.com", duration=1)
-            # Patch the timeout to be very short
-            with patch("pywrkr.distributed.asyncio.wait_for", side_effect=asyncio.TimeoutError):
-                result = await run_master(config, "127.0.0.1", 0, expect_workers=1)
-            return result
+            config = pywrkr.BenchmarkConfig(url="http://127.0.0.1/", duration=1)
+            async with asyncio.timeout(5):
+                return await run_master(
+                    config, "127.0.0.1", 0, expect_workers=1, worker_wait_timeout=0.02
+                )
 
-        result = asyncio.run(_run())
+        with self.assertLogs("pywrkr.distributed", level="ERROR") as logs:
+            result = asyncio.run(_run())
         self.assertIsNone(result)
+        self.assertIn("waiting for workers (0/1 connected)", "\n".join(logs.output))
 
 
 class TestRunMasterUnexpectedMsg(unittest.TestCase):
@@ -7010,8 +7012,11 @@ class TestScenarioThinkTimeFallback(AioHTTPTestCase):
 
     async def get_application(self):
         app = web.Application()
-        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        app.router.add_get("/", self.handle_ok)
         return app
+
+    async def handle_ok(self, request):
+        return web.Response(text="ok")
 
     def _url(self):
         return f"http://localhost:{self.server.port}/"

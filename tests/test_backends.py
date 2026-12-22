@@ -124,6 +124,15 @@ class TestCreateBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(backend.aclose)
         self.assertEqual(backend.connector.limit, 7)
 
+    async def test_connector_uses_ssl_cleanup_only_when_needed(self):
+        config = pywrkr.BenchmarkConfig(url="https://example.com/")
+        for needs_cleanup in (True, False):
+            with self.subTest(needs_cleanup=needs_cleanup):
+                with patch("aiohttp.connector.NEEDS_CLEANUP_CLOSED", needs_cleanup):
+                    backend = create_backend(config, 1)
+                self.addAsyncCleanup(backend.aclose)
+                self.assertEqual(backend.connector._cleanup_closed_disabled, not needs_cleanup)
+
     async def test_aclose_is_idempotent(self):
         backend = create_backend(pywrkr.BenchmarkConfig(url="http://example.com/"), 1)
         await backend.aclose()
@@ -790,6 +799,63 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
                         await session.send("GET", url, {}, None, 0.01)
             resp = await session.send("GET", self.server.url, {}, None, 5)
         self.assertEqual(resp.status, 200)
+
+    async def _cancel_connect_waiter(self, backend, session, *, timeout):
+        import httpcore
+
+        connecting = asyncio.Event()
+        release = asyncio.Event()
+        waiting = asyncio.Event()
+        connect = httpcore.AsyncHTTPConnection._connect
+
+        def send():
+            return session.send("GET", self.server.url, {}, None, 5)
+
+        async def hold_connect(conn, request):
+            connecting.set()
+            await release.wait()
+            return await connect(conn, request)
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            with patch.object(httpcore.AsyncHTTPConnection, "_connect", hold_connect):
+                first = tasks.create_task(send())
+                await connecting.wait()
+                (conn,) = backend._transport._pool.connections
+                self.addAsyncCleanup(conn.aclose)
+                handle = conn.handle_async_request
+
+                async def wait_for_connect(request):
+                    waiting.set()
+                    return await handle(request)
+
+                # Cancel while the second request waits for the first's lock.
+                # httpcore 1.0.9 drops the connection from the pool here, even
+                # though the first request can still open a socket on it.
+                with patch.object(conn, "handle_async_request", wait_for_connect):
+                    if timeout:
+                        # Fire the last-resort timeout at the first suspension.
+                        with patch("pywrkr.backends._TOTAL_TIMEOUT_MARGIN", -5):
+                            with self.assertRaises(TimeoutError):
+                                await send()
+                        self.assertTrue(waiting.is_set())
+                    else:
+                        second = tasks.create_task(send())
+                        await waiting.wait()
+                        second.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await second
+                release.set()
+                self.assertEqual((await first).status, 200)
+        return conn
+
+    async def test_cancelled_waiter_does_not_leak_the_connecting_socket(self):
+        backend, session = await self._session(keepalive=False)
+        async with session:
+            first = await self._cancel_connect_waiter(backend, session, timeout=False)
+            second = await self._cancel_connect_waiter(backend, session, timeout=True)
+            self.assertTrue(first.is_closed())  # repeated cancellations don't accumulate sockets
+        await backend.aclose()
+        self.assertTrue(second.is_closed())
 
     async def test_last_resort_cancellation_does_not_leak_streams(self):
         # A negative margin makes the cancelling timeout fire before httpx's own,

@@ -414,8 +414,11 @@ class TestStreamingDelivery(AioHTTPTestCase):
         self.pushes: list[str] = []
         app = web.Application()
         app.router.add_post("/metrics/job/pywrkr", self.handle_push)
-        app.router.add_get("/t", lambda r: web.Response(text="ok"))
+        app.router.add_get("/t", self.handle_target)
         return app
+
+    async def handle_target(self, request):
+        return web.Response(text="ok")
 
     async def handle_push(self, request):
         self.pushes.append(await request.text())

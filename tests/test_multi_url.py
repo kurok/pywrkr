@@ -176,9 +176,12 @@ class TestRunMultiUrlReportsCrashes(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("boom")
             return await real(*args, **kwargs)
 
+        async def handle_ok(request):
+            return web.Response(text="ok")
+
         app = web.Application()
-        app.router.add_get("/a", lambda r: web.Response(text="ok"))
-        app.router.add_get("/b", lambda r: web.Response(text="ok"))
+        app.router.add_get("/a", handle_ok)
+        app.router.add_get("/b", handle_ok)
         runner = web.AppRunner(app)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)

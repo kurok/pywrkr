@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
+from aiohttp import connector as aiohttp_connector
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
@@ -759,7 +760,8 @@ class AiohttpBackend(Backend):
             # reached for http:// targets, where the setting is unused anyway.
             ssl=ssl_ctx if ssl_ctx is not None else True,
             force_close=not config.keepalive,
-            enable_cleanup_closed=True,
+            # Older interpreters need aiohttp to abort lingering SSL transports.
+            enable_cleanup_closed=aiohttp_connector.NEEDS_CLEANUP_CLOSED,
             # None unless PYWRKR_DENY_PRIVATE_TARGETS is set (#485).
             socket_factory=socket_factory_for_env(),
         )
@@ -1019,20 +1021,15 @@ class HttpxSession(BackendSession):
                 if attempt == 0 and "SEND_HEADERS in state" in message and "CLOSED" in message:
                     continue
                 raise
-            except TimeoutError:
-                # The last-resort timeout (httpx's own were translated above).
-                # The cleanup is shielded so a cancel cannot interrupt it.
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                # Only the last-resort timeout closes idle pooled connections.
+                # An external cancellation may be stopping just one worker.
                 if self._backend is not None:
-                    await asyncio.shield(self._backend.retire_cut_off_setups())
-                    await asyncio.shield(self._backend.evict_connections(generation))
-                raise
-            except asyncio.CancelledError:
-                # Typically the stop grace at the end of a run, while other
-                # workers may still be sending: retire the connection without
-                # closing it, so their requests are not caught in the teardown.
-                if self._backend is not None:
-                    await asyncio.shield(self._backend.retire_cut_off_setups(close=False))
-                    await asyncio.shield(self._backend.evict_connections(generation, close=False))
+                    close = isinstance(exc, TimeoutError)
+                    # Capture detached connections before yielding to their owners.
+                    await self._backend.reap_detached_connections()
+                    await asyncio.shield(self._backend.retire_cut_off_setups(close=close))
+                    await asyncio.shield(self._backend.evict_connections(generation, close=close))
                 raise
             else:
                 if self._drop_cookies:
@@ -1123,6 +1120,7 @@ class HttpxBackend(Backend):
         self._httpx = _import_httpx()
         self._config = config
         self.generation = 0
+        self._detached: set = set()
         self._cleartext = urlparse(config.url).scheme != "https"
         self.phases = HTTPX_PHASES
         self.transport_errors = (
@@ -1177,6 +1175,31 @@ class HttpxBackend(Backend):
             drop_cookies=not self._config.session_cookies,
             backend=self,
         )
+
+    async def reap_detached_connections(self) -> None:
+        """Take ownership of connections dropped while another request connects.
+
+        In httpcore 1.0.9 cancelling a waiter on the connect lock marks the
+        connection failed. The pool removes it, but the lock holder can still
+        open a socket. Keep it until no request is assigned to it, checking
+        again on each cancellation so long runs don't accumulate sockets.
+        """
+        try:
+            pool = self._transport._pool
+            assigned = {req.connection for req in pool._requests}
+            detached = assigned.difference(pool.connections)
+        except (AttributeError, TypeError):  # httpcore internals changed
+            return
+        idle = self._detached - assigned
+        self._detached = {conn for conn in detached if getattr(conn, "_connect_failed", False)}
+        if idle:
+            await asyncio.shield(self._close_detached(idle))
+
+    @staticmethod
+    async def _close_detached(connections: set) -> None:
+        for conn in connections:
+            with contextlib.suppress(Exception):
+                await conn.aclose()
 
     async def retire_cut_off_setups(self, close: bool = True) -> None:
         """Retire h2 connections whose set-up was cut off by a cancellation.
@@ -1262,7 +1285,11 @@ class HttpxBackend(Backend):
                 await conn.aclose()
 
     async def aclose(self) -> None:
-        await self._transport.aclose()
+        try:
+            await self._transport.aclose()
+        finally:
+            await self._close_detached(self._detached)
+            self._detached.clear()
 
     @property
     def describe(self) -> str:

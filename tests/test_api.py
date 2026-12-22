@@ -343,11 +343,11 @@ class TestRunFromEventLoop(unittest.TestCase):
 class TestApiIntegration(AioHTTPTestCase):
     async def get_application(self):
         app = web.Application()
-        app.router.add_get("/", lambda r: self._ok())
-        app.router.add_get("/next", lambda r: self._ok())
+        app.router.add_get("/", self._ok)
+        app.router.add_get("/next", self._ok)
         return app
 
-    async def _ok(self):
+    async def _ok(self, request):
         return web.json_response({"ok": True})
 
     def _url(self):
@@ -524,12 +524,16 @@ def _crash_first_request():
     return patch("pywrkr.workers._execute_request", flaky)
 
 
+async def _ok_response(request):
+    return web.Response(text="ok")
+
+
 class TestCrashedWorkers(AioHTTPTestCase):
     """A crashed connection or virtual user is reported, not silently dropped (#433)."""
 
     async def get_application(self):
         app = web.Application()
-        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        app.router.add_get("/", _ok_response)
         return app
 
     def _url(self):
@@ -589,7 +593,7 @@ class TestCrashedWorkersBuildResult(unittest.TestCase):
 class TestSyncRun(AioHTTPTestCase):
     async def get_application(self):
         app = web.Application()
-        app.router.add_get("/", lambda r: web.Response(text="ok"))
+        app.router.add_get("/", _ok_response)
         return app
 
     async def test_run_spins_its_own_loop(self):
