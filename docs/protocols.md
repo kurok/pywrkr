@@ -182,8 +182,19 @@ table are relative to `total_requests`, so they can be small in a messaging run.
 messages, a failed handshake is an error but not a request. An `error_rate` threshold can then exceed
 100%.
 
-After a reply timeout, the next frame on that socket belongs to the old message. pywrkr stops timing
-until it has read the late replies, and counts them as `unexpected_replies`.
+With `--ws-expect-reply`, a socket sends its next message only after the reply to the last one, or
+after that reply is given up:
+
+- No reply within `--ws-reply-timeout` is one `ws_reply_timeout` error for that message.
+- pywrkr then waits for the late reply, at most one more `--ws-reply-timeout`. A late reply is
+  counted in `unexpected_replies` and is not timed.
+- After that the reply is treated as lost and the socket sends the next message. A server that stays
+  silent therefore gives one error for each message, and at most one message per two timeouts.
+- Replies carry no message ID. A reply that comes later than two timeouts can be taken for the reply
+  to the next message, so its round-trip time is too short. If replies can be that late, use a longer
+  `--ws-reply-timeout`.
+- When the run stops, a message in flight gets at most one more second for its reply. Without one it
+  is a `ws_reply_timeout` error.
 
 The run exits 1 when no socket could be opened and at least one handshake failed. All other
 [exit codes](cli-reference.md#exit-codes) work as in an HTTP run.
@@ -234,7 +245,9 @@ nothing was measured. Times are in seconds.
 | `ws_transport_error` | A protocol or transport error while receiving, including an oversized message. |
 
 A socket that the server closes is one dropped connection and one error, also when a send fails on
-it. `ws_send_...` is counted only when no close was read.
+it. `ws_send_...` is counted only when no close was read. If the server closes while pywrkr waits for
+a late reply, the drop and the close code are recorded and the `ws_reply_timeout` of that message
+stays the only error.
 
 ### WebSocket steps in scenarios
 
