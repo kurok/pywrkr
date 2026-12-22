@@ -730,6 +730,20 @@ class TestWebSocketBenchmark(WsServerCase):
         await run_websocket_benchmark(config, install_signal_handlers=False)
         self.assertEqual(self.server.headers[0].get("X-Trace"), "abc")
 
+    async def test_basic_auth_reaches_the_handshake(self):
+        config = self.config("/echo", basic_auth="u:p", connections=1)
+        await run_websocket_benchmark(config, install_signal_handlers=False)
+        self.assertEqual(self.server.headers[0].get("Authorization"), "Basic dTpw")
+
+    async def test_reconnect_waits_after_the_server_closed_the_socket(self):
+        config = self.config("/hangup", connections=1, duration=1.0, ws_reconnect=True)
+        config.websocket.reconnect_delay = 0.4
+        stats, _ = await run_websocket_benchmark(config, install_signal_handlers=False)
+        self.assertGreater(stats.ws.reconnects, 0)
+        # One second holds at most two pauses of 0.4 s; without the pause a
+        # local server takes thousands of handshakes.
+        self.assertLessEqual(stats.ws.reconnects, 2)
+
     async def test_reconnect_reopens_a_socket_the_server_closed(self):
         config = self.config("/hangup", connections=1, duration=1.0, ws_reconnect=True)
         config.websocket.reconnect_delay = 0.05

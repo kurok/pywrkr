@@ -308,16 +308,15 @@ async def _socket_worker(
         attempts += 1
         if attempts > 1:
             ws_stats.reconnects += 1
-        connected = await _run_one_connection(
+        await _run_one_connection(
             session, url, config, ws_config, stats, ws_stats, fleet, stop, ssl_ctx, run_start
         )
         if stop.is_set() or not ws_config.reconnect:
             return
-        if not connected:
-            # A target that refuses the upgrade will refuse it again in a
-            # microsecond-tight loop; back off rather than spinning.
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=ws_config.reconnect_delay)
+        # Before every reconnect, not only after a refused upgrade: a server that
+        # accepts and then closes would otherwise be flooded with handshakes.
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=ws_config.reconnect_delay)
 
 
 async def _run_one_connection(
@@ -335,8 +334,12 @@ async def _run_one_connection(
     """One connect/use/close cycle. Returns True if the handshake succeeded."""
     if run_start is None:
         run_start = time.monotonic()
+    # Imported here: pywrkr.workers imports this module.
+    from pywrkr.workers import _build_request_headers
+
     kwargs: dict[str, Any] = {
-        "headers": dict(config.headers) or None,
+        # Basic auth and cookies included, as for an HTTP request.
+        "headers": _build_request_headers(config) or None,
         "timeout": aiohttp.ClientWSTimeout(ws_close=ws_config.close_timeout),
         "autoping": True,
         "max_msg_size": ws_config.max_message_size,

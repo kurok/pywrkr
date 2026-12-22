@@ -145,19 +145,15 @@ pywrkr wss://ws.example.com/feed -c 1000 -d 300 --ramp-up 30
 | `--ws-max-message-size BYTES` | `4194304` | Largest accepted message. A larger one is a `ws_transport_error`. Must be `> 0`. |
 | `--ws-close-timeout SECONDS` | `5.0` | How long to wait for the server's close frame. Must be `> 0`. |
 | `--ws-reconnect` | off | Open a new socket when one ends. |
-| `--ws-reconnect-delay SECONDS` | `1.0` | Pause after a failed handshake before the next attempt. |
-
-`--ws-reconnect-delay` applies only after a failed handshake. A socket that opened and then closed is
-reopened at once, so a server that closes immediately causes a tight reconnect loop.
+| `--ws-reconnect-delay SECONDS` | `1.0` | Pause before every reconnect, after a closed socket and after a failed handshake. |
 
 Without `--ws-reconnect`, a closed socket is not replaced. When no socket is left, the run ends
 before `-d`.
 
 ### Other options with a WebSocket target
 
-- `-H` headers are sent with the handshake. `--timeout` limits the handshake.
-- `-A` is accepted but **not sent**. Send an explicit `-H 'Authorization: Basic ...'` instead, and
-  see [Credentials](cli-reference.md#credentials) for keeping it off the command line.
+- `-H` headers and `-A` credentials are sent with the handshake. `--timeout` limits the handshake.
+  See [Credentials](cli-reference.md#credentials) for keeping them off the command line.
 - These are rejected: `-m`, `-b`, `-p`, `-n`, `-C`, `-u`, `-R`, `-l`, `--rate`, `--rate-ramp`,
   `--traffic-profile`, `--http2`, `--follow-redirects`, `--latency-breakdown`, `--autofind`,
   `--url-file`, `--scenario` and `--master`.
