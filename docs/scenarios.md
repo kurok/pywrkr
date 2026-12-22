@@ -404,7 +404,7 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
 |-----|---------|
 | `ws` | The `ws://` or `wss://` URL. See [WebSocket URLs](#websocket-urls). |
 | `send` | Text message sent after the connection opens. |
-| `expect_message_contains` | Wait, up to `--timeout`, for a message that contains this text. All messages are checked. Needs `send`. |
+| `expect_message_contains` | Wait for a message that contains this text. All messages are checked. Needs `send`. |
 | `hold` | Keep the socket open afterwards: `"30s"`, `"250ms"` or a number of seconds. |
 
 - `method`, `body` and all `assert_*` keys are rejected on a `ws:` step. Use
@@ -413,6 +413,11 @@ A `ws:` step opens a WebSocket on the same session as the HTTP steps, so cookies
   needs `expect_message_contains`, and `header` rules always fail.
 - The step latency covers the handshake, the send and the wait for the expected message. `hold` is
   not included.
+- `--timeout` limits the handshake, the send and the wait for the expected message together. Near the
+  end of a run the limit is the time left plus 1 second, as for an
+  [HTTP request](load-modes.md#duration-mode). A step that runs out of time is counted as failed.
+- `--timeout` does not limit `hold`. A `hold` that is still going when the run ends, or is
+  interrupted, stops there and the step counts as successful.
 - If the server closes the socket during `hold`, the step fails with `ws_closed_by_peer`, also when it
   closes with a normal code such as 1000.
 - A failed `ws:` step ends the iteration. Error keys include `WSHandshake 404` with
