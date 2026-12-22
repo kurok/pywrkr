@@ -191,6 +191,16 @@ class ImportReport:
 # ---------------------------------------------------------------------------
 
 
+def _text_dates_loader(yaml: Any) -> Any:
+    """A SafeLoader that keeps an unquoted date as text, because JSON has no date type."""
+    timestamp = "tag:yaml.org,2002:timestamp"
+    resolvers = {
+        first: [(tag, pattern) for tag, pattern in entries if tag != timestamp]
+        for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    return type("_TextDatesLoader", (yaml.SafeLoader,), {"yaml_implicit_resolvers": resolvers})
+
+
 def _parse_document(text: str, origin: str) -> dict:
     """Parse JSON, falling back to YAML."""
     try:
@@ -204,7 +214,11 @@ def _parse_document(text: str, origin: str) -> dict:
                 "and pyyaml is not installed to try YAML. Install with: pip install pyyaml"
             ) from None
         try:
-            data = yaml.safe_load(text)
+            loader = _text_dates_loader(yaml)(text)
+            try:
+                data = loader.get_single_data()
+            finally:
+                loader.dispose()
         except yaml.YAMLError as yaml_error:
             # PyYAML's full message quotes lines of the document. `problem` can
             # still name a tag or alias token (same as _parse_scenario_content).
@@ -582,7 +596,8 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
             continue
         if not isinstance(media, dict):
             continue
-        return media, media_type
+        # A range such as application/*+json is not a content type to send.
+        return media, "application/json" if "*" in media_type else media_type
     types = ", ".join(sorted(content)) or "none"
     skipped.append(f"{where}: request body is {types}, and only JSON bodies are generated")
     return None, None
@@ -825,10 +840,72 @@ def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
     """The body example to send, and whether the spec gave it exactly."""
     if not isinstance(operation.body, dict):
         return None, False
-    value, exact = _example_from_schema(operation.body.get("schema"), spec)
-    if "example" in operation.body:
-        value, exact = operation.body["example"], True
-    return value, exact
+    schema = operation.body.get("schema")
+    nullable = _schema_allows(schema, "null", spec)
+    example = operation.body.get("example")
+    if example is not None or ("example" in operation.body and nullable):
+        return example, True
+    value, exact = _example_from_schema(schema, spec)
+    if value is None and exact and not nullable:
+        # An empty `example:` or a null default that the schema does not allow
+        # counts as not given, so the next source is used.
+        given = {
+            key: [v for v in val if v is not None]
+            if key in ("examples", "enum") and isinstance(val, list)
+            else val
+            for key, val in _resolve(schema, spec).items()
+            if val is not None
+        }
+        value, exact = _example_from_schema(given, spec)
+    return value, exact and (value is not None or nullable)
+
+
+def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
+    """Whether the schema declares the type *wanted* (``"null"`` also by ``nullable``)."""
+    if depth > 8:
+        return False
+    try:
+        schema = _resolve(schema, spec, depth)
+    except SpecError:
+        return False
+    if not isinstance(schema, dict):
+        return False
+    declared = schema.get("type")
+    if declared == wanted or (isinstance(declared, list) and wanted in declared):
+        return True
+    if wanted == "null" and schema.get("nullable") is True:
+        return True
+    for key in ("allOf", "anyOf", "oneOf"):
+        options = schema.get(key)
+        if isinstance(options, list) and options:
+            allowed = [_schema_allows(option, wanted, spec, depth + 1) for option in options]
+            # Null has to satisfy every part of an allOf.
+            if all(allowed) if key == "allOf" and wanted == "null" else any(allowed):
+                return True
+    return False
+
+
+def _body_text(value: Any, operation: Operation, spec: dict) -> Any:
+    """The body as the scenario stores it: the runner sends a string verbatim.
+
+    Objects and arrays are JSON-encoded by the runner. A string is encoded here
+    only for a JSON media type, and not when it is the JSON text of a value that
+    the schema does not call a string.
+    """
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str):
+        media_type = (operation.body_content_type or "").partition(";")[0].strip().lower()
+        if media_type != "application/json" and not media_type.endswith("+json"):
+            return value
+        schema = operation.body.get("schema") if isinstance(operation.body, dict) else None
+        if not _schema_allows(schema, "string", spec):
+            try:
+                json.loads(value)
+                return value
+            except (ValueError, RecursionError):
+                pass
+    return json.dumps(value)
 
 
 def _spec_template_location(path: str, headers: dict, body: Any) -> "str | None":
@@ -905,8 +982,7 @@ def _build_step(
         step["headers"] = merged
 
     if has_body:
-        # The scenario runner sends strings verbatim and JSON-encodes containers.
-        step["body"] = value if isinstance(value, (dict, list)) else json.dumps(value)
+        step["body"] = _body_text(value, operation, spec)
         for unresolved in _find_placeholders(value):
             placeholders.append(
                 Placeholder(operation.name, "body", unresolved, "no example in the schema")
