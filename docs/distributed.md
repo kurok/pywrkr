@@ -119,7 +119,8 @@ To refuse non-public targets, set `PYWRKR_DENY_PRIVATE_TARGETS` on the worker. S
 ## Results
 
 The master pools the latency samples of all workers, weighted by the requests of each worker, and
-computes percentiles from them. Min, max, mean, stdev and connection counts cover every request. The
+computes percentiles from them. Virtual users (`-u`) and connections (`-c`) are the sums over the
+workers that reported. Min, max, mean, stdev and connection counts cover every request. The
 duration is the longest duration that a worker measured, and requests per second is total requests
 divided by it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`, `--csv` and
 `--html-report` apply to the merged result on the master.
