@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--http2`, `-c` limits the requests in flight across all virtual users, as documented. It limited only the TCP connections, so four users with `-c 1` sent four requests at once. **Behaviour change:** a `-u` run with more users than `-c` can send less load than before; raise `-c` for more. The wait for a free slot counts in the latency and in `--timeout`. (#649)
 - With `--rate`, the workers of a distributed run take turns and together follow the schedule of a single run, also with a ramp or a traffic profile. Every worker sent its first request at once, so four workers sent four requests in the first second of `--rate 1`, and a short `-n` run could fail `--fail-on-rate` on a fast target. **Behaviour change:** a very short run at a low rate sends fewer requests, and some workers may send none. (#658)
 - A distributed `-n` run in which a worker sends only one request, or none, is judged against its `--rate`. The `--fail-on-rate` floor and `rate_verdict` were skipped for the whole cluster. **Behaviour change:** such a run can now fail the floor, and `-n 1 --rate` also reports a rate verdict. (#659)
+- A timed run with `--rate` is measured over its whole `-d`, also when the last request goes out early. With `--rate 1 -d 1` against a fast target the run ended after a few milliseconds, reported about 70 requests per second and passed `rps > 10`. **Behaviour change:** such a run now lasts the full `-d` and reports a lower throughput. (#647)
 
 ## [6.0.0] - 2026-12-22
 

@@ -642,6 +642,7 @@ class RateLimiter:
         #: non-zero means the caller (the client) could not keep to the schedule.
         self._max_late: float = 0.0
         self.waits: int = 0  # how many times we actually slept
+        self.exhausted = False  # no more slots in the measurement window
 
     def _current_rate(self, now: float) -> float:
         """Return the target RPS at the given monotonic time.
@@ -786,6 +787,7 @@ class RateLimiter:
             interval = 1.0 / rate
             target = self._last_time + need * interval
             if deadline is not None and target >= deadline:
+                self.exhausted = True
                 return False
         else:
             # One slot is the point on the curve at which exactly one more
@@ -797,6 +799,7 @@ class RateLimiter:
             # None: the curve gives no further slot before the deadline or the
             # end of the run (a zero tail). Refuse without reserving.
             if found is None or (deadline is not None and found >= deadline):
+                self.exhausted = True
                 return False
             target = found
             interval = max(target - self._last_time, 0.0) / need
