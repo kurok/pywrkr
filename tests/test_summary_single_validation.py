@@ -88,7 +88,9 @@ def test_an_unsupported_version_applies_to_every_kind_of_file(tmp_path):
         proc = cli("summary", path)
         assert proc.returncode == 64, proc
         assert "schema_version 999 is newer" in proc.stderr
-        assert cli("summary", write(tmp_path / "run.json", kind)).returncode == 0
+        write(tmp_path / "run.json", kind)
+        control = cli("summary", path)
+        assert control.returncode == 0, control
 
 
 def test_a_file_without_a_request_count_is_no_result(tmp_path):
