@@ -690,7 +690,7 @@ def _get_metric_value(
         # A rate over no requests is undefined, not zero.
         if stats.total_requests == 0:
             return None
-        return stats.errors / stats.total_requests * 100
+        return stats.errors * 100 / stats.total_requests
     if metric == "rps":
         return stats.total_requests / duration if duration > 0 else None
     if metric == "total_requests":
@@ -729,9 +729,7 @@ def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
     if operator == ">=":
         return actual >= threshold
     if operator == "==":
-        # Absolute tolerance: error_rate is a float ratio (7/25*100 is
-        # 28.000000000000004), while counts are whole numbers and stay exact.
-        return math.isclose(actual, threshold, rel_tol=0.0, abs_tol=1e-9)
+        return actual == threshold
     return False
 
 

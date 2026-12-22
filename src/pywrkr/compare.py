@@ -21,6 +21,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
@@ -113,7 +114,7 @@ def _error_rate(results: dict) -> "float | None":
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return _num(errors / total * 100)
+    return _num(errors * 100 / total)
 
 
 #: metric name -> (accessor, unit, higher_is_better)
@@ -238,7 +239,7 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
-        return _num(errors / attempts * 100) if attempts else None
+        return _num(errors * 100 / attempts) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -939,19 +940,24 @@ def _evaluate(
             reason += f" ({note})"
         return Verdict(rule, delta, True, reason, evaluated=False)
 
-    absolute = after - before
+    # Compare the decimal values from the reports. Subtracting binary floats
+    # first can turn an exact +50ms into a breach. A tolerance would also
+    # swallow real changes just beyond the limit.
+    baseline = Decimal(str(before))
+    absolute = Decimal(str(after)) - baseline
     if rule.relative:
         if before == 0:
             # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
-            observed = 0.0 if absolute == 0 else math.copysign(math.inf, absolute)
+            observed = Decimal(0) if not absolute else Decimal("Infinity").copy_sign(absolute)
         else:
-            observed = absolute / abs(before) * 100
-        rendered = f"{observed:+.2f}%"
+            observed = absolute * 100 / abs(baseline)
+        rendered = f"{float(observed):+.2f}%"
     else:
         observed = absolute
-        rendered = format_value(observed, delta.unit, signed=True)
+        rendered = format_value(float(observed), delta.unit, signed=True)
 
-    regressed = observed > rule.amount if rule.operator == ">" else observed < rule.amount
+    amount = Decimal(str(rule.amount))
+    regressed = observed > amount if rule.operator == ">" else observed < amount
     verb = "exceeded" if regressed else "within"
     return Verdict(rule, delta, regressed, f"{rendered} {verb} {rule.describe()}")
 
