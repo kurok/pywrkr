@@ -192,6 +192,12 @@ def _run_shim(monkeypatch, tmp_path, env, data=b"line1\rline2\n"):
     return seen
 
 
+def test_pr_comment_drops_a_trailing_newline_from_the_token(monkeypatch, tmp_path):
+    """A secret set from a file ends in a newline, which is not part of the token."""
+    seen = _run_shim(monkeypatch, tmp_path, {"GITHUB_TOKEN": "t0ken\n"})
+    assert seen["kwargs"]["token"] == "t0ken"
+
+
 def test_pr_comment_passes_comment_author(monkeypatch, tmp_path):
     seen = _run_shim(monkeypatch, tmp_path, {"COMMENT_AUTHOR": " my-app[bot] "})
     assert seen["kwargs"]["author"] == "my-app[bot]"

@@ -1209,6 +1209,9 @@ Gate on a baseline instead of, or alongside, absolute thresholds:
 | `job-summary` | `true` | Append the report to the job summary. |
 | `title` | `pywrkr performance report` | Heading used in the report. |
 
+The GitHub API requests behind `comment-pr` do not follow redirects, so `github-token` is never sent
+to another host. A redirect is logged as an error, no comment is posted, and the step does not fail.
+
 Outputs: `passed`, `verdict` (`pass` / `threshold` / `regression` / `export-failed` / `usage-error` / `error`), `p50`, `p95`, `p99`,
 `rps`, `error-rate`, `total-requests`, `max-sustainable-users`, `results-file`, `summary-file`, `summary-exit-code` (the exit code of `pywrkr summary`). Latencies are in seconds and
 `error-rate` is a percentage; a metric the run did not produce comes back as an empty string, so a

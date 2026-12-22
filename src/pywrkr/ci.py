@@ -630,24 +630,60 @@ def find_marker_comment(
     return found
 
 
+def _open_without_redirects(request: Any, timeout: float) -> Any:
+    """Open *request* and refuse every redirect.
+
+    urllib's redirect handler copies the request headers, the token included,
+    to whatever host ``Location`` names.
+    """
+    import urllib.request
+    from email.message import Message
+
+    class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+        # Not redirect_request(): for a Location with another scheme urllib
+        # raises before calling it, with the Location in the message.
+        def http_error_302(self, req, fp, code, msg, headers):
+            fp.close()
+            # Neither the Location nor the server's reason phrase is kept.
+            raise urllib.error.HTTPError(
+                req.full_url,
+                code,
+                "redirect refused: GitHub API requests do not follow redirects "
+                "(check GITHUB_API_URL and the repository name)",
+                Message(),
+                None,
+            )
+
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    # The caller enforces https://, so the audit_url_open finding (an
+    # attacker-supplied file:// or custom scheme) cannot apply here.
+    opener = urllib.request.build_opener(_RefuseRedirects)
+    return opener.open(request, timeout=timeout)  # nosec B310
+
+
 def _github_request(
     method: str, url: str, token: str, payload: "dict | None" = None
 ) -> "list | dict":
-    """Minimal GitHub REST call. No third-party dependency on purpose."""
+    """Minimal GitHub REST call. No third-party dependency on purpose.
+
+    Redirects are not followed: a 3xx raises :class:`urllib.error.HTTPError`.
+    """
     import urllib.request
 
     if not url.startswith("https://"):
         raise ValueError(f"refusing a non-HTTPS GitHub API URL: {url}")
+    # http.client repeats a header value it rejects, so check the token first.
+    if not all(" " <= char <= "~" for char in token):
+        raise ValueError("the GitHub token contains a control or non-ASCII character")
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(url, data=data, method=method)
-    request.add_header("Authorization", f"Bearer {token}")
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
     request.add_header("Accept", "application/vnd.github+json")
     request.add_header("X-GitHub-Api-Version", "2022-11-28")
     if data is not None:
         request.add_header("Content-Type", "application/json")
-    # The https:// scheme is enforced above, so the audit_url_open finding
-    # (an attacker-supplied file:// or custom scheme) cannot apply here.
-    with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310
+    with _open_without_redirects(request, timeout=30) as response:
         body = response.read().decode("utf-8")
     return json.loads(body) if body else {}
 
