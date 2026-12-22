@@ -116,7 +116,7 @@ def json_filename(nodeid: str) -> str:
     import hashlib
 
     digest = hashlib.sha256(nodeid.encode()).hexdigest()[:10]
-    return f"{(stem or 'benchmark')[:180]}-{digest}.json""
+    return f"{(stem or 'benchmark')[:180]}-{digest}.json"
 
 
 def format_summary(records: "list[BenchRecord]") -> list[str]:
