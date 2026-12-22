@@ -621,11 +621,11 @@ def har_to_scenario(
 
     steps = []
     for i, entry in enumerate(entries):
-        parsed = urlsplit(entry.url)
+        parts = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
         path = encode_url_chars(path)
 
         step: dict = {
