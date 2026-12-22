@@ -863,6 +863,11 @@ class RateLimiter:
             cut = nb is not None and nb < end
             if cut:
                 end = nb  # type: ignore[assignment]
+            # An elapsed breakpoint can round back to t on the absolute clock.
+            # Cross it by one representable tick before looking up the next phase.
+            if end <= t:
+                t = math.nextafter(t, limit)
+                continue
             if end > limit:
                 end = limit
                 cut = True
