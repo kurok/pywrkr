@@ -328,6 +328,10 @@ def pywrkr_bench(request: pytest.FixtureRequest, _pywrkr_defaults: _Defaults):
     Every call is recorded for the end-of-run summary and, with
     ``--pywrkr-json DIR``, written out for ``pywrkr compare``.
     """
+    # Dynamic getfixturevalue calls are invisible at collection time.
+    if not request.config.getoption("pywrkr_run"):
+        pytest.skip(_SKIP_REASON)
+
     plugin = request.config.pluginmanager.get_plugin("pywrkr-plugin")
     if plugin is None:  # pragma: no cover - pytest_configure always registers it
         raise pytest.UsageError("pywrkr: the plugin is not registered")
