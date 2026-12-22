@@ -15,7 +15,9 @@ BASE = "http://127.0.0.1:1"
 def test_openapi_url_file_methods(tmp_path, mixed):
     source = tmp_path / "api.json"
     output = tmp_path / "urls.txt"
-    paths = {"/trace": {"trace": {"responses": {"200": {"description": "ok"}}}}}
+    param = {"name": "id", "in": "path", "required": True, "schema": {}}
+    trace = {"parameters": [param], "responses": {"200": {"description": "ok"}}}
+    paths = {"/trace/{id}": {"trace": trace}}
     if mixed:
         paths["/items"] = {"post": {"responses": {"200": {"description": "ok"}}}}
     source.write_text(
@@ -47,6 +49,7 @@ def test_openapi_url_file_methods(tmp_path, mixed):
         ("POST", BASE + "/items")
     ]
     assert any("TRACE" in note and "url-file" in note for note in report.skipped)
+    assert report.placeholders == []
 
 
 @pytest.mark.parametrize("mixed", [False, True])

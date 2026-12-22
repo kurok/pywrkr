@@ -26,6 +26,7 @@ from pywrkr.config import (
     encode_url_chars,
     loggable_url,
 )
+from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -716,13 +717,18 @@ def har_to_url_file(
         The url-file format cannot carry request bodies, so recorded
         POST/PUT payloads are dropped. Use ``--format scenario`` to preserve
         bodies. URLs containing control characters are skipped to prevent
-        line injection.
+        line injection. Methods that ``--url-file`` does not read, such as
+        PROPFIND, are skipped with a warning.
+
+    Raises:
+        ValueError: There are no entries, or no entry has a usable method.
     """
     if not entries:
         raise ValueError("No HAR entries to convert (all filtered out?)")
 
     seen = set()
     lines = []
+    unsupported: Counter[str] = Counter()
     for entry in entries:
         # The url-file format is line-oriented and parsed line-by-line. A URL
         # OR method containing a raw newline/carriage-return (a malicious or
@@ -745,6 +751,10 @@ def har_to_url_file(
                 loggable_url(entry.url),
             )
             continue
+        if entry.method.upper() not in HTTP_METHODS:
+            # load_url_file refuses the whole file over one such line.
+            unsupported[entry.method] += 1
+            continue
         key = (entry.method, entry.url)
         if key in seen:
             continue
@@ -754,6 +764,15 @@ def har_to_url_file(
         else:
             lines.append(f"{entry.method} {encode_url_chars(entry.url)}")
 
+    if unsupported:
+        counts = ", ".join(f"{method}: {n}" for method, n in sorted(unsupported.items()))
+        note = (
+            f"{unsupported.total()} HAR entries have a method that a url-file cannot hold "
+            f"({safe_text(counts)}). Use --format scenario to keep them."
+        )
+        if not lines:
+            raise ValueError(f"No requests remained. {note}")
+        logger.warning("Skipped: %s", note)
     return "\n".join(lines) + "\n"
 
 

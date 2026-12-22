@@ -13,7 +13,6 @@ never disagree about what ``p95`` means.
 from __future__ import annotations
 
 import json
-import math
 import sys
 import urllib.error
 from contextlib import suppress
@@ -26,6 +25,7 @@ from pywrkr.compare import (
     _SECONDS,
     SCHEMA_VERSION,
     ComparisonReport,
+    _num,
     config_value,
     format_value,
     is_autofind_result,
@@ -640,7 +640,8 @@ def _validate_autofind(data: dict, path: str) -> None:
             value = step.get(name)
             if value is None:
                 continue
-            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            number = _num(value)
+            if number is None or number < 0:
                 raise ValueError(f"{label}: invalid {name} measurement")
         if step["passed"] and not step.get("interrupted") and step.get("measured", True):
             passed.add(step["users"])

@@ -36,6 +36,7 @@ from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
 from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -1126,7 +1127,15 @@ def _find_placeholders(value: Any) -> list[str]:
 
 
 def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None) -> ImportReport:
-    """Render the selection as a url-file instead of a scenario."""
+    """Render the selection as a url-file instead of a scenario.
+
+    An operation whose method ``--url-file`` does not read, such as TRACE, is
+    reported as skipped.
+
+    Raises:
+        SpecError: There is no absolute host, a URL is not usable, or no
+            operation has a usable method.
+    """
     report = openapi_to_scenario(spec, config)
     base = report.scenario.get("base_url", "")
     # A url-file has nowhere to put a base URL, so a relative line is not a
@@ -1138,7 +1147,12 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
+    dropped: dict[str, str] = {}
     for number, step in enumerate(report.scenario["steps"], start=1):
+        if step["method"] not in HTTP_METHODS:
+            # load_url_file refuses the whole file over one such line.
+            dropped[step["name"]] = step["method"]
+            continue
         url = f"{base.rstrip('/')}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
             raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
@@ -1149,6 +1163,17 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         except ValueError as e:
             raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
+    if dropped and not lines:
+        methods = ", ".join(sorted(set(dropped.values())))
+        raise SpecError(
+            f"no operation is left: a url-file cannot hold {methods} requests; "
+            "use --format scenario"
+        )
+    report.skipped.extend(
+        f"{name}: a url-file cannot hold {method} requests; use --format scenario"
+        for name, method in dropped.items()
+    )
+    report.placeholders = [p for p in report.placeholders if p.step not in dropped]
     report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
     return report
 
