@@ -1069,11 +1069,14 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         mode = "duration"
     if config.scenario is not None:
         mode = f"scenario:{mode}"
+    # With -u, "connections" is the number of users, so -c has its own key. Files
+    # from before it lack the key, and a comparison skips what a file lacks.
+    pool = {} if config.users is None else {"pool_size": config.connections}
     return {
         "mode": mode,
-        # The runner passes the user count as top-level concurrency in user mode.
-        "connections": config.connections if config.users is not None else connections,
+        "connections": connections,
         "users": config.users,
+        **pool,
         "duration": config.duration,
         # The floor the run was gated on, so a stored result says why it failed.
         "fail_on_rate": getattr(config, "fail_on_rate", None),

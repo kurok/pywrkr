@@ -752,6 +752,7 @@ _CONFIG_FIELDS = (
     "mode",
     "connections",
     "users",
+    "pool_size",
     "duration",
     "num_requests",
     "rate",

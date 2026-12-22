@@ -44,8 +44,13 @@ class TestUserPool(AioHTTPTestCase):
                 self.assertGreater(stats.total_requests, 0)
                 runs.append(json.loads(path.read_text()))
         self.assertEqual([run["connections"] for run in runs], [10, 10])
-        self.assertEqual([run["config"]["connections"] for run in runs], [1, 10])
-        self.assertIn("connections", " ".join(config_differences(*runs)))
+        self.assertEqual([run["config"]["connections"] for run in runs], [10, 10])
+        self.assertEqual([run["config"]["pool_size"] for run in runs], [1, 10])
+        self.assertIn("pool_size", " ".join(config_differences(*runs)))
+        # A file from 6.0.0 has the user count as connections and no pool_size.
+        old = json.loads(json.dumps(runs[0]))
+        del old["config"]["pool_size"]
+        self.assertEqual(config_differences(old, runs[1]), [])
 
 
 @pytest.mark.parametrize(
