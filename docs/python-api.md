@@ -155,8 +155,9 @@ It also supports `result.percentiles["p99.9"]`, `"p99.9" in result.percentiles`,
 10,000 samples.
 
 Use `exit_code` for the final verdict. `passed` looks at thresholds only, so it is `True` even when
-every request failed. `exit_code` is `2` for a failed threshold, else `1` when every request failed
-or a worker crashed, else `4` when a metric export failed, else `0`. The library never returns `3`.
+every request failed. `exit_code` is `2` for a failed threshold, else `1` when every request failed,
+a worker crashed or the run missed an explicit `fail_on_rate` floor, else `4` when a metric export
+failed, else `0`. A rate warning alone leaves the exit code unchanged. The library never returns `3`.
 
 `result.to_dict()` returns a copy of exactly what `--json` writes, and `to_json(indent=2)` gives the
 same as text. See [output.md](output.md). The result of a library run can be saved and passed to
