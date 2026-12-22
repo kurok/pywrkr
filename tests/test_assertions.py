@@ -246,6 +246,15 @@ class TestEvaluateAssertions(unittest.TestCase):
     def test_json_any_value_only_needs_existence(self):
         self.assertEqual(self._check({"assert_json": {"$.email": ANY_VALUE}}), [])
 
+    def test_json_adjacent_large_ids_are_distinct(self):
+        body = b'{"id":9007199254740993}'
+        for wrong_id in (9007199254740992, 9007199254740992.0):
+            with self.subTest(wrong_id=wrong_id):
+                failures = self._check({"assert_json": {"$.id": wrong_id}}, body=body)
+                self.assertEqual(len(failures), 1)
+                self.assertIn("9007199254740993", failures[0].detail)
+        self.assertEqual(self._check({"assert_json": {"$.id": 9007199254740993}}, body=body), [])
+
     def test_json_numeric_forms_match(self):
         # 1.5 in the file against 1.5 in the payload, and "42" against 42:
         # the user cannot see the payload's Python type, so do not fail on it.

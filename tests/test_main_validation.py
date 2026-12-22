@@ -72,6 +72,53 @@ class TestParseHeader:
 
 
 class TestValidateUrlAndMode:
+    @pytest.mark.parametrize("port", [-1, 0, 65536])
+    @pytest.mark.parametrize("flag", ["--worker", "--port"])
+    def test_distributed_ports_are_checked_before_dispatch(self, flag, port, capsys):
+        args = (
+            ["--worker", f"127.0.0.1:{port}"]
+            if flag == "--worker"
+            else [
+                "http://127.0.0.1/",
+                "--master",
+                "--bind",
+                "127.0.0.1",
+                "--expect-workers",
+                "1",
+                "--port",
+                str(port),
+            ]
+        )
+        with patch("pywrkr.main.run_worker_node", return_value=1) as worker:
+            with pytest.raises(SystemExit) as error:
+                _parse(args)
+            assert error.value.code == EXIT_USAGE
+            worker.assert_not_called()
+        message = capsys.readouterr().err
+        assert flag in message.splitlines()[-1] and str(port) in message.splitlines()[-1]
+        assert "Traceback" not in message
+
+    @pytest.mark.parametrize("port", [1, 65535])
+    def test_distributed_port_endpoints_are_valid(self, port):
+        with patch("pywrkr.main.run_worker_node", return_value=0) as worker:
+            with pytest.raises(SystemExit) as result:
+                _parse(["--worker", f"127.0.0.1:{port}"])
+            assert result.value.code == 0
+            assert worker.await_args.args[:2] == ("127.0.0.1", port)
+        _, args = _parse(
+            [
+                "http://127.0.0.1/",
+                "--master",
+                "--bind",
+                "127.0.0.1",
+                "--expect-workers",
+                "1",
+                "--port",
+                str(port),
+            ]
+        )
+        assert args.port == port
+
     def test_worker_invalid_port(self):
         """Line 529-530: --worker with non-integer port."""
         with pytest.raises(SystemExit):

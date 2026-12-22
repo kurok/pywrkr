@@ -174,9 +174,10 @@ The full output starts with a table of every metric with `Baseline`, `Current`, 
 
 ### Config differences
 
-pywrkr warns when the runs differ in `mode`, `connections`, `users`, `duration`, `num_requests`,
-`rate`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. A field that one file did
-not record is skipped. `--strict-config` turns the warning into exit `1`, even when a rule also
+pywrkr warns when the runs differ in `mode`, `connections`, `users`, `pool_size`, `duration`,
+`num_requests`, `rate`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. With `-u`,
+`connections` is the number of users and `pool_size` is `-c`. A field that one file did not record is
+skipped. `--strict-config` turns the warning into exit `1`, even when a rule also
 fired.
 
 ```text
