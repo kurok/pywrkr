@@ -77,11 +77,12 @@ scenario runs.
 
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
-- A step keeps the method, path and query, body and chosen headers. JSON object and array bodies are
-  written as JSON. Steps are named `Step N: METHOD /path`.
-- The pause on a step is the time between the end of the previous kept request and the start of this
-  one, times the multiplier, limited to 30 seconds and rounded to 0.01. Without timestamps, the
-  previous request's duration is used. A zero pause is not written.
+- A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
+  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+- The pause on a step runs after its request. It is the time between the end of this request and the
+  start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
+  Without timestamps, this request's duration is used. A zero pause is not written, and the last
+  step has none.
 
 ### URL-file output
 
@@ -93,15 +94,17 @@ dropped.
 
 A HAR from a logged-in session contains its secrets. They can end up in the output:
 
-- query strings are always copied into step paths and URL lines;
+- query strings and path parameters (such as `;jsessionid=...`) are always copied into step paths and
+  URL lines;
 - request bodies (such as a login password) are copied in scenario format;
 - `--preserve-headers` keeps `Cookie`, `Authorization`, `X-API-Key` and similar;
 - `user:password@` in a recorded URL stays in `base_url` (or the URL lines).
 
 pywrkr keeps these values because a scenario is usually replayed against the same system. It warns
-when a header, query parameter or body field has a credential-like name, or a body's text mentions a
-password, secret, token, API key or credential. The warning names fields, not values; a name that
-looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss things.
+when a header, path parameter, query parameter or body field has a credential-like name, or a body's
+text mentions a password, secret, token, API key or credential. The warning names fields, not values;
+a name that looks like a value shows as `<unnamed field>`. It can give false alarms and it can miss
+things.
 Read the file before you commit it. Replace secrets with `${...}` placeholders and supply them with
 a [data set](scenarios.md#data-sets) or an [`extract`](scenarios.md#extraction-and-correlation) step.
 

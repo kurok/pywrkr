@@ -998,7 +998,7 @@ def _run_compare(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
-    report = compare_results(baseline, current, rules, sources)
+    report = compare_results(baseline, current, rules, sources, strict_config=args.strict_config)
     render_report(report, args.format)
 
     if report.config_warnings and args.strict_config:
@@ -1007,7 +1007,6 @@ def _run_compare(args: argparse.Namespace) -> None:
             "Error: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        sys.exit(EXIT_FAILED)
     sys.exit(report.exit_code)
 
 
@@ -1831,6 +1830,8 @@ def _validate_url_and_mode(
             w_port = int(port_str)
         except ValueError:
             parser.error(f"Invalid port in --worker: {port_str}")
+        if not 1 <= w_port <= 65535:
+            parser.error(f"--worker port must be between 1 and 65535, got {port_str}")
         host = normalize_host(host)
         worker_secret = _resolve_worker_secret(args)
         try:
@@ -1884,6 +1885,8 @@ def _validate_url_and_mode(
             parser.error("--master requires --expect-workers N (N >= 1)")
         if args.url is None:
             parser.error("--master requires a target URL")
+        if not 1 <= args.port <= 65535:
+            parser.error(f"--port must be between 1 and 65535, got {args.port}")
         args.worker_wait_timeout = _resolve_worker_wait_timeout(parser, args)
 
     # URL is required for all remaining modes
