@@ -1950,6 +1950,30 @@ def _validate_optional_extras(parser: argparse.ArgumentParser, args: argparse.Na
         )
 
 
+#: Options that AutofindConfig does not carry. Dropping them silently would report
+#: the capacity of a load that was not tested, or pass a gate that never ran.
+_IGNORED_BY_AUTOFIND = (
+    ("scenario", "--scenario"),
+    ("data", "--data"),
+    ("data_strategies", "--data-strategy"),
+    ("ramp_up", "--ramp-up"),
+    ("http2", "--http2"),
+    ("follow_redirects", "--follow-redirects"),
+    ("no_read_body", "--no-read-body"),
+    ("session_cookies", "--no-session-cookies"),
+    ("latency_breakdown", "--latency-breakdown"),
+    ("live", "--live"),
+    ("csv", "--csv"),
+    ("html", "-w/--html"),
+    ("html_report", "--html-report"),
+    ("baseline", "--baseline"),
+    ("save_baseline", "--save-baseline"),
+    ("fail_on", "--fail-on"),
+    ("strict_config", "--strict-config"),
+    ("compare_format", "--compare-format"),
+)
+
+
 def _validate_load_params(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
@@ -1998,6 +2022,9 @@ def _validate_load_params(
             unsupported.append(_credential_label(args, "cookies", "-C/--cookie"))
         if args.verify_length:
             unsupported.append("-l/--verify-length")
+        for dest, flag in _IGNORED_BY_AUTOFIND:
+            if getattr(args, dest, None) not in (None, parser.get_default(dest)):
+                unsupported.append(flag)
         if unsupported:
             parser.error(
                 "--autofind only supports plain unauthenticated GET load; "

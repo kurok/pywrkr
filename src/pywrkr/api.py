@@ -330,6 +330,35 @@ def _coerce_thresholds(raw: "Iterable[str | Threshold] | None") -> list[Threshol
     return parsed
 
 
+def _check_load_options(config: BenchmarkConfig) -> None:
+    """Refuse load settings that cannot work, by the rules the CLI applies.
+
+    Without this, ``duration=0`` never ends, ``threads=0`` divides by zero and
+    ``connections=0`` returns an empty run that counts as passed.
+
+    Raises:
+        ValueError: A value is out of range, or nothing ends the run.
+    """
+    for name in ("connections", "threads", "users", "num_requests"):
+        value = getattr(config, name)
+        if value is not None and not value >= 1:
+            raise ValueError(f"{name} must be at least 1, got {value}")
+    for name in ("duration", "timeout_sec", "rate", "rate_ramp", "export_interval"):
+        value = getattr(config, name)
+        if value is not None and not value > 0:
+            raise ValueError(f"{name} must be greater than 0, got {value}")
+    for name in ("ramp_up", "think_time"):
+        value = getattr(config, name)
+        if not value >= 0:
+            raise ValueError(f"{name} must be >= 0, got {value}")
+    if not 0.0 <= config.think_time_jitter <= 1.0:
+        raise ValueError(
+            f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
+        )
+    if config.duration is None and config.num_requests is None and config.users is None:
+        raise ValueError("Set duration or num_requests: nothing would end the run")
+
+
 def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> BenchmarkConfig:
     """Turn a URL plus keywords, or a ready-made Config, into a run config."""
     thresholds = _coerce_thresholds(kwargs.pop("thresholds", None))
@@ -377,6 +406,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
+    _check_load_options(config)
     check_ca_bundle(config.ssl_config, [config.url], config.scenario)
     check_credentials_over_tls(config, [config.url])
     if config.ssl_config.allow_insecure_credentials and credentials_in_use(config, [config.url]):
@@ -418,7 +448,8 @@ async def arun(
     Raises:
         TypeError: The target or an option is not usable.
         ValueError: The target URL is not usable (blank, a scheme other than
-            http or https, no host, or a port outside 1-65535).
+            http or https, no host, or a port outside 1-65535), or a load
+            option is out of range (for example ``duration=0``).
         InsecureCredentialsError: Credentials (basic auth, cookies, credential
             headers, URL userinfo) would go to an https target without
             verification. Verify (``PYWRKR_SSL_VERIFY=1`` is read when no

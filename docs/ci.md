@@ -132,7 +132,7 @@ pywrkr https://api.example.com/ -c 100 -d 30 --baseline baseline.json \
 | `--compare-format` | `table` (default), `markdown` or `json` |
 
 `--baseline` without `--fail-on` prints the comparison and never fails on it. pywrkr warns about
-this. `--autofind` ignores `--baseline`, `--save-baseline` and `--fail-on`.
+this. `--autofind` refuses `--baseline`, `--save-baseline` and `--fail-on`.
 
 ### `--fail-on` rules
 

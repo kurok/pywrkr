@@ -76,8 +76,7 @@ Despite the option name, this is **not** the Prometheus remote-write protocol. p
 HTTP `POST` in the text exposition format to `<URL>/metrics/job/pywrkr`. It needs no extra
 packages. The request times out after 10 seconds.
 
-Give a URL without a query string. The path is appended to the end of the URL, so a query string
-swallows it.
+The path is added to the path of the URL. A query string in the URL is kept.
 
 ```text
 # HELP pywrkr_requests_total Total requests

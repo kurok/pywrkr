@@ -87,8 +87,8 @@ Notes:
 
 - `duration` defaults to 10 seconds even with `num_requests`. The run stops at whichever limit comes
   first. Pass `duration=None` to run exactly `num_requests` requests.
-- The library does not repeat all of the CLI's range checks. Pass positive values:
-  `duration=0` or a negative value does not return, and `threads=0` raises `ZeroDivisionError`.
+- A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
+  before the run, by the same rules as on the command line.
 
 Scenarios need a `Config` or the `scenario` keyword:
 

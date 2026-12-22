@@ -2627,7 +2627,12 @@ def export_to_prometheus(
 
         body = "\n".join(lines) + "\n"
         clean_endpoint, authorization = _split_endpoint_auth(endpoint)
-        url = clean_endpoint.rstrip("/") + "/metrics/job/pywrkr"
+        # Into the path, not after it: a query string would otherwise swallow the
+        # job path, and the push would go to the wrong place and report success.
+        push = urlsplit(clean_endpoint)
+        url = urlunsplit(
+            push._replace(path=push.path.rstrip("/") + "/metrics/job/pywrkr", fragment="")
+        )
         headers = {"Content-Type": "text/plain; version=0.0.4"}
         req = urllib.request.Request(
             url,

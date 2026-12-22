@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `har-import --preserve-headers` no longer copies the HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`) into the scenario. A server refuses a request that carries them, so every replayed request failed with 400. (#555)
 - `-A` and `PYWRKR_BASIC_AUTH` are now sent with the handshake of a `ws://` or `wss://` target. They were accepted and silently dropped, so the run tested the anonymous path. (#563)
 - `--ws-reconnect-delay` now applies before every reconnect. It applied only after a failed handshake, so a server that accepted a socket and then closed it was flooded (thousands of handshakes per second from one connection). **Behaviour change:** a `--ws-reconnect` run against such a server now makes about one attempt per second and connection by default. (#564)
+- `--autofind` now refuses options that it silently ignored, with exit code 64: `--scenario`, `--data`, `--data-strategy`, `--ramp-up`, `--http2`, `--follow-redirects`, `--no-read-body`, `--no-session-cookies`, `--latency-breakdown`, `--live`, `--csv`, `-w`, `--html-report`, `--baseline`, `--save-baseline`, `--fail-on`, `--strict-config` and `--compare-format`. With `--scenario` it reported the capacity of a load that was never tested, and with the baseline options a CI gate passed without a comparison. **Behaviour change:** remove these options from an autofind command. (#561)
+- `--prom-remote-write` with a query string pushes to the right path. `/metrics/job/pywrkr` was appended after the query, so the metrics went elsewhere and the export still counted as successful. (#568)
+- `pywrkr.run()` and `pywrkr.arun()` raise `ValueError` for a load option that is out of range. `duration=0` never returned, `threads=0` raised `ZeroDivisionError` and `connections=0` returned an empty run with exit code 0. (#570)
 
 ## [5.0.0] - 2026-12-22
 
