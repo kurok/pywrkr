@@ -207,7 +207,7 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "5.0.0",
+  "pywrkr_version": "6.0.0",
   "duration_sec": 2.016,
   "connections": 5,
   "total_requests": 889,
