@@ -319,11 +319,12 @@ def validate_unique_capacity(
     The demand we can actually predict is checked: one row per virtual user for
     their first iteration, and — when ``-n`` fixes the request count — one row
     per iteration needed to reach it. A duration-based run has no predictable
-    iteration count, so only the per-user floor applies.
+    iteration count, so only the per-user floor applies. With fewer requests
+    than users, only that many users need a row.
 
     Args:
         feeders: The scenario's data sets.
-        users: Virtual user count, if in user-simulation mode.
+        users: Virtual users on each node: ``-u``, or else the connection count.
         num_requests: Total request budget, if in request-count mode.
         steps: Steps per scenario iteration (used to convert requests to iterations).
         nodes: Worker nodes the rows will be split across in distributed mode.
@@ -332,6 +333,8 @@ def validate_unique_capacity(
         ValueError: A ``unique`` data set has fewer rows than the run needs.
     """
     concurrent = max(1, users or 1) * max(1, nodes)
+    if num_requests is not None:
+        concurrent = min(concurrent, max(1, num_requests))
     needed = concurrent
     if num_requests is not None and steps > 0:
         iterations = -(-num_requests // steps)  # ceil
@@ -346,8 +349,8 @@ def validate_unique_capacity(
                 detail += f" and {needed} iteration(s) to reach -n {num_requests}"
             raise ValueError(
                 f"data set {name!r} has {len(feeder.rows)} row(s) but strategy 'unique' "
-                f"needs at least {needed} for {detail}. Add rows, lower the load, or "
-                f"use strategy 'loop'."
+                f"needs at least {needed} for {detail}. Add rows, lower the load "
+                f"(-u, or -c without -u), or use strategy 'loop'."
             )
 
 

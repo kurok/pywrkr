@@ -2273,6 +2273,12 @@ def _apply_data_options(
     data_args = getattr(args, "data", []) or []
     strategy_args = getattr(args, "data_strategies", []) or []
     if not data_args and not strategy_args:
+        # The scenario's data sets are final, so an undeclared one can be refused.
+        if scenario is not None:
+            try:
+                validate_scenario_templates(scenario)
+            except ValueError as e:
+                parser.error(str(e))
         return
     if scenario is None:
         parser.error(
@@ -2570,7 +2576,8 @@ def _parse_and_validate_args(
         try:
             validate_unique_capacity(
                 config.scenario.data,
-                config.users,
+                # Without -u, each of the -c connections is a virtual user.
+                config.users or config.connections,
                 config.num_requests,
                 len(config.scenario.steps),
                 nodes=max(1, getattr(args, "expect_workers", 1) or 1) if args.master else 1,

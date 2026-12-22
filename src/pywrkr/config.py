@@ -11,6 +11,7 @@ import os
 import random
 import re
 import signal
+import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -311,6 +312,25 @@ def is_same_origin_path(path: str) -> bool:
     return path == "" or path[0] in "/?#"
 
 
+def check_think_time(value: object, where: str) -> None:
+    """Refuse a ``think_time`` that is not a finite number >= 0; None means not set.
+
+    Raises:
+        ValueError: *value* is a string, a bool, negative, infinite, NaN or
+            any other type.
+    """
+    if value is None:
+        return
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 <= value <= sys.float_info.max
+    ):
+        raise ValueError(
+            f"{where} 'think_time' must be a number or null, finite and >= 0, got {value!r}"
+        )
+
+
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     """Refuse a scenario step whose path or ``ws`` URL pywrkr will not use.
 
@@ -323,14 +343,23 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
         ValueError: A step path is not a string, a ``ws`` step names a different
             path, a path has a bad scheme or a whitespace or control character,
             or a literal HTTP step path does not start with ``/``, ``?`` or
-            ``#`` (it would change the target host).
+            ``#`` (it would change the target host). Also: a ``think_time`` that
+            is not a number >= 0, assertions on a ``ws`` step, or a placeholder
+            that can never be filled (see :func:`validate_scenario_templates`).
     """
     if config.scenario is None:
         return
+    check_think_time(config.scenario.think_time, f"Scenario{context}")
     for i, step in enumerate(config.scenario.steps, 1):
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
+        check_think_time(step.think_time, f"Scenario step {i}{context}")
         if step.ws is not None:
+            if step.assertions.any:
+                raise ValueError(
+                    f"Scenario step {i}{context} has assertions, which are not evaluated "
+                    "on a 'ws' step; use 'expect_message_contains'"
+                )
             if step.ws != step.path:
                 raise ValueError(f"Scenario step {i}{context} sets 'ws' and a different 'path'")
             if not step.path.startswith("${"):
@@ -343,6 +372,7 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             # begins with a literal that fixes whether it can stay on the host.
             if not step.path.startswith("${") and not is_same_origin_path(step.path):
                 raise ValueError(f"Scenario step {i} path{context} must start with '/', '?' or '#'")
+    validate_scenario_templates(config.scenario)
 
 
 T = TypeVar("T")
@@ -1398,7 +1428,8 @@ def _validate_step_templates(
                     f"which is not declared by the scenario's 'data' block or --data "
                     f"(declared: {declared})"
                 )
-            if field_name not in feeder.fields:
+            # A worker's slice of a small consuming set can be empty: no columns to check.
+            if feeder.rows and field_name not in feeder.fields:
                 raise ValueError(
                     f"{where}: data set {dataset!r} has no field {field_name!r} "
                     f"(available: {', '.join(feeder.fields)})"
@@ -1423,19 +1454,23 @@ def _validate_step_templates(
             check(header_name, where)
             check(header_value, where)
         walk(step.body, where)
+        walk(step.send, where)
 
 
 def validate_scenario_templates(scenario: "Scenario") -> None:
     """Re-check a scenario's placeholders once its data sets are final.
 
     Call after merging ``--data`` into a loaded scenario: only then is it known
-    whether a ``${dataset.field}`` reference is genuinely undeclared.
+    whether a ``${dataset.field}`` reference is genuinely undeclared. With
+    ``on_template_error: keep_literal`` an undeclared set is allowed, because
+    the text is then sent as written.
 
     Raises:
         ValueError: A placeholder names an unknown function, an undeclared data
             set, or a field its data file does not have.
     """
-    _validate_step_templates(scenario.steps, scenario.data, strict_datasets=True)
+    strict = scenario.on_template_error != "keep_literal"
+    _validate_step_templates(scenario.steps, scenario.data, strict_datasets=strict)
 
 
 def _normalize_ws_step(step_data: dict, index: int) -> dict:
@@ -1456,6 +1491,13 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
             raise ValueError(
                 f"Step {index} sets '{key}', which describes an HTTP request and "
                 "does not apply to a 'ws' step"
+            )
+    # A null value asserts nothing on any step, so only a real rule is refused.
+    for key in ("assert_body_regex", "assert_json", "assert_header", "assert_max_latency"):
+        if step_data.get(key) is not None:
+            raise ValueError(
+                f"Step {index} sets '{key}', which is not evaluated on a 'ws' step; "
+                "use 'expect_message_contains' to check the reply"
             )
 
     send = step_data.get("send")
@@ -1591,13 +1633,7 @@ def load_scenario(path: str) -> Scenario:
                 f"got {type(body).__name__}"
             )
 
-        think_time = step_data.get("think_time")
-        if think_time is not None and (
-            isinstance(think_time, bool) or not isinstance(think_time, (int, float))
-        ):
-            raise ValueError(
-                f"Step {i} 'think_time' must be a number or null, got {type(think_time).__name__}"
-            )
+        check_think_time(step_data.get("think_time"), f"Step {i}")
 
         extract = parse_extract_spec(step_data.get("extract"), f"Step {i}")
         assertions = parse_step_assertions(step_data, f"Step {i}")
@@ -1638,6 +1674,10 @@ def load_scenario(path: str) -> Scenario:
     feeders = parse_data_spec(data.get("data"), os.path.dirname(os.path.abspath(path)))
     # Not strict about unknown data sets yet: --data may still supply one.
     _validate_step_templates(steps, feeders, strict_datasets=False)
+
+    check_think_time(data.get("think_time"), "Scenario")
+    if data.get("think_time") is None:
+        data.pop("think_time", None)  # null means not set
 
     scenario = Scenario(
         name=data.get("name", "Unnamed Scenario"),
