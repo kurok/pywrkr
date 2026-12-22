@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pywrkr.run()` and `arun()` refuse a `unique` data set with too few rows for the run, as the command line does. They stopped when the rows were used up, sent a part of the requested load and returned exit code 0. (#653)
 - In a run with a duration, a `--timeout` below 0.1 seconds was raised to 0.1 seconds, so a slow response counted as a success there and as a timeout with `-n`. The configured timeout is now the upper limit in every mode. (#648)
 - Cancelling a run that streams its metrics left the exporter's two tasks on the caller's event loop, and they kept sending snapshots of a run that no longer existed. The exporter now stops with its run, also during the ramp-up of virtual users and during the final flush. (#665)
+- `--csv` and `--html-report` could replace the `--baseline` file, the `--save-baseline` or `--json` file, or each other, and the run still exited 0. pywrkr now compares the final names before the run, including the numbered ones that `--url-file` gives each endpoint, and exits 64. `run_multi_url()` raises `ValueError`. (#669)
 
 ## [6.0.0] - 2026-12-22
 

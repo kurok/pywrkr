@@ -91,7 +91,7 @@ from pywrkr.exit_codes import (
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
-from pywrkr.multi_url import load_url_file, run_multi_url
+from pywrkr.multi_url import endpoint_reports, load_url_file, run_multi_url
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
@@ -100,7 +100,12 @@ from pywrkr.openapi_import import (
     SpecFetchError,
     convert_openapi,
 )
-from pywrkr.reporting import OutputWriteError, check_baseline_paths, parse_threshold
+from pywrkr.reporting import (
+    OutputWriteError,
+    check_baseline_paths,
+    check_report_paths,
+    parse_threshold,
+)
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
@@ -2382,8 +2387,9 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     post-run check (exit 1): a rolling ``runs/*.json`` glob matches nothing on
     the first run, and another job may create the file while this run is going.
     So is one file for two of ``--baseline``, ``--save-baseline`` and ``--json``
-    (``--json`` would replace the baseline). An autofind run, which never gates on a
-    baseline, skips the check.
+    (``--json`` would replace the baseline), or for ``--csv`` or ``--html-report``
+    and any other of them. An autofind run, which never gates on a baseline and
+    writes neither report, skips the check.
     """
     spec = getattr(args, "baseline", None)
     if getattr(args, "autofind", False):
@@ -2391,6 +2397,16 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     try:
         check_baseline_paths(
             spec, getattr(args, "save_baseline", None), getattr(args, "json", None)
+        )
+        check_report_paths(
+            endpoint_reports(
+                getattr(args, "csv", None),
+                getattr(args, "html_report", None),
+                len(getattr(args, "url_entries", None) or [None]),
+            ),
+            spec,
+            getattr(args, "save_baseline", None),
+            getattr(args, "json", None),
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)

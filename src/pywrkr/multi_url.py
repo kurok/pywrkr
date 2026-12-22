@@ -20,6 +20,7 @@ from pywrkr.reporting import (
     OutputWriteError,
     _reported_write_failures,
     build_multi_url_json,
+    check_report_paths,
     evaluate_thresholds,
     output_write_message,
     print_multi_url_summary,
@@ -108,6 +109,8 @@ async def run_multi_url(
         ValueError: ``--baseline``/``--save-baseline`` cannot work for these
             entries: a glob, the same file twice, or two entries with one
             endpoint key (see :func:`pywrkr.multi_baseline.check_multi_url_baseline`).
+            Or a CSV or HTML report of an endpoint would replace another file of
+            the run (see :func:`pywrkr.reporting.check_report_paths`).
             Raised before any request is sent.
         CABundleError: The CA bundle cannot be used and the run would open it
             (verification on and an https or wss endpoint or step). Raised before
@@ -117,6 +120,12 @@ async def run_multi_url(
     """
     check_multi_url_baseline(
         url_entries, base_config.baseline, base_config.save_baseline, base_config.json_output
+    )
+    check_report_paths(
+        endpoint_reports(base_config.csv_output, base_config.html_report, len(url_entries)),
+        base_config.baseline,
+        base_config.save_baseline,
+        base_config.json_output,
     )
     check_ca_bundle(base_config.ssl_config, [e.url for e in url_entries], base_config.scenario)
     token = _reported_write_failures.set(set())
@@ -149,12 +158,34 @@ def _per_endpoint_path(path: str | None, index: int) -> str | None:
     return str(out.with_name(f"{out.stem}-{index}{out.suffix}"))
 
 
+def endpoint_report_paths(path: str | None, count: int) -> list[str | None]:
+    """Return the final report path of each of *count* endpoints, in order.
+
+    A run with one endpoint keeps the path as given.
+    """
+    if count == 1:
+        return [path]
+    return [_per_endpoint_path(path, index) for index in range(1, count + 1)]
+
+
+def endpoint_reports(csv: str | None, html: str | None, count: int = 1) -> list[tuple[str, str]]:
+    """List every CSV and HTML report of a run as ``(description, final path)``."""
+    reports = []
+    for flag, path in (("--csv", csv), ("--html-report", html)):
+        for number, final in enumerate(endpoint_report_paths(path, count), 1):
+            if final:
+                reports.append((flag if count == 1 else f"{flag} for endpoint {number}", final))
+    return reports
+
+
 async def _run_multi_url(
     url_entries: list[UrlEntry],
     base_config: BenchmarkConfig,
     interrupt: Interrupt,
 ) -> list[MultiUrlResult]:
     results: list[MultiUrlResult] = []
+    html_reports = endpoint_report_paths(base_config.html_report, len(url_entries))
+    csv_outputs = endpoint_report_paths(base_config.csv_output, len(url_entries))
 
     for i, entry in enumerate(url_entries, 1):
         if interrupt.interrupted.is_set():
@@ -190,12 +221,8 @@ async def _run_multi_url(
             # combined form yet, so each endpoint writes its own suffixed file
             # instead of overwriting one path N times (#449). A single-entry file
             # keeps the path as given.
-            html_report=_per_endpoint_path(base_config.html_report, i)
-            if len(url_entries) > 1
-            else base_config.html_report,
-            csv_output=_per_endpoint_path(base_config.csv_output, i)
-            if len(url_entries) > 1
-            else base_config.csv_output,
+            html_report=html_reports[i - 1],
+            csv_output=csv_outputs[i - 1],
             # The baseline is applied once per endpoint after the run (see
             # run_multi_baseline_gate). A single-run gate here would compare every
             # endpoint with the whole baseline file and save it per endpoint (#412).
