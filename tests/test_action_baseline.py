@@ -52,7 +52,52 @@ class TestCheckBaseline(unittest.TestCase):
         self.assertIsNone(self._check("perf/run-?.json", save="perf/run-10.json"))
 
     def test_no_baseline_is_allowed(self) -> None:
-        self.assertIsNone(self._check("", save="res.json"))
+        self.assertIsNone(self._check("", save="other.json"))
+
+    def test_results_file_cannot_alias_save_baseline(self) -> None:
+        self.assertIn("results-file", self._check("", save="res.json"))
+        os.link(self.root / "perf/run-1.json", self.root / "hard.json")
+        self.assertIn("results-file", self._check("", save="hard.json", results="perf/run-1.json"))
+
+    def test_script_rejects_destination_aliases_passed_via_args(self) -> None:
+        for args in [
+            "--baseline perf/run-1.json",
+            "--save-baseline=perf/run-1.json",
+            "--save-b perf/run-1.json",
+        ]:
+            with self.subTest(args=args):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT)],
+                    cwd=self.root,
+                    env={
+                        **os.environ,
+                        "BASELINE": "",
+                        "SAVE_BASELINE": "",
+                        "RESULTS_FILE": "perf/run-1.json",
+                        "PYWRKR_ARGS": args,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
+                self.assertIn("results-file", proc.stdout)
+
+    def test_script_rejects_a_nonregular_results_destination(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.root,
+            env={
+                **os.environ,
+                "BASELINE": "",
+                "SAVE_BASELINE": "",
+                "RESULTS_FILE": "perf",
+                "PYWRKR_ARGS": "",
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 64, proc.stdout + proc.stderr)
+        self.assertIn("regular file", proc.stdout)
 
     def test_glob_matching_an_existing_file(self) -> None:
         self._refused("save-baseline", "perf/*.json", save="perf/run-1.json")
