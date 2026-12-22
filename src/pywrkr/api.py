@@ -24,6 +24,7 @@ import copy
 import dataclasses
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -341,16 +342,18 @@ def _check_load_options(config: BenchmarkConfig) -> None:
     """
     for name in ("connections", "threads", "users", "num_requests"):
         value = getattr(config, name)
-        if value is not None and not value >= 1:
-            raise ValueError(f"{name} must be at least 1, got {value}")
+        if value is not None and not 1 <= value < math.inf:
+            raise ValueError(f"{name} must be finite and at least 1, got {value}")
     for name in ("duration", "timeout_sec", "rate", "rate_ramp", "export_interval"):
         value = getattr(config, name)
-        if value is not None and not value > 0:
-            raise ValueError(f"{name} must be greater than 0, got {value}")
+        if value is not None and not 0 < value < math.inf:
+            raise ValueError(f"{name} must be finite and greater than 0, got {value}")
     for name in ("ramp_up", "think_time"):
         value = getattr(config, name)
-        if not value >= 0:
-            raise ValueError(f"{name} must be >= 0, got {value}")
+        if not 0 <= value < math.inf:
+            raise ValueError(f"{name} must be finite and >= 0, got {value}")
+    if config.fail_on_rate is not None and not math.isfinite(config.fail_on_rate):
+        raise ValueError(f"fail_on_rate must be finite, got {config.fail_on_rate}")
     if not 0.0 <= config.think_time_jitter <= 1.0:
         raise ValueError(
             f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
