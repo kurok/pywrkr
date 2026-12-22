@@ -1168,15 +1168,20 @@ async def _run_ws_step(
     ws_url: str,
     headers: dict[str, str],
     session,
-    config: BenchmarkConfig,
+    backend: Backend,
     stats: WorkerStats,
     step_name: str,
     user_id: int,
     send: str | None,
     stop_event: asyncio.Event,
+    timeout: float,
 ):
-    """Execute one scenario ``ws:`` step against this user's session."""
-    from pywrkr.websockets import WsStats, WsStepOutcome, _build_ssl_context, execute_ws_step
+    """Execute one scenario ``ws:`` step against this user's session.
+
+    *timeout* is the step's budget from ``_calc_effective_timeout``, like the one
+    an HTTP step gets.
+    """
+    from pywrkr.websockets import WsStats, WsStepOutcome, execute_ws_step
 
     client = session.raw_websocket_session()
     if client is None:
@@ -1198,13 +1203,13 @@ async def _run_ws_step(
         send=send,
         expect_contains=step.expect_message_contains,
         hold=step.hold,
-        timeout=config.timeout_sec,
+        timeout=timeout,
         stats=stats,
         ws_stats=stats.ws,
         stop=stop_event,
         # The step's own scheme decides, not the scenario's base URL: a wss://
         # step under an http:// base still gets --ssl-verify and --ca-bundle.
-        ssl_context=(_build_ssl_context(config) if urlsplit(ws_url).scheme == "wss" else None),
+        ssl_context=backend.ws_ssl_context() if urlsplit(ws_url).scheme == "wss" else None,
     )
     if not outcome.ok:
         logger.warning(
@@ -1424,12 +1429,13 @@ async def scenario_worker(
                             step_path,
                             req_headers,
                             session,
-                            config,
+                            backend,
                             stats,
                             step_name,
                             user_id,
                             send,
                             stop_event,
+                            client_timeout,
                         )
                         if not outcome.ok:
                             stats.total_requests += 1
@@ -1451,6 +1457,8 @@ async def scenario_worker(
                             if stats.errors == errors_before_ws:
                                 stats.errors += 1
                             record_throughput()
+                            if outcome.cancelled:
+                                return
                             iteration_aborted = True
                             break
                         stats.total_requests += 1
@@ -1471,9 +1479,11 @@ async def scenario_worker(
                                     user_id,
                                     stats.errors > errors_before_ws,
                                 )
-                                if abort_on_extract_failure:
-                                    iteration_aborted = True
-                                    break
+                                iteration_aborted = abort_on_extract_failure
+                        if outcome.cancelled:
+                            return
+                        if iteration_aborted:
+                            break
                         if await _think_time_wait(think, config.think_time_jitter, stop_event):
                             return
                         continue
