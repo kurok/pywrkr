@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-22
+
+A security release: redirects, step paths and `ws:` URLs can no longer carry the run's credentials to another host, a target can no longer fill the error breakdown or forge report and log text, the GitHub Action and the PR comment are hardened, and the container images and Jenkins pipelines are pinned and run without root. Target credentials can now come from the environment or a file.
+
+Check before upgrading: two entries are marked **Breaking** (credentials are refused over unverified TLS, and with `--worker-secret` the master and every worker must run this version), and many entries are marked **Behaviour change**, among them: `--follow-redirects` no longer sends custom headers to another origin, WebSocket handshakes no longer follow redirects without it, a scenario step path or templated `ws:` host must stay on the target, the Action's `url` input must be a URL, the GitHub API and OTLP export no longer follow redirects, unregistered status codes are grouped in the error breakdown, and the multi-region image and Terraform stack changed (Python 3.13, non-root, Terraform 1.9).
+
 ### Added
 
 - Target credentials can come from the environment or a file, so they stay out of the process table (CWE-214). `PYWRKR_BASIC_AUTH` (`user:pass`; `-A` wins), `PYWRKR_COOKIE` (a Cookie header value; any `-C` replaces it) and `PYWRKR_HEADERS` (one `Name: Value` per line; merged, and `-H` wins for the same name ignoring case) are read by the CLI, and an empty one counts as unset. `-A @FILE` (a value that starts with `@` and has no `:`) reads one `user:pass` line, `-H @FILE` reads one header per line, and `-C @FILE` (no `=`) reads one cookie per line; files are UTF-8, at most 64 KiB, and pywrkr warns when one is readable by other users. Errors name the source and line, never a value, and the `-H` format error no longer repeats the header. `--autofind` and `ws://` targets name the variable in their error. **Behaviour change:** a literal `-C` value that starts with `@` and has no `=` is now a file path (before, it was sent as a cookie). **Behaviour change:** a cookie with CR, LF or NUL is refused from every source. `SECURITY.md` now says that `--master` sends the credentials to the workers in clear text. `--worker` with an unreadable `-A`, `-H` or `-C` `@FILE` now exits 64 when the arguments are parsed, as every converter runs before the worker starts. (#505)
