@@ -232,7 +232,14 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
 
     if metric == "error_rate":
         if "error_rate" in block:
-            return _num(block["error_rate"])
+            rate = _num(block["error_rate"])
+            errors, count = _num(block.get("errors")), _num(block.get("count"))
+            if rate is None or errors is None or not count:
+                return rate
+            # 6.0.0 and earlier rounded the rate to 8 places. Against a full one,
+            # an equal run would look like a change.
+            full = errors * 100 / count
+            return full if round(full, 8) == round(rate, 8) else rate
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
         errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
@@ -709,7 +716,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
             block["error_rate"] = None  # not measured: the pool would be wrong
         elif attempts > 0:
             errors = sum(_step_errors(b) for b in blocks)
-            block["error_rate"] = round(errors / attempts * 100, 8)
+            block["error_rate"] = errors * 100 / attempts
         else:
             block.pop("error_rate", None)
         block["baseline_runs"] = len(blocks)
