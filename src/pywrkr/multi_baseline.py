@@ -355,7 +355,9 @@ def render_multi_report(
         print(f"  BASELINE: {closing}", file=out)
 
 
-def _save_skip_reason(results: list[MultiUrlResult], interrupted: bool) -> "str | None":
+def _save_skip_reason(
+    results: list[MultiUrlResult], interrupted: bool, *, output_write_failed: bool = False
+) -> "str | None":
     """Why this run must not replace a baseline file, or ``None`` when it may.
 
     Judged on the runs' own codes, before the gate adds its own: a regression
@@ -363,6 +365,8 @@ def _save_skip_reason(results: list[MultiUrlResult], interrupted: bool) -> "str 
     """
     if interrupted or any(r.interrupted for r in results):
         return "the run was interrupted"
+    if output_write_failed:
+        return "an endpoint report could not be written"
     for index, r in enumerate(results, 1):
         if failed_run_reason(r.stats) is not None or r.exit_code == EXIT_FAILED:
             return f"endpoint #{index} failed"

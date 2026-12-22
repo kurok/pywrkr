@@ -811,6 +811,29 @@ class TestBaselineWriteOrder:
         assert "JSON results" in proc.stderr
         assert baseline.read_bytes() == b"prior baseline"
         assert "Baseline written to:" not in proc.stdout
+        assert f"Baseline not saved to {baseline}:" in proc.stderr
+
+    def test_html_write_failure_preserves_baseline_after_threshold_breach(self, target, tmp_path):
+        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+        baseline = tmp_path / "baseline.json"
+        baseline.write_bytes(b"prior baseline")
+        report_dir = tmp_path / "report-dir"
+        report_dir.mkdir()
+
+        proc = run_multi(
+            urls,
+            "--threshold",
+            "p95 < 0ms",
+            "--save-baseline",
+            str(baseline),
+            "--html-report",
+            str(report_dir),
+        )
+
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "cannot write HTML report" in proc.stderr
+        assert baseline.read_bytes() == b"prior baseline"
+        assert f"Baseline not saved to {baseline}:" in proc.stderr
 
     def test_comparison_verdict_reaches_both_outputs(self, tmp_path, saved):
         baseline, lines = saved

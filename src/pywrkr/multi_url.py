@@ -260,7 +260,11 @@ async def _run_multi_url(
 
     # Judge save eligibility on the benchmark's results before applying the gate.
     save_baseline = bool(results and base_config.save_baseline)
-    skip_reason = _save_skip_reason(results, interrupted) if save_baseline else None
+    skip_reason = None
+    if save_baseline:
+        skip_reason = _save_skip_reason(
+            results, interrupted, output_write_failed=bool(_reported_write_failures.get())
+        )
 
     # Before --json, so the recorded exit codes include the gate's verdict.
     if results and base_config.baseline:
@@ -272,6 +276,13 @@ async def _run_multi_url(
         try:
             write_json_output(base_config.json_output, data)
         except OSError as exc:
+            if save_baseline:
+                save_multi_url_baseline(
+                    results,
+                    base_config,
+                    interrupted,
+                    "the combined JSON report could not be written",
+                )
             raise OutputWriteError(
                 output_write_message("JSON results", base_config.json_output, exc),
                 result=results,
