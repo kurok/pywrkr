@@ -42,6 +42,7 @@ At the end of the duration pywrkr stops starting requests:
   not count it.
 - A request's timeout is the smaller of `--timeout` and the time left plus 1 second. A target that
   is much slower than the time left therefore produces `TimeoutError` entries at the end of a run.
+  The steps of [autofind](#the-end-of-a-step) do not do this.
 
 The reported duration can be a little longer than `-d` because of this drain.
 
@@ -327,8 +328,9 @@ The search works like this:
 4. Report the largest passing count. If the first step fails, the result is
    `could not be determined`.
 
-A step also fails when it sends no request or measures no latency. An HTTP status of 400 or higher
-counts as an error.
+A step also fails when it sends no request, when nothing is answered, or when the target stops
+answering (see [The end of a step](#the-end-of-a-step)). An HTTP status of 400 or higher counts as
+an error.
 
 ```text
 ============================================================
@@ -349,6 +351,29 @@ counts as an error.
 Each step starts all its users at once. It gets a connection pool of at least its user count, so
 the ramp does not measure client-side queueing. A larger `-c` still applies.
 
+### The end of a step
+
+After `--step-duration` seconds a step sends no more requests. It waits for the open ones for up to
+`--max-p95` more seconds (at least 1), or until their `--timeout`. A step with a slow target can
+therefore take that much longer. A request that uses its full `--timeout` is a `TimeoutError`, as
+always.
+
+A request that is still open after that is cut off:
+
+- It is not in the number of requests or errors.
+- It was slower than `--max-p95`, so the time it waited counts in p50, p95 and p99. When more than 5%
+  of the requests are cut off, the p95 is above the limit and the step fails. A percentile that comes
+  from such a request is a minimum: the answer would have taken longer.
+- The status shows the number, for example `OK (2 cut off)`. The `--json` file has it as `cut_off`.
+
+A target that hangs in the middle of a step leaves only one open request per user. That can be too
+little for both limits, so a step also fails, as `FAIL (stalled, 5 cut off)`, in these two cases:
+
+- The last three requests of the step got no answer: they were cut off or timed out. With one or two
+  users, one request per user is enough.
+- Requests were cut off after a longer wait than any answer of the step took, and the error rate is
+  above `--max-error-rate` when they count as errors.
+
 ### What autofind accepts
 
 Autofind sends plain, unauthenticated GET requests to the URL.
@@ -364,8 +389,8 @@ Autofind sends plain, unauthenticated GET requests to the URL.
   `--compare-format`.
 
 The exit code is `0` when a step passed, `2` when no step passed, `1` when every request in every
-step failed, `4` for a failed metrics export on an otherwise passing run, and `130` after an
-interrupt. See [exit codes](cli-reference.md#exit-codes).
+step failed or got no answer, `4` for a failed metrics export on an otherwise passing run, and `130`
+after an interrupt. See [exit codes](cli-reference.md#exit-codes).
 
 The `--json` file holds `max_sustainable_users`, `interrupted` and one entry per step in `steps`
 (`users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`, `total_errors`, `passed`).
