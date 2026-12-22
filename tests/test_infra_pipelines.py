@@ -139,6 +139,23 @@ def test_multi_region_repository_exists_before_the_push():
     assert positions == sorted(positions)
 
 
+def test_multi_region_rate_is_a_shared_regional_budget():
+    from pywrkr.distributed import _shard_config_load
+
+    master = _MODULES[1]
+    terraform = _INFRA / "multi-region" / "terraform"
+    rate_input = next(line for line in _MULTI.read_text().splitlines() if "name: 'RATE'" in line)
+    assert "per region" in rate_input.lower()
+    for inputs in (terraform / "variables.tf", master.with_name("variables.tf")):
+        rate = inputs.read_text().split('variable "rate" {', 1)[1].split("}", 1)[0]
+        assert "per region" in rate.lower()
+    assert re.search(r'\["--rate",\s*tostring\(var\.rate\)\]', master.read_text())
+    for count, share in ((1, 90), (3, 30)):
+        rates = [_shard_config_load({"rate": 90}, i, count)["rate"] for i in range(count)]
+        assert rates == [share] * count
+        assert sum(rates) == 90
+
+
 def test_multi_region_unknown_exit_code_is_not_a_pass():
     text = _MULTI.read_text()
     assert "extract_results.py" in text
