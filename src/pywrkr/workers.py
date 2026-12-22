@@ -281,6 +281,7 @@ def _record_extract_failures(
     stats.extract_failures += len(failures)
     if not already_counted:
         stats.errors += 1
+        _record_step_error(stats, step_name)
     first = False
     for failure in failures:
         key = f"ExtractFailure: {failure}"
