@@ -2102,7 +2102,9 @@ pywrkr --otel-endpoint http://localhost:4318 \
 `--otel-endpoint` takes the collector's base URL (`http://localhost:4318`), and pywrkr posts to its
 `/v1/metrics` signal path; a URL that already has a path, such as `http://collector:4318/v1/metrics`
 or a gateway's own route, is used as given. If the collector refuses a batch (a wrong path, for
-example, answers 404), the export is reported as failed rather than silently dropped.
+example, answers 404), the export is reported as failed rather than silently dropped. A redirect
+(3xx) is never followed, so `OTEL_EXPORTER_OTLP_HEADERS` are not sent to the host it names; it is a
+failed export too. Point `--otel-endpoint` at the final URL.
 
 Exports gauges and counters: `pywrkr.requests.total`, `pywrkr.errors.total`, `pywrkr.requests_per_sec`, `pywrkr.latency.p50/p95/p99/mean/max`, `pywrkr.transfer_bytes_per_sec`, `pywrkr.duration_sec`.
 

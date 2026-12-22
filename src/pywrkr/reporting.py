@@ -2384,6 +2384,42 @@ def _install_otel_log_redaction() -> None:
             target.addFilter(_RedactUrlsFilter())
 
 
+def _refuse_otel_redirects(exporter: object) -> list[int]:
+    """Stop *exporter* following redirects (#541).
+
+    Exporter releases up to 1.44 follow them and replay
+    ``OTEL_EXPORTER_OTLP_HEADERS`` to the host the redirect names; later ones
+    do not follow, but count a 3xx as delivered. Returns the list that
+    receives the status of every redirect answer.
+
+    Raises:
+        RuntimeError: The exporter has no ``requests`` session to guard, so
+            the export fails rather than run unguarded.
+    """
+    # Up to 1.44 the session is on the exporter, from 1.45 on its transport.
+    session = getattr(exporter, "_session", None)
+    if session is None:
+        try:
+            session = exporter._client._transport._session  # type: ignore[attr-defined]
+        except AttributeError:
+            raise RuntimeError(
+                "this opentelemetry-exporter-otlp-proto-http release cannot be guarded "
+                "against redirects; install a supported version (not 1.45.0)"
+            ) from None
+    redirects: list[int] = []
+    send = session.request
+
+    def request(method: str, url: str, **kwargs: Any) -> Any:
+        kwargs["allow_redirects"] = False
+        response = send(method, url, **kwargs)
+        if 300 <= response.status_code < 400:
+            redirects.append(response.status_code)
+        return response
+
+    session.request = request
+    return redirects
+
+
 def export_to_otel(
     results: dict,
     endpoint: str,
@@ -2397,7 +2433,8 @@ def export_to_otel(
     Returns True when every batch was delivered, False on any error -- missing
     packages, an exception, or a batch the collector refused (a 404 from a
     wrong path, for one). The SDK's ``force_flush()`` reports success even for
-    a refused batch, so the exporter's own results are what decide.
+    a refused batch, so the exporter's own results are what decide. A redirect
+    is never followed and is a failed export, whatever the exporter says.
 
     When *error_sink* is given, a one-line reason is appended to it on failure.
     """
@@ -2420,6 +2457,7 @@ def export_to_otel(
         resource_attrs.update(tags)
         resource = Resource.create(resource_attrs)
         exporter = OTLPMetricExporter(endpoint=signal_endpoint)
+        redirects = _refuse_otel_redirects(exporter)
 
         outcomes: list[object] = []
         deliver = exporter.export
@@ -2468,6 +2506,16 @@ def export_to_otel(
             error_sink.append(reason or type(e).__name__)
         return False
 
+    if redirects:
+        reason = f"the collector answered HTTP {redirects[0]}; redirects are not followed"
+        _logger.error(
+            "OTel export failed (endpoint=%s): %s",
+            safe_text(loggable_url(signal_endpoint)),
+            reason,
+        )
+        if error_sink is not None:
+            error_sink.append(reason)
+        return False
     if not outcomes:
         _logger.error(
             "OTel export failed: no metric batch was exported to %s",

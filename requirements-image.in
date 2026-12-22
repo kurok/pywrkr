@@ -16,6 +16,6 @@ httpx[http2]>=0.27
 httpcore>=1.0,<2
 opentelemetry-api>=1.20
 opentelemetry-sdk>=1.20
-opentelemetry-exporter-otlp-proto-http>=1.20
+opentelemetry-exporter-otlp-proto-http>=1.20,!=1.45.0
 rich>=13.0
 pyyaml>=6.0
