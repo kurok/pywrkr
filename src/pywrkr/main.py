@@ -91,7 +91,7 @@ from pywrkr.exit_codes import (
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
-from pywrkr.multi_url import _per_endpoint_path, load_url_file, run_multi_url
+from pywrkr.multi_url import endpoint_reports, load_url_file, run_multi_url
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
@@ -100,7 +100,12 @@ from pywrkr.openapi_import import (
     SpecFetchError,
     convert_openapi,
 )
-from pywrkr.reporting import OutputWriteError, check_baseline_paths, parse_threshold
+from pywrkr.reporting import (
+    OutputWriteError,
+    check_baseline_paths,
+    check_report_paths,
+    parse_threshold,
+)
 from pywrkr.streaming import MIN_EXPORT_INTERVAL
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
@@ -2348,43 +2353,6 @@ def _apply_data_options(
         parser.error(str(e))
 
 
-def _check_report_collisions(args: argparse.Namespace) -> None:
-    """Check actual output names, including every numbered endpoint, before starting load."""
-    if not (args.csv or args.html_report):
-        return
-    names: dict[str, str] = {}
-    inodes: dict[tuple[int, int], str] = {}
-
-    def register(flag: str, path: str | None) -> None:
-        if not path:
-            return
-        try:
-            info = os.stat(path)
-        except OSError:
-            info = None
-        if info is not None and not stat.S_ISREG(info.st_mode):
-            return  # Multiple writers may intentionally share a sink such as /dev/null.
-        previous = names.setdefault(os.path.realpath(path), flag)
-        if info is not None:
-            previous = inodes.setdefault((info.st_dev, info.st_ino), flag)
-        if previous != flag:
-            raise ValueError(f"{previous} and {flag} name the same file: {path}")
-
-    if args.baseline:
-        matches = [args.baseline] if os.path.isfile(args.baseline) else glob.glob(args.baseline)
-        for path in matches or [args.baseline]:
-            register("--baseline", path)
-    register("--save-baseline", args.save_baseline)
-    register("--json", args.json)
-    entries = getattr(args, "url_entries", None)
-    for flag, path in (("--csv", args.csv), ("--html-report", args.html_report)):
-        if entries:
-            for index in range(1, len(entries) + 1):
-                register(f"{flag} (endpoint {index})", _per_endpoint_path(path, index))
-        else:
-            register(flag, path)
-
-
 def _check_output_paths(args: argparse.Namespace) -> None:
     """Fail before the run when an output file's directory cannot exist.
 
@@ -2418,8 +2386,9 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     post-run check (exit 1): a rolling ``runs/*.json`` glob matches nothing on
     the first run, and another job may create the file while this run is going.
     So is one file for two of ``--baseline``, ``--save-baseline`` and ``--json``
-    (``--json`` would replace the baseline). An autofind run, which never gates on a
-    baseline, skips the check.
+    (``--json`` would replace the baseline), or for ``--csv`` or ``--html-report``
+    and any other of them. An autofind run, which never gates on a baseline and
+    writes neither report, skips the check.
     """
     spec = getattr(args, "baseline", None)
     if getattr(args, "autofind", False):
@@ -2427,6 +2396,16 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     try:
         check_baseline_paths(
             spec, getattr(args, "save_baseline", None), getattr(args, "json", None)
+        )
+        check_report_paths(
+            endpoint_reports(
+                getattr(args, "csv", None),
+                getattr(args, "html_report", None),
+                len(getattr(args, "url_entries", None) or [None]),
+            ),
+            spec,
+            getattr(args, "save_baseline", None),
+            getattr(args, "json", None),
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -2462,10 +2441,6 @@ def _parse_and_validate_args(
     """
     _validate_url_and_mode(parser, args)
     _check_output_paths(args)
-    try:
-        _check_report_collisions(args)
-    except ValueError as exc:
-        parser.error(str(exc))
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
     _validate_export_interval(parser, args)
