@@ -5,7 +5,7 @@ say the package was missing, so the report looked complete when the export or
 the dashboard never happened. They are now startup errors, like ``--http2``.
 
 The container image ships the extras those flags need; the last tests keep the
-Dockerfile, the package metadata and the README from drifting apart.
+Dockerfile, the package metadata and the docs from drifting apart.
 """
 
 from __future__ import annotations
@@ -103,9 +103,9 @@ def test_every_image_extra_is_declared_by_the_package():
     assert IMAGE_EXTRAS <= declared
 
 
-def test_the_readme_says_which_extras_the_image_has():
-    readme = (ROOT / "README.md").read_text()
-    section = readme[readme.index("## Container image") :]
+def test_the_docs_say_which_extras_the_image_has():
+    docs = (ROOT / "docs" / "installation.md").read_text(encoding="utf-8")
+    section = docs[docs.index("## Container image") :]
     end = section.find("\n## ", 1)
     section = section if end == -1 else section[:end]
     for extra in IMAGE_EXTRAS:

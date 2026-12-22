@@ -495,7 +495,7 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
 def _shard_config_load(config_data: dict, index: int, count: int) -> dict:
     """Give node *index* its share of ``-n`` and ``--rate``.
 
-    The README promises the master splits the workload evenly across workers,
+    docs/distributed.md promises the master splits the workload evenly across workers,
     but num_requests, rate and rate_ramp went to every node unchanged: three
     workers ran ``-n 1000`` three times over and ``--rate 100`` drove 300 rps,
     so a capacity or SLO gate applied three times the load it was asked for.

@@ -133,14 +133,15 @@ pywrkr har-import examples/sample-recording.har --include-static --assert-status
     -o examples/har-import-scenario-with-assertions.json
 
 # Then run the generated scenario:
-pywrkr --scenario examples/har-import-scenario.json -u 50 -d 30 https://api.example.com
+pywrkr --scenario examples/har-import-scenario.json --think-time 0 -u 50 -c 50 -d 30 https://api.example.com
 ```
 
 **Input file:**
 - [`sample-recording.har`](sample-recording.har) — sample HAR file with GET, POST, PUT, DELETE requests plus static assets
 
 **Output files:**
-- [`har-import-scenario.json`](har-import-scenario.json) — generated scenario (API requests only, with think times)
+- [`har-import-scenario.json`](har-import-scenario.json) — generated scenario (API requests only, with think times).
+  A new import names the steps `Step 1: GET /users` and so on
 - [`har-import-urls.txt`](har-import-urls.txt) — generated URL file
 - [`har-import-scenario-with-assertions.json`](har-import-scenario-with-assertions.json) — scenario with static assets and status assertions
 
@@ -151,11 +152,12 @@ use them in later steps. Values extracted from one response become `${var}` in t
 path, headers, or body.
 
 ```bash
-# Run the login flow with 100 virtual users for 60 seconds:
-pywrkr --scenario examples/scenario-correlation.json -u 100 -d 60
+# Run the login flow with 100 virtual users for 60 seconds.
+# --ssl-verify is required: the steps send credential headers to an https target.
+pywrkr --scenario examples/scenario-correlation.json --ssl-verify -u 100 -c 100 -d 60
 
 # The scenario carries its own base_url; override it with a positional URL:
-pywrkr --scenario examples/scenario-correlation.json -u 50 -d 30 https://staging.example.com
+pywrkr https://staging.example.com --scenario examples/scenario-correlation.json --ssl-verify -u 50 -c 50 -d 30
 ```
 
 **Input file:**
@@ -174,11 +176,11 @@ lives in the HTML, not a cookie — needs extracting.
 
 ```bash
 # 100 users each logging in as their own session
-pywrkr --scenario examples/scenario-cookie-session.json -u 100 -d 60
+pywrkr --scenario examples/scenario-cookie-session.json -u 100 -c 100 -d 60
 
 # Every iteration as a brand-new visitor: add "session": "fresh_per_iteration" to the file
 # Ignore Set-Cookie entirely (e.g. benchmarking a CDN, where per-user cookies fragment the cache):
-pywrkr --scenario examples/scenario-cookie-session.json -u 100 -d 60 --no-session-cookies
+pywrkr --scenario examples/scenario-cookie-session.json -u 100 -c 100 -d 60 --no-session-cookies
 ```
 
 **Input file:**
@@ -193,11 +195,13 @@ Log in as a different user on every iteration, driven by a CSV, with generated v
 parts that should be unique per request:
 
 ```bash
-# 5 users, each consuming one distinct CSV row (strategy: unique)
-pywrkr --scenario examples/scenario-data-driven.json -u 5 -d 30
+# 5 users, each consuming one distinct CSV row (strategy: unique).
+# The run ends after 5 iterations, when the rows are used up.
+pywrkr --scenario examples/scenario-data-driven.json --ssl-verify -u 5 -d 30
 
-# Attach the data set from the CLI instead of the scenario file:
-pywrkr --scenario flow.json --data users=examples/users.csv --data-strategy users=loop -u 100 -d 60
+# Replace the data set from the CLI and reuse the rows:
+pywrkr --scenario examples/scenario-data-driven.json --ssl-verify \
+    --data users=examples/users.csv --data-strategy users=loop -u 100 -c 100 -d 60
 ```
 
 **Input files:**
@@ -208,6 +212,23 @@ pywrkr --scenario flow.json --data users=examples/users.csv --data-strategy user
 
 With `strategy: unique` each row is used at most once for the whole run and users stop once the
 rows are spent, so the run size is bounded by the data. `loop` wraps around instead.
+
+### 11. HTTP and WebSocket Scenario
+
+[`scenario-websocket.json`](scenario-websocket.json) logs in over HTTP, subscribes over a WebSocket and
+acknowledges over HTTP. It has no `base_url` and no `data` block, so pass the URL and the users file.
+The WebSocket URL (`wss://ws.example.com/feed`) is fixed in the file.
+
+```bash
+pywrkr https://api.example.com --scenario examples/scenario-websocket.json \
+    --data users=examples/users.csv --ssl-verify -u 5 -c 5 -d 60
+```
+
+### OpenAPI Import
+
+[`openapi-import-scenario.json`](openapi-import-scenario.json) is generated from
+[`openapi-widget-api.json`](openapi-widget-api.json). Read
+[docs/importing.md](../docs/importing.md#before-you-run-the-scenario) before you run a generated file.
 
 ## Other Traffic Profiles
 

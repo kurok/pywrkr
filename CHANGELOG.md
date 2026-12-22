@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The documentation is rewritten and checked against the code. The README is a short overview, the reference is in `docs/` (command line, load modes, scenarios, importing, protocols, distributed mode, output, observability, CI, Python API, architecture), and the infrastructure guides are shorter. The tests that kept the README in step with the command line, the Action outputs and the image extras now check `docs/`.
+
 ## [5.0.0] - 2026-12-22
 
 A security release: redirects, step paths and `ws:` URLs can no longer carry the run's credentials to another host, a target can no longer fill the error breakdown or forge report and log text, the GitHub Action and the PR comment are hardened, and the container images and Jenkins pipelines are pinned and run without root. Target credentials can now come from the environment or a file.

@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: pywrkr version
-      description: "Run `pywrkr --version` or `python -c 'import pywrkr; print(pywrkr.__version__)'`"
+      description: "Run `pip show pywrkr` or `python -c 'import pywrkr; print(pywrkr.__version__)'`"
       placeholder: "1.0.2"
     validations:
       required: true

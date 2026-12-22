@@ -9,6 +9,7 @@ _determine_and_run_mode, _run_har_import, and main().
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -731,12 +732,12 @@ class TestSslCredentialWarning:
 
 
 # ---------------------------------------------------------------------------
-# README / argparse parity
+# CLI reference / argparse parity
 # ---------------------------------------------------------------------------
 
 # Flags argparse adds for us, or that exist only as internal plumbing, and so
 # have nothing to document.
-_README_PARITY_ALLOWLIST = {"--help"}
+_DOCS_PARITY_ALLOWLIST = {"--help"}
 
 
 def _collect_long_options(parser):
@@ -750,8 +751,8 @@ def _collect_long_options(parser):
     return found
 
 
-def test_readme_documents_every_cli_flag():
-    """CLAUDE.md requires README parity with argparse; this is the guard."""
+def test_cli_reference_documents_every_cli_flag():
+    """CLAUDE.md requires docs/cli-reference.md parity with argparse; this is the guard."""
     parsers = [
         _build_parser(),
         _build_compare_parser(),
@@ -762,13 +763,16 @@ def test_readme_documents_every_cli_flag():
     flags = set()
     for parser in parsers:
         flags |= _collect_long_options(parser)
-    flags -= _README_PARITY_ALLOWLIST
+    flags -= _DOCS_PARITY_ALLOWLIST
 
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    undocumented = sorted(flag for flag in flags if flag not in readme)
+    reference_path = Path(__file__).resolve().parents[1] / "docs" / "cli-reference.md"
+    reference = reference_path.read_text(encoding="utf-8")
+    # Whole flags only: --rate must not count as documented because --rate-ramp is.
+    documented = set(re.findall(r"--[a-z0-9][a-z0-9-]*", reference))
+    undocumented = sorted(flags - documented)
 
     assert not undocumented, (
-        "CLI flags missing from README.md: "
+        "CLI flags missing from docs/cli-reference.md: "
         + ", ".join(undocumented)
-        + " — document them or add them to _README_PARITY_ALLOWLIST with a reason."
+        + " — document them or add them to _DOCS_PARITY_ALLOWLIST with a reason."
     )

@@ -1,0 +1,314 @@
+# Python API and pytest plugin
+
+pywrkr can run inside a Python program, a notebook or a test suite. This page is the reference for
+the library API and the pytest plugin.
+
+## Running a benchmark
+
+```python
+import pywrkr
+
+result = pywrkr.run("https://api.example.com/health", connections=50, duration=30)
+
+assert result.percentiles.p95 < 0.3
+assert result.error_rate < 1.0
+print(f"{result.requests_per_sec:,.0f} req/s over {result.duration:.1f}s")
+```
+
+Latencies are in seconds. `error_rate` is a percentage.
+
+| Function | Description |
+|----------|-------------|
+| `pywrkr.run(target, *, on_tick=None, **options)` | Blocking run |
+| `await pywrkr.arun(target, *, on_tick=None, **options)` | Async run, for use inside an event loop |
+
+`target` is a URL, or a `pywrkr.Config`. With a URL, `options` are `Config` fields. With a
+`Config`, the only option allowed is `thresholds`, which replaces the config's thresholds.
+
+`run()` raises `RuntimeError` inside a running event loop. `arun()` never calls `asyncio.run`, so
+several runs can be awaited together:
+
+```python
+results = await asyncio.gather(
+    pywrkr.arun(url, connections=5, duration=30),
+    pywrkr.arun(url, connections=50, duration=30),
+)
+```
+
+A library run prints no report or progress line, installs no signal handlers and never exits the
+process. pywrkr still logs warnings through `logging` (logger names start with `pywrkr`); without
+any logging setup Python writes them to stderr.
+
+## Config
+
+`Config` is the class the CLI builds (`BenchmarkConfig`).
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `url` | required | Target URL, `http` or `https` |
+| `connections` | `10` | Concurrent connections |
+| `duration` | `10.0` | Seconds to run |
+| `num_requests` | `None` | Request count limit |
+| `threads` | `4` | Worker groups |
+| `method` | `"GET"` | HTTP method |
+| `headers` | `{}` | Request headers |
+| `body` | `None` | Request body as `bytes` |
+| `timeout_sec` | `30.0` | Request timeout |
+| `keepalive` | `True` | Reuse connections |
+| `basic_auth` | `None` | `"user:password"` |
+| `cookies` | `[]` | `"name=value"` strings |
+| `session_cookies` | `True` | Keep a cookie jar per virtual user |
+| `http2` | `False` | Use HTTP/2 (needs the `http2` extra) |
+| `follow_redirects` | `False` | Follow 3xx responses |
+| `verify_content_length` | `False` | Check response lengths |
+| `read_body` | `True` | Read response bodies |
+| `random_param` | `False` | Add a random query parameter per request |
+| `latency_breakdown` | `False` | Record DNS, connect, TLS and transfer times |
+| `users` | `None` | Virtual users. Setting it selects user simulation |
+| `ramp_up` | `0.0` | Seconds to start all users |
+| `think_time`, `think_time_jitter` | `0.0`, `0.5` | Pause between requests per user |
+| `rate`, `rate_ramp` | `None` | Target requests per second, and the ramp end |
+| `fail_on_rate` | `None` | Minimum percentage of `rate` |
+| `traffic_profile` | `None` | A traffic profile object |
+| `scenario` | `None` | A `Scenario`, see [scenarios.md](scenarios.md) |
+| `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
+| `tags` | `{}` | Metadata added to results |
+| `otel_endpoint`, `prom_remote_write`, `export_interval` | `None` | Metric export, see [observability.md](observability.md) |
+| `thresholds` | `[]` | See [thresholds](ci.md#thresholds). `run()` also accepts strings |
+| `verbosity` | `0` | 0 to 4 |
+
+The remaining fields belong to the CLI's output and baseline handling: `json_output`,
+`csv_output`, `html_output`, `html_report`, `live_dashboard`, `baseline`, `save_baseline`,
+`fail_on`, `strict_config`, `compare_format`. A library run writes no files and applies no baseline,
+whatever these say. Use `compare_results` or `pywrkr compare` for baselines. `allow_partial`,
+`rate_nodes` and `websocket` belong to distributed and WebSocket runs, which `run()` does not start.
+
+Notes:
+
+- `duration` defaults to 10 seconds even with `num_requests`. The run stops at whichever limit comes
+  first. Pass `duration=None` to run exactly `num_requests` requests.
+- The library does not repeat all of the CLI's range checks. Pass positive values:
+  `duration=0` or a negative value does not return, and `threads=0` raises `ZeroDivisionError`.
+
+Scenarios need a `Config` or the `scenario` keyword:
+
+```python
+config = pywrkr.Config(
+    url="https://api.example.com",
+    users=100,
+    ramp_up=10,
+    think_time=0.5,
+    scenario=pywrkr.load_scenario("flow.yaml"),
+)
+result = pywrkr.run(config)
+print(result.steps["checkout"]["p95"])
+```
+
+`load_scenario(path)` reads a JSON or YAML file. The run always sends to `Config.url`.
+
+## Thresholds and verdicts
+
+A failed threshold is a verdict on the result, not an exit.
+
+```python
+result = pywrkr.run(url, duration=30, thresholds=["p95 < 300ms", "error_rate < 1%"])
+for v in result.thresholds:
+    print(v.expression, "pass" if v.passed else "FAIL", v.actual)
+if result.exit_code:
+    raise SystemExit(result.exit_code)
+```
+
+A `ThresholdVerdict` has `expression`, `metric`, `actual` (`None` when not measured), `passed` and
+the property `measured`.
+
+## Result
+
+`Result` is a frozen dataclass.
+
+| Attribute | Type | Meaning |
+|-----------|------|---------|
+| `duration` | `float` | Wall-clock seconds |
+| `total_requests` | `int` | Requests made |
+| `total_errors` | `int` | Failed requests |
+| `requests_per_sec` | `float` | Throughput |
+| `error_rate` | `float` | Errors as a percentage, `0.0` with no requests |
+| `total_bytes` | `int` | Body bytes received |
+| `latency` | `Latency` | `min`, `max`, `mean`, `median`, `stdev` |
+| `percentiles` | `Percentiles` | See below |
+| `status_codes` | `dict[int, int]` | Responses per status |
+| `error_types` | `dict[str, int]` | Errors per type |
+| `http_versions` | `dict[str, int]` | Responses per protocol version, for example `{"1.1": 3960}` |
+| `rps_per_second` | `list[int]` | Completed requests in each second of the run |
+| `rps_timeline` | `list[tuple[float, int]]` | Per-connection interval counts. Prefer `rps_per_second` |
+| `steps` | `dict[str, dict]` | Per-step statistics of a scenario |
+| `thresholds` | `tuple[ThresholdVerdict, ...]` | Threshold verdicts |
+| `passed` | `bool` | Every threshold passed. `True` with no thresholds |
+| `all_failed` | `bool` | Requests were made and all failed |
+| `crashed_workers` | `int` | Connections or users that died of an unexpected exception |
+| `export_errors` | `list[dict]` | Failed metric exports (`exporter`, `endpoint`, `error`) |
+| `exit_code` | `int` | The code the CLI would use |
+| `stats` | `WorkerStats` | Raw statistics |
+
+`Percentiles` has `p50`, `p75`, `p90`, `p95`, `p99`, which read `0.0` when nothing was measured.
+It also supports `result.percentiles["p99.9"]`, `"p99.9" in result.percentiles`,
+`.get(key, default)` and `.as_dict()`. `p99.9` and `p99.99` exist only with at least 1,000 and
+10,000 samples.
+
+Use `exit_code` for the final verdict. `passed` looks at thresholds only, so it is `True` even when
+every request failed. `exit_code` is `2` for a failed threshold, else `1` when every request failed
+or a worker crashed, else `4` when a metric export failed, else `0`. The library never returns `3`.
+
+`result.to_dict()` returns a copy of exactly what `--json` writes, and `to_json(indent=2)` gives the
+same as text. See [output.md](output.md). The result of a library run can be saved and passed to
+`pywrkr compare`:
+
+```python
+from pathlib import Path
+
+Path("current.json").write_text(result.to_json())
+```
+
+## Live progress
+
+`on_tick` is called about once a second with a `LiveStats`: `elapsed`, `total_requests`,
+`total_errors`, `requests_per_sec` (average since the start) and `active_users` (`None` without
+`users`). A run shorter than one second calls it zero times. An exception from it is logged and the
+run continues.
+
+```python
+pywrkr.run(url, duration=60, on_tick=lambda s: print(s.elapsed, s.requests_per_sec))
+```
+
+## Errors
+
+All of these are raised before any request is sent.
+
+| Exception | Raised when |
+|-----------|-------------|
+| `TypeError` | Unknown option, `url` passed as a keyword, extra options with a `Config`, or a target that is not a URL or `Config` |
+| `ValueError` | Missing or invalid URL (`ws://` is refused), bad threshold, `basic_auth` without `:`, `verbosity` outside 0 to 4, invalid scenario step path |
+| `pywrkr.InsecureCredentialsError` (a `ValueError`) | Credentials would go to an `https` target without certificate verification |
+| `pywrkr.CABundleError` | The CA bundle cannot be used and the run would open it |
+| `RuntimeError` | `run()` called inside a running event loop |
+
+Request failures such as timeouts and HTTP 500 are not exceptions. They are counted in the result.
+
+When you pass no `ssl_config`, the library reads `PYWRKR_SSL_VERIFY`, `PYWRKR_CA_BUNDLE` and
+`PYWRKR_ALLOW_INSECURE_CREDENTIALS`, like the CLI. A `Config` whose `ssl_config` was left at the
+default is treated the same way. See [TLS verification](cli-reference.md#tls-verification) and
+[Credentials](cli-reference.md#credentials).
+
+## Stability
+
+The names in `pywrkr.__all__` are the supported API. Breaking changes to them need a major release.
+Everything else is an implementation detail. The package ships `py.typed`, so type checkers see the
+annotations. A runnable example is in [`examples/library_usage.py`](../examples/library_usage.py).
+
+## pytest plugin
+
+```bash
+pip install "pywrkr[pytest]"
+```
+
+The plugin registers itself.
+
+```python
+import pytest
+
+
+@pytest.mark.pywrkr(
+    url="/health",
+    connections=20,
+    duration=10,
+    thresholds=["p95 < 200ms", "error_rate < 1%"],
+)
+def test_health_meets_slo(pywrkr_result):
+    assert 200 in pywrkr_result.status_codes
+
+
+def test_search_budget(pywrkr_bench):
+    result = pywrkr_bench("/api/search?q=widget", connections=50, duration=15)
+    assert result.percentiles.p95 < 0.5
+    assert result.exit_code == 0
+```
+
+### Fixtures and marker
+
+| Name | Description |
+|------|-------------|
+| `pywrkr_bench(url, **options)` | Runs a benchmark and returns a `Result`. Options are those of `run()`. It never fails the test by itself |
+| `pywrkr_result` | The `Result` of the test's `pywrkr` marker |
+| `@pytest.mark.pywrkr(url, **options)` | Declares the benchmark. `url` may be positional or a keyword |
+
+A marked test fails when a threshold is breached, or when every request failed. The failure names
+the metric and the measured value:
+
+```text
+E       Failed: pywrkr threshold(s) breached for /health:
+E         - p95 < 1ms (measured p95 = 2.85ms)
+```
+
+The breach replaces any assertion error from the test body. `pywrkr_result` without the marker is a
+usage error.
+
+### Options and settings
+
+| Name | Where | Description |
+|------|-------|-------------|
+| `--pywrkr-run` | command line | Run the benchmarks |
+| `--pywrkr-json DIR` | command line | Write each result to `DIR` as JSON, named after the test's node id |
+| `pywrkr_base_url` | ini | Prefix for a relative target. A URL with `://` is used as is |
+| `pywrkr_duration` | ini | Default duration in seconds |
+| `pywrkr_connections` | ini | Default connection count |
+
+```ini
+[pytest]
+pywrkr_base_url = http://localhost:8080
+pywrkr_duration = 10
+pywrkr_connections = 20
+```
+
+A relative target without `pywrkr_base_url` is a usage error.
+
+Without `--pywrkr-run`, every test that has the marker or uses `pywrkr_bench` is skipped, because
+benchmarks put real load on the target. Put the flag in your performance job, not in `addopts`.
+
+A test that calls `pywrkr_bench` several times writes one JSON file, holding the last result.
+
+### Terminal summary
+
+```text
+============================== pywrkr benchmarks ===============================
+Test                    Requests      Req/s        p50        p95        p99   Errors  Verdict
+----------------------------------------------------------------------------------------------
+test_health_meets_slo      3,890    1,942.9     2.52ms     2.85ms     3.06ms    0.00%  FAIL
+                         breached: p95 < 1ms
+test_search_budget         3,895    1,946.6     2.52ms     2.86ms     3.09ms    0.00%  PASS
+test_down                  3,940    1,968.0     2.50ms     2.76ms     2.99ms  100.00%  FAIL
+                         every request failed
+```
+
+### pytest-xdist
+
+`--pywrkr-run` with more than one xdist worker (`-n 2`, `-n auto`) is a usage error. Parallel
+benchmarks compete for CPU and load the target together, so their numbers are wrong. Run them
+separately:
+
+```bash
+pytest -n auto -m "not pywrkr"                # fast tests in parallel
+pytest -p no:xdist -m pywrkr --pywrkr-run     # benchmarks alone
+```
+
+`-m pywrkr` selects marked tests only. Tests that use `pywrkr_bench` without the marker need their
+own selection.
+
+### Feeding a baseline
+
+```bash
+pytest -p no:xdist -m pywrkr --pywrkr-run --pywrkr-json perf-results/
+pywrkr compare baseline.json perf-results/test_perf.py-test_health_meets_slo.json \
+    --fail-on "p95 > +10%"
+```
+
+See [`examples/test_perf_example.py`](../examples/test_perf_example.py) and
+[`pywrkr compare`](ci.md#pywrkr-compare).
