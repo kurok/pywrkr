@@ -9,9 +9,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from pywrkr.compare import config_differences
+from pywrkr.compare import config_differences, parse_fail_on
 from pywrkr.config import BenchmarkConfig
 from pywrkr.main import _build_compare_parser, _run_compare
+from pywrkr.multi_baseline import compare_multi_results, render_multi_report
 from pywrkr.reporting import _compare_with_baseline
 from pywrkr.workers import run_user_simulation
 
@@ -76,3 +77,18 @@ def test_live_baseline_json_matches_strict_exit(tmp_path):
     out = io.StringIO()
     code = _compare_with_baseline({"total_requests": 10, "config": {"connections": 2}}, config, out)
     assert json.loads(out.getvalue())["exit_code"] == code == 1
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_strict_endpoint_json_matches_multi_gate(regression):
+    endpoint = {"method": "GET", "url": "http://h/a", "total_requests": 10}
+    base = {"endpoints": [dict(endpoint, config={"connections": 1})]}
+    current = {"endpoints": [dict(endpoint, config={"connections": 2})]}
+    rules = [parse_fail_on("total_requests > -1")] if regression else []
+    comparison = compare_multi_results(base, current, ["GET http://h/a"], rules, strict=True)
+    out = io.StringIO()
+    render_multi_report(comparison, "json", out)
+    payload = json.loads(out.getvalue())
+    reported = payload["endpoints"][0]
+    assert reported["regressed"] is regression
+    assert reported["exit_code"] == payload["exit_code"] == comparison.exit_code == 1

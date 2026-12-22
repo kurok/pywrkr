@@ -143,7 +143,9 @@ class TestJson:
         data = build_multi_url_json([result], config=base)
         assert data["endpoints"][0]["connections"] == 4
         assert data["endpoints"][0]["config"]["users"] == 4
-        assert data["config"]["connections"] == 4
+        assert data["endpoints"][0]["config"]["connections"] == 7
+        assert data["config"]["users"] == 4
+        assert data["config"]["connections"] == 7
 
     def test_url_file_result_without_config_still_builds(self):
         from pywrkr.multi_url import MultiUrlResult
