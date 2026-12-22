@@ -439,20 +439,11 @@ See [load modes](../docs/load-modes.md).
 
 ### Scenarios
 
-Set `scenario_file` to a path inside the container. The published image ships no scenarios and
-Fargate cannot mount a local file, so build your own image that contains the file and set
-`container_image`.
-
-The stack does not pass `target_url` to pywrkr in scenario mode. The scenario file must therefore
-set `base_url`, and each step needs a `path`:
-
-```json
-{
-  "name": "Health check",
-  "base_url": "https://api.example.com",
-  "steps": [{ "name": "health", "method": "GET", "path": "/health" }]
-}
-```
+**Scenario mode does not work at the moment**
+([#574](https://github.com/kurok/pywrkr/issues/574)). When `scenario_file` is set, the stack does
+not pass `target_url` to pywrkr. A master always needs the URL argument, even when the scenario has
+a `base_url`, so the master task stops with `--master requires a target URL`. Leave `scenario_file`
+empty, or run the scenario with your own [master and workers](../docs/distributed.md).
 
 The two files in `scenarios/` use `url` and `${TARGET_URL}`. pywrkr rejects them with
 `Step 0 must have a 'path' or 'ws' field`, and it does not expand environment variables in
