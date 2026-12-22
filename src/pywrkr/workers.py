@@ -2556,12 +2556,24 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
 
     Raises:
         ValueError: If ``step_multiplier`` is not greater than 1.0,
-            ``start_users`` is less than 1, or ``step_duration`` is not a
-            number greater than 0. Validating here (not only in the
+            ``start_users`` is less than 1, ``step_duration`` is not a
+            number greater than 0, ``max_p95``, ``max_error_rate`` or
+            ``step_multiplier`` is not finite, or ``timeout_sec`` or
+            ``think_time`` is out of range. Validating here (not only in the
             CLI) protects programmatic callers: with step_multiplier <= 1 the
             phase-1 ramp shrinks rather than grows and oscillates 0<->1
             forever, never terminating.
     """
+    # NaN compares false with everything, and infinity is never exceeded: either
+    # would turn a gate off.
+    for name in ("max_p95", "max_error_rate", "step_multiplier"):
+        value = getattr(config, name)
+        if not -math.inf < value < math.inf:
+            raise ValueError(f"{name} must be finite, got {value}")
+    if config.timeout_sec is not None and not 0 < config.timeout_sec < math.inf:
+        raise ValueError(f"timeout_sec must be finite and greater than 0, got {config.timeout_sec}")
+    if not 0 <= config.think_time < math.inf:
+        raise ValueError(f"think_time must be finite and >= 0, got {config.think_time}")
     if config.step_multiplier <= 1.0:
         raise ValueError(
             f"step_multiplier ({config.step_multiplier}) must be > 1.0; "

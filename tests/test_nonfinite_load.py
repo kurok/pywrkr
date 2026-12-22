@@ -1,8 +1,9 @@
 """Non-finite load options must be refused before launching a runner (#591)."""
 
+import asyncio
 import math
 import sys
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -106,3 +107,22 @@ def test_api_rejects_nonfinite_config_before_running(field, value):
 def test_nonfinite_traffic_profile_parameters(spec):
     with pytest.raises(ValueError, match="finite"):
         parse_traffic_profile(spec)
+
+
+@pytest.mark.parametrize(
+    "field", ["max_p95", "max_error_rate", "step_multiplier", "timeout_sec", "think_time"]
+)
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_run_autofind_rejects_nonfinite_values_before_any_load(field, value):
+    config = pywrkr.AutofindConfig(url=URL, **{field: value})
+    with patch("pywrkr.workers._run_autofind", new_callable=AsyncMock) as ramp:
+        with pytest.raises(ValueError, match=f"{field} must be finite"):
+            asyncio.run(pywrkr.run_autofind(config))
+    ramp.assert_not_awaited()
+
+
+def test_run_autofind_does_not_refuse_a_missing_timeout():
+    config = pywrkr.AutofindConfig(url=URL, timeout_sec=None)
+    with patch("pywrkr.workers._run_autofind", new_callable=AsyncMock, return_value=[]) as ramp:
+        assert asyncio.run(pywrkr.run_autofind(config)) == []
+    ramp.assert_awaited_once()
