@@ -187,6 +187,24 @@ runs:
         fi
         # Before any request: the baseline is read after the run has written its files.
         "$PYWRKR_PY" "$ACTION_PATH/action/check_baseline.py"
+        # Stage beside the final destination so publishing is an atomic rename.
+        PUBLISHED_RESULTS="$RESULTS_FILE"
+        DESTINATION=$("$PYWRKR_PY" -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PUBLISHED_RESULTS")
+        DESTINATION_DIR=$(dirname -- "$DESTINATION")
+        if [ ! -d "$DESTINATION_DIR" ]; then
+          echo "::error::The folder of the results-file input does not exist: $PUBLISHED_RESULTS. Create it before this step."
+          exit 64
+        fi
+        if ! STAGED_DIR=$(mktemp -d "$DESTINATION_DIR/.pywrkr-results.XXXXXXXXXX" 2>/dev/null); then
+          # The folder takes no new files, but an existing file can be overwritten.
+          if [ ! -f "$DESTINATION" ] || [ ! -w "$DESTINATION" ]; then
+            echo "::error::Cannot write the results-file input: $PUBLISHED_RESULTS. Its folder is not writable."
+            exit 64
+          fi
+          STAGED_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pywrkr-results.XXXXXXXXXX")
+        fi
+        trap 'rm -rf -- "$STAGED_DIR"' EXIT
+        RESULTS_FILE="$STAGED_DIR/results.json"
         CMD=("$PYWRKR_BIN")
         # shlex, not the shell: `args` must never be re-parsed as code.
         ARG_FILE=$(mktemp)
@@ -218,14 +236,51 @@ runs:
         echo "::$STOP::"
         echo "::endgroup::"
 
-        echo "results-file=$RESULTS_FILE" >> "$GITHUB_OUTPUT"
         if [ ! -s "$RESULTS_FILE" ]; then
-          echo "::error::pywrkr exited $RC without writing results to $RESULTS_FILE"
+          echo "::error::pywrkr exited $RC without writing results to $PUBLISHED_RESULTS"
           if [ "$RC" = "64" ]; then
             echo "::error::Exit 64 means pywrkr rejected its command line before sending any request; check the url and args inputs."
           fi
           exit 1
         fi
+        # A failed write can leave a nonempty, truncated file.
+        if ! "$PYWRKR_PY" - "$RESULTS_FILE" 2>/dev/null <<'PY'
+        import json
+        import sys
+
+        def reject_constant(value):
+            raise ValueError(f"Invalid JSON constant: {value}")
+
+        with open(sys.argv[1], encoding="utf-8") as report:
+            results = json.load(report, parse_constant=reject_constant)
+        sys.exit(not isinstance(results, dict))
+        PY
+        then
+          echo "::error::pywrkr exited $RC with invalid JSON results"
+          exit 1
+        fi
+        # Copy only when a rename is not possible (read-only folder, other device).
+        if ! "$PYWRKR_PY" - "$RESULTS_FILE" "$DESTINATION" <<'PY'
+        import os
+        import shutil
+        import sys
+
+        staged, destination = sys.argv[1:]
+        try:
+            os.replace(staged, destination)
+        except OSError:
+            try:
+                shutil.copyfile(staged, destination)
+            except OSError as exc:
+                sys.exit(f"{type(exc).__name__}: {exc.strerror}")
+        PY
+        then
+          echo "::error::Could not write the results to $PUBLISHED_RESULTS"
+          exit 1
+        fi
+        # pywrkr printed the staged path, which is gone after this step.
+        echo "JSON results published to: $PUBLISHED_RESULTS"
+        echo "results-file=$PUBLISHED_RESULTS" >> "$GITHUB_OUTPUT"
         echo "run-exit-code=$RC" >> "$GITHUB_OUTPUT"
 
     - name: Render summary
