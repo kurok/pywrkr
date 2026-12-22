@@ -1071,7 +1071,8 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         mode = f"scenario:{mode}"
     return {
         "mode": mode,
-        "connections": connections,
+        # The runner passes the user count as top-level concurrency in user mode.
+        "connections": config.connections if config.users is not None else connections,
         "users": config.users,
         "duration": config.duration,
         # The floor the run was gated on, so a stored result says why it failed.
@@ -2880,7 +2881,9 @@ def _compare_with_baseline(
         return EXIT_FAILED
     baseline, sources = preloaded.baseline, preloaded.sources
 
-    report = compare_results(baseline, results, config.fail_on, sources)
+    report = compare_results(
+        baseline, results, config.fail_on, sources, strict_config=config.strict_config
+    )
     render_report(report, config.compare_format, file=out)
 
     if report.config_warnings and config.strict_config:
@@ -2888,7 +2891,6 @@ def _compare_with_baseline(
             "\n  ERROR: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        return EXIT_FAILED
     return report.exit_code
 
 

@@ -998,7 +998,7 @@ def _run_compare(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
-    report = compare_results(baseline, current, rules, sources)
+    report = compare_results(baseline, current, rules, sources, strict_config=args.strict_config)
     render_report(report, args.format)
 
     if report.config_warnings and args.strict_config:
@@ -1007,7 +1007,6 @@ def _run_compare(args: argparse.Namespace) -> None:
             "Error: --strict-config is set and the run configurations differ",
             file=sys.stderr,
         )
-        sys.exit(EXIT_FAILED)
     sys.exit(report.exit_code)
 
 
