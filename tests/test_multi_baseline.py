@@ -835,6 +835,31 @@ class TestBaselineWriteOrder:
         assert baseline.read_bytes() == b"prior baseline"
         assert f"Baseline not saved to {baseline}:" in proc.stderr
 
+    def test_baseline_write_failure_updates_json_exit_codes(self, target, tmp_path):
+        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+        baseline_dir = tmp_path / "baseline"
+        baseline_dir.mkdir()
+        report = tmp_path / "report.json"
+
+        proc = run_multi(urls, "--save-baseline", str(baseline_dir), "--json", str(report))
+
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert "could not write baseline" in proc.stderr
+        result = json.loads(report.read_text())
+        assert result["exit_code"] == 1
+        assert [endpoint["exit_code"] for endpoint in result["endpoints"]] == [0, 1]
+
+    @posix_only
+    def test_baseline_write_failure_does_not_duplicate_streamed_json(self, target, tmp_path):
+        urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}/b"])
+        baseline_dir = tmp_path / "baseline"
+        baseline_dir.mkdir()
+
+        proc = run_multi(urls, "--save-baseline", str(baseline_dir), "--json", "/dev/stdout")
+
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert proc.stdout.count('"mode": "multi_url"') == 1
+
     def test_comparison_verdict_reaches_both_outputs(self, tmp_path, saved):
         baseline, lines = saved
         skew_p95(baseline, {"/a": HUGE_P95, "/b": TINY_P95, "/c": HUGE_P95})

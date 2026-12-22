@@ -270,12 +270,11 @@ async def _run_multi_url(
     if results and base_config.baseline:
         run_multi_baseline_gate(results, url_entries, base_config, interrupted)
 
-    # JSON output
-    if base_config.json_output:
-        data = build_multi_url_json(results, interrupted=interrupted, config=base_config)
+    json_output = base_config.json_output
+    if json_output:
         try:
-            write_json_output(base_config.json_output, data)
-        except OSError as exc:
+            _write_multi_url_json(json_output, results, base_config, interrupted)
+        except OutputWriteError:
             if save_baseline:
                 save_multi_url_baseline(
                     results,
@@ -283,13 +282,40 @@ async def _run_multi_url(
                     interrupted,
                     "the combined JSON report could not be written",
                 )
-            raise OutputWriteError(
-                output_write_message("JSON results", base_config.json_output, exc),
-                result=results,
-            ) from exc
-        logger.info("  JSON results written to: %s", base_config.json_output)
+            raise
+        logger.info("  JSON results written to: %s", json_output)
 
     if save_baseline:
+        prior_exit_code = results[-1].exit_code
         save_multi_url_baseline(results, base_config, interrupted, skip_reason)
+        if (
+            json_output
+            and results[-1].exit_code != prior_exit_code
+            and _can_refresh_json_output(json_output)
+        ):
+            _write_multi_url_json(json_output, results, base_config, interrupted)
 
     return results
+
+
+def _write_multi_url_json(
+    path: str, results: list[MultiUrlResult], config: BenchmarkConfig, interrupted: bool
+) -> None:
+    data = build_multi_url_json(results, interrupted=interrupted, config=config)
+    try:
+        write_json_output(path, data)
+    except OSError as exc:
+        raise OutputWriteError(
+            output_write_message("JSON results", path, exc), result=results
+        ) from exc
+
+
+def _can_refresh_json_output(path: str) -> bool:
+    """Refresh regular files only, excluding stdout even when it is redirected."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        return not os.path.samefile(path, 1)
+    except OSError:
+        # Stdout can be closed even when a report path is writable.
+        return True
