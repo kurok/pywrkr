@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A scenario step whose `name` is not a string, or whose `body` holds a value that JSON does not have, such as an unquoted YAML date, now exits 64 before the first request. It used to fail in the middle of the run. (#676)
 - `har-import` now keeps URL-encoded forms that a recording lists as `postData.params`. They were dropped without a message. A form that cannot be converted, such as a multipart form, gives a warning. (#677)
 - `har-import` and `openapi-import` with `--format url-file` no longer write methods that `--url-file` refuses, such as `TRACE` or `PROPFIND`. Those requests are reported as skipped, and the import fails if no other is left. (#678)
+- `openapi-import`: path parameters with similar names, such as `user-id` and `user_id`, no longer damage each other's placeholder. Each unknown value gets a name of its own, and the report asks only for values that are in the step. (#679)
 
 ## [6.0.0] - 2026-12-22
 
