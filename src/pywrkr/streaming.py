@@ -133,6 +133,10 @@ class Snapshot:
             "status_codes": {},
             "error_types": {},
         }
+        if self.active_users is not None:
+            results["active_users"] = self.active_users
+        if self.target_rate is not None:
+            results["target_rate"] = round(self.target_rate, 6)
         if self.window_latency:
             results["latency"] = dict(self.window_latency)
         if self.window_percentiles:
@@ -602,8 +606,14 @@ def _current_target_rate(rate_limiter: "RateLimiter | None") -> "float | None":
         return None
     live = getattr(rate_limiter, "_current_rate", None)
     if callable(live):
+        now = time.monotonic()
+        started = rate_limiter._start_time
+        if started is not None and rate_limiter.duration > 0:
+            # The closing snapshot is taken just after the end, where a cyclic
+            # profile has already jumped back to the start of its cycle.
+            now = min(now, started + rate_limiter.duration - 0.001)
         try:
-            return float(live(time.monotonic()))
+            return float(live(now))
         except Exception:  # pragma: no cover - falls back to the base rate
             logger.debug("Could not read the live target rate", exc_info=True)
     base = getattr(rate_limiter, "start_rate", None)

@@ -2200,6 +2200,25 @@ _EXPORT_METRICS: list[_MetricSpec] = [
         "gauge",
         "Benchmark duration in seconds",
     ),
+    # Only a streamed snapshot has these two: see Snapshot.to_results_dict.
+    _MetricSpec(
+        "active_users",
+        "pywrkr.active_users",
+        "active_users",
+        None,
+        1,
+        "gauge",
+        "Virtual users running now",
+    ),
+    _MetricSpec(
+        "target_rate",
+        "pywrkr.target_rate",
+        "target_rate",
+        None,
+        1,
+        "gauge",
+        "Requests per second that --rate aims for now",
+    ),
     _MetricSpec(
         "latency_p50_ms",
         "pywrkr.latency.p50",

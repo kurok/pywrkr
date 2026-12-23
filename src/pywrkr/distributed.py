@@ -1485,6 +1485,7 @@ def _serialize_snapshot(snapshot: "Snapshot", seq: int) -> dict:
         "window_min": snapshot.window_latency.get("min"),
         "window_max": snapshot.window_latency.get("max"),
         "active_users": snapshot.active_users,
+        "target_rate": snapshot.target_rate,
         "final": snapshot.final,
     }
 
@@ -1507,6 +1508,7 @@ class WorkerProgress:
     window_min: "float | None" = None
     window_max: "float | None" = None
     active_users: "int | None" = None
+    target_rate: "float | None" = None
     received_at: float = 0.0
 
 
@@ -1544,6 +1546,7 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
     users = data.get("active_users")
     if not isinstance(users, int) or isinstance(users, bool) or not 0 <= users <= _MAX_WIRE_NUMBER:
         users = None
+    target = _num("target_rate", None)
     return WorkerProgress(
         seq=int(_num("seq")),
         elapsed=float(_num("elapsed")),
@@ -1558,6 +1561,7 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
         window_min=low if low is None or low >= 0 else None,
         window_max=high if high is None or high >= 0 else None,
         active_users=users,
+        target_rate=float(target) if target is not None and target >= 0 else None,
         received_at=received_at,
     )
 
@@ -1656,6 +1660,7 @@ class ProgressAggregator:
             window_percentiles=percentiles,
             window_latency=latency,
             active_users=_sum_active_users(self._latest, stale),
+            target_rate=_sum_target_rate(self._latest, stale),
             final=final,
         )
 
@@ -1665,6 +1670,21 @@ def _sum_active_users(latest: dict[int, WorkerProgress], stale: "set[int]") -> "
         p.active_users for i, p in latest.items() if i not in stale and p.active_users is not None
     ]
     return sum(counts) if counts else None
+
+
+def _sum_target_rate(latest: dict[int, WorkerProgress], stale: "set[int]") -> "float | None":
+    """The rate the reporting workers aim for together: each one holds its own share.
+
+    None if one of them did not send it (an older version): the sum of the others
+    would look like a lower target.
+    """
+    total = 0.0
+    current = [p.target_rate for i, p in latest.items() if i not in stale]
+    for rate in current:
+        if rate is None:
+            return None
+        total += rate
+    return total if current else None
 
 
 class _MasterExporter:
