@@ -27,7 +27,7 @@ def test_non_finite_scenario_duration_is_usage_error(tmp_path, capsys, field, su
     target = '"ws": "ws://127.0.0.1:1/ws"' if field == "hold" else '"path": "/"'
     path = tmp_path / f"scenario.{suffix}"
     path.write_text('{"steps": [{' + target + f', "{field}": {value}' + "}]}")
-    with pytest.raises(ValueError, match=f"Step 0 '{field}'.*finite"):
+    with pytest.raises(ValueError, match=f"Scenario step 1 '{field}'.*finite"):
         load_scenario(str(path))
     message = refused(capsys, str(path), "-n", "1")
     assert field in message

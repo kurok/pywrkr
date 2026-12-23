@@ -80,7 +80,7 @@ def test_unusable_values_are_refused(tmp_path, step, message):
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, step)
     assert message in str(exc.value)
-    assert str(exc.value).startswith("Step 1 ")
+    assert str(exc.value).startswith("Scenario step 2 ")
 
 
 def test_a_hand_built_step_is_checked_too():

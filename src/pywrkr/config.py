@@ -378,12 +378,24 @@ def check_step_body(body: object, where: str) -> None:
 
 
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
+    """Apply :func:`check_scenario` to the scenario of *config*, if it has one.
+
+    For a distributed worker (a config from its master) and the library API.
+    """
+    if config.scenario is not None:
+        check_scenario(config.scenario, context)
+
+
+def check_scenario(
+    scenario: Scenario, context: str = "", *, strict_datasets: "bool | None" = None
+) -> None:
     """Refuse an empty scenario or steps that pywrkr cannot use.
 
-    Shared by a distributed worker (a config from its master) and the library
-    API. A path that starts with ``${`` is only known once rendered and is
+    The one set of rules for a finished scenario: :func:`load_scenario` applies it
+    to a file, and :func:`check_scenario_steps` to a config. Steps count from 1,
+    as in the report. A path that starts with ``${`` is only known once rendered and is
     skipped for the host rule, and one that holds ``${`` skips the character
-    check. Does nothing when *config* has no scenario.
+    check. *strict_datasets* is described at :func:`validate_scenario_templates`.
 
     Raises:
         ValueError: The scenario is empty, a step path is not a string, a
@@ -396,12 +408,10 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             that can never be filled (see
             :func:`validate_scenario_templates`).
     """
-    if config.scenario is None:
-        return
-    if not config.scenario.steps:
+    if not scenario.steps:
         raise ValueError(f"Scenario{context} must contain at least one step")
-    check_think_time(config.scenario.think_time, f"Scenario{context}")
-    for i, step in enumerate(config.scenario.steps, 1):
+    check_think_time(scenario.think_time, f"Scenario{context}")
+    for i, step in enumerate(scenario.steps, 1):
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
         check_think_time(step.think_time, f"Scenario step {i}{context}")
@@ -421,9 +431,12 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
                 )
             if step.ws != step.path:
                 raise ValueError(f"Scenario step {i}{context} sets 'ws' and a different 'path'")
-            if not step.path.startswith("${"):
-                # ws_connect also takes http(s), and the scenario loader allows it.
-                check_url_scheme(step.path, f" in scenario step {i}{context}", WS_SCHEMES)
+            # ws_connect also takes http(s), and so does this check.
+            where = f" in scenario step {i}{context}"
+            if "${" not in step.path:
+                validate_target_url(step.path, allow_ws=True, context=where)
+            elif not step.path.startswith("${"):
+                check_url_scheme(step.path, where, WS_SCHEMES)
         else:
             if "${" not in step.path:
                 check_url_chars(step.path, f" in scenario step {i} path{context}")
@@ -431,7 +444,7 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             # begins with a literal that fixes whether it can stay on the host.
             if not step.path.startswith("${") and not is_same_origin_path(step.path):
                 raise ValueError(f"Scenario step {i} path{context} must start with '/', '?' or '#'")
-    validate_scenario_templates(config.scenario)
+    validate_scenario_templates(scenario, strict_datasets=strict_datasets)
 
 
 T = TypeVar("T")
@@ -1818,8 +1831,10 @@ def _validate_step_templates(
             for item in value:
                 walk(item, where)
 
-    for i, step in enumerate(steps):
-        where = f"Step {i} ({step.name or default_step_name(step.method, step.path)})"
+    for i, step in enumerate(steps, 1):
+        where = step.name or default_step_name(step.method, step.path, i)
+        if not where.startswith(f"Step {i}: "):  # the default name has the number
+            where = f"Step {i} ({where})"
         check(step.path, where)
         for header_name, header_value in step.headers.items():
             if not isinstance(header_name, str) or not isinstance(header_value, str):
@@ -1830,19 +1845,25 @@ def _validate_step_templates(
         walk(step.send, where)
 
 
-def validate_scenario_templates(scenario: "Scenario") -> None:
+def validate_scenario_templates(
+    scenario: "Scenario", *, strict_datasets: "bool | None" = None
+) -> None:
     """Re-check a scenario's placeholders once its data sets are final.
 
     Call after merging ``--data`` into a loaded scenario: only then is it known
     whether a ``${dataset.field}`` reference is genuinely undeclared. With
     ``on_template_error: keep_literal`` an undeclared set is allowed, because
-    the text is then sent as written.
+    the text is then sent as written. *strict_datasets* overrides that choice:
+    a file that is being loaded passes False, because ``--data`` may still supply
+    a set that it does not declare.
 
     Raises:
         ValueError: A placeholder names an unknown function, an undeclared data
             set, or a field its data file does not have.
     """
-    strict = scenario.on_template_error != "keep_literal"
+    strict = strict_datasets
+    if strict is None:
+        strict = scenario.on_template_error != "keep_literal"
     _validate_step_templates(scenario.steps, scenario.data, strict_datasets=strict)
 
 
@@ -1855,37 +1876,43 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
     """
     ws_url = step_data["ws"]
     if not isinstance(ws_url, str):
-        raise ValueError(f"Step {index} 'ws' must be a string, got {type(ws_url).__name__}")
+        raise ValueError(
+            f"Scenario step {index} 'ws' must be a string, got {type(ws_url).__name__}"
+        )
     if "path" in step_data and step_data["path"] != ws_url:
-        raise ValueError(f"Step {index} cannot set both 'ws' and a different 'path'")
+        raise ValueError(f"Scenario step {index} cannot set both 'ws' and a different 'path'")
 
     for key in ("method", "body", "assert_status", "assert_body_contains"):
         if key in step_data:
             raise ValueError(
-                f"Step {index} sets '{key}', which describes an HTTP request and "
+                f"Scenario step {index} sets '{key}', which describes an HTTP request and "
                 "does not apply to a 'ws' step"
             )
     # A null value asserts nothing on any step, so only a real rule is refused.
     for key in ("assert_body_regex", "assert_json", "assert_header", "assert_max_latency"):
         if step_data.get(key) is not None:
             raise ValueError(
-                f"Step {index} sets '{key}', which is not evaluated on a 'ws' step; "
+                f"Scenario step {index} sets '{key}', which is not evaluated on a 'ws' step; "
                 "use 'expect_message_contains' to check the reply"
             )
 
     send = step_data.get("send")
     if send is not None and not isinstance(send, str):
-        raise ValueError(f"Step {index} 'send' must be a string, got {type(send).__name__}")
+        raise ValueError(
+            f"Scenario step {index} 'send' must be a string, got {type(send).__name__}"
+        )
 
     expect = step_data.get("expect_message_contains")
     if expect is not None and not isinstance(expect, str):
         raise ValueError(
-            f"Step {index} 'expect_message_contains' must be a string, got {type(expect).__name__}"
+            f"Scenario step {index} 'expect_message_contains' must be a string, "
+            f"got {type(expect).__name__}"
         )
     if expect is not None and send is None:
         raise ValueError(
-            f"Step {index} sets 'expect_message_contains' without 'send'; there is nothing "
-            "to expect a reply to. Use 'hold' to listen to server-pushed messages instead"
+            f"Scenario step {index} sets 'expect_message_contains' without 'send'; there "
+            "is nothing to expect a reply to. Use 'hold' to listen to server-pushed messages "
+            "instead"
         )
 
     hold = step_data.get("hold")
@@ -1894,7 +1921,7 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
     if hold is not None and (isinstance(hold, bool) or hold != 0):
         from pywrkr.assertions import parse_duration
 
-        hold = parse_duration(hold, f"Step {index} 'hold'")
+        hold = parse_duration(hold, f"Scenario step {index} 'hold'")
 
     normalized = dict(step_data)
     normalized["path"] = ws_url
@@ -1965,11 +1992,11 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         raise ValueError("Scenario file must contain at least one step")
 
     steps = []
-    for i, step_data in enumerate(data["steps"]):
+    for i, step_data in enumerate(data["steps"], 1):
         if not isinstance(step_data, dict):
-            raise ValueError(f"Step {i} must be a dict, got {type(step_data).__name__}")
+            raise ValueError(f"Scenario step {i} must be a dict, got {type(step_data).__name__}")
         if "path" not in step_data and "ws" not in step_data:
-            raise ValueError(f"Step {i} must have a 'path' or 'ws' field")
+            raise ValueError(f"Scenario step {i} must have a 'path' or 'ws' field")
         if "ws" in step_data:
             step_data = _normalize_ws_step(step_data, i)
 
@@ -1981,32 +2008,35 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         # log message after the loop.
         step_path = step_data["path"]
         if not isinstance(step_path, str):
-            raise ValueError(f"Step {i} 'path' must be a string, got {type(step_path).__name__}")
+            raise ValueError(
+                f"Scenario step {i} 'path' must be a string, got {type(step_path).__name__}"
+            )
 
         if "method" in step_data and not isinstance(step_data["method"], str):
             raise ValueError(
-                f"Step {i} 'method' must be a string, got {type(step_data['method']).__name__}"
+                f"Scenario step {i} 'method' must be a string, "
+                f"got {type(step_data['method']).__name__}"
             )
 
         if "headers" in step_data and not isinstance(step_data["headers"], dict):
             raise ValueError(
-                f"Step {i} 'headers' must be an object, got {type(step_data['headers']).__name__}"
+                f"Scenario step {i} 'headers' must be an object, "
+                f"got {type(step_data['headers']).__name__}"
             )
 
         body = step_data.get("body")
         # bool is a subclass of int; reject it explicitly along with int/float.
         if body is not None and not isinstance(body, (str, dict, list)):
             raise ValueError(
-                f"Step {i} 'body' must be a string, object, array, or null, "
+                f"Scenario step {i} 'body' must be a string, object, array, or null, "
                 f"got {type(body).__name__}"
             )
-        check_step_body(body, f"Step {i}")
-        check_step_name(step_data.get("name"), f"Step {i}")
+        name = step_data.get("name")
+        if name is None or name == "":
+            name = default_step_name(step_data.get("method", "GET"), step_path, i)
 
-        check_think_time(step_data.get("think_time"), f"Step {i}")
-
-        extract = parse_extract_spec(step_data.get("extract"), f"Step {i}")
-        assertions = parse_step_assertions(step_data, f"Step {i}")
+        extract = parse_extract_spec(step_data.get("extract"), f"Scenario step {i}")
+        assertions = parse_step_assertions(step_data, f"Scenario step {i}")
 
         steps.append(
             ScenarioStep(
@@ -2017,8 +2047,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
                 assert_status=step_data.get("assert_status"),
                 assert_body_contains=step_data.get("assert_body_contains"),
                 think_time=step_data.get("think_time"),
-                name=step_data.get("name")
-                or default_step_name(step_data.get("method", "GET"), step_data["path"], i + 1),
+                name=name,
                 extract=extract,
                 assertions=assertions,
                 ws=step_data.get("ws"),
@@ -2028,26 +2057,9 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
             )
         )
 
-    for i, step in enumerate(steps, 1):
-        if isinstance(step.path, str):
-            if "${" not in step.path:
-                check_url_chars(step.path, f" in scenario step {i} path")
-            if (
-                not step.is_websocket
-                and not step.path.startswith("${")
-                and not is_same_origin_path(step.path)
-            ):
-                raise ValueError(f"Scenario step {i} path must start with '/', '?' or '#'")
-
     feeders = parse_data_spec(
         data.get("data"), os.path.dirname(os.path.abspath(path)), skip_data=skip_data
     )
-    # Not strict about unknown data sets yet: --data may still supply one.
-    _validate_step_templates(steps, feeders, strict_datasets=False)
-
-    check_think_time(data.get("think_time"), "Scenario")
-    if data.get("think_time") is None:
-        data.pop("think_time", None)  # null means not set
 
     scenario = Scenario(
         name=data.get("name", "Unnamed Scenario"),
@@ -2059,6 +2071,8 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         session=_parse_choice(data, "session", SESSION_CHOICES),
         data=feeders,
     )
+    # Not strict about unknown data sets yet: --data may still supply one.
+    check_scenario(scenario, strict_datasets=False)
     logger.info(
         "Loaded scenario %r with %d steps from %s",
         scenario.name,
