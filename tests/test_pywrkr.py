@@ -3595,6 +3595,7 @@ class TestOtelExport(unittest.TestCase):
             patch("pywrkr.reporting.MeterProvider", Provider, create=True),
             patch("pywrkr.reporting.Resource", MagicMock(), create=True),
             patch("pywrkr.reporting.MetricExportResult", result_enum, create=True),
+            patch("pywrkr.reporting._otel_unreachable", return_value=None),  # "c" is no host
         ]
         for p in patches:
             p.start()

@@ -1770,8 +1770,8 @@ class _MasterExporter:
         tags["export"] = "final" if final else "interval"
         tags["role"] = "master"
         tags["workers_reporting"] = str(self._aggregator.reporting - len(stale))
-        # In a thread: the push is synchronous HTTP (up to ~20s against a dead
-        # OTel collector), and this loop is also servicing the workers.
+        # In a thread: the push is synchronous HTTP (up to ~10s against an
+        # OTel collector that does not answer), and this loop is also servicing the workers.
         # A failed push is logged there and recorded in the push log.
         await asyncio.to_thread(push_results, results, tags, self._config, self._push_log)
 

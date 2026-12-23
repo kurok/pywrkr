@@ -133,6 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--follow-redirects`, a redirect from `http` to `https` ignored `--ca-bundle`, and with `--http2` or a `ws://` target it verified certificates although verification was off. The redirect target now gets the settings of a direct `https` target. (#848)
 - With `--http2`, a request that was handed to a closed connection twice in a row was counted as `LocalProtocolError`. Nothing had been sent, so it is now tried again until its timeout, and then counted as `TimeoutError`. (#847)
 - All sockets of a `ws://` run shared one cookie jar, and cookies of an IP address were dropped. Each socket now keeps its own cookies, also over a reconnect, and `--no-session-cookies` works for these targets instead of being refused. **Behaviour change** for servers that set cookies in the handshake. (#852)
+- An OpenTelemetry collector that cannot be reached held the end of a run for 20 to 60 seconds. pywrkr now gives up after about 3 seconds per push and names the reason, and it does not send a failed push a second time. (#853)
 
 ### Security
 
