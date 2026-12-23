@@ -18,8 +18,6 @@ import xml.etree.ElementTree as ElementTree
 EXPECTED = (
     # A workflow that no pull request starts has nothing to check.
     r"not triggered by pull_request",
-    # The runner image has no terraform.
-    r"terraform is not installed",
     # Two halves of one test; the Python version decides which one applies.
     r"this interpreter (can|cannot) ",
     # Needs a case-insensitive file system, such as the default one on macOS.

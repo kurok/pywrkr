@@ -103,6 +103,11 @@ jobs:
         python-version: "3.14"
     - name: Install dependencies with otel extra
       run: uv pip install -e ".[dev,lint,otel]"
+    # For the tests of infra/, which run `terraform plan` on the variables only.
+    - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
+      with:
+        terraform_version: "1.17.2"
+        terraform_wrapper: false
     - name: Verify OTel packages are installed
       run: uv run python -c "import opentelemetry; import pywrkr; assert pywrkr.OTEL_AVAILABLE, 'OTEL_AVAILABLE must be True'"
     - name: Run all tests

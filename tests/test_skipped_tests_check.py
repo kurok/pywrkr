@@ -74,3 +74,18 @@ def test_the_job_runs_every_test_and_the_check():
     # No path and no -k: a list of files would miss the next test that is added.
     assert "uv run pytest --junitxml=junit.xml" in steps
     assert steps[-1] == "uv run python .github/scripts/check_skipped_tests.py junit.xml"
+
+
+def test_the_job_has_terraform_and_accepts_no_skip_without_it(tmp_path):
+    text = (ROOT / ".github/workflows/python-package.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["test-otel"]["steps"]
+    uses = [step.get("uses", "").partition("@")[0] for step in steps]
+    runs = [step.get("run", "") for step in steps]
+    assert uses.index("hashicorp/setup-terraform") < runs.index(
+        "uv run pytest --junitxml=junit.xml"
+    )
+
+    source = 'import pytest\ndef test_e(): pytest.skip("terraform is not installed")\n'
+    done = _check(tmp_path, e=source)
+    assert done.returncode == 1
+    assert "terraform is not installed" in done.stdout
