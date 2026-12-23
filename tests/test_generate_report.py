@@ -192,3 +192,31 @@ def test_svg_charts_parses_as_python_38():
     # Grammar only: this catches 3.9+ syntax, not 3.9+ code evaluated at import
     # time (e.g. ``list[int]`` outside an annotation) or newer stdlib calls.
     ast.parse(_SVG.read_text(), feature_version=(3, 8))
+
+
+def test_unanswered_requests_have_their_own_slice(tmp_path, monkeypatch):
+    html = _run(
+        tmp_path,
+        monkeypatch,
+        total_requests=100,
+        total_errors=90,
+        status_codes={"200": 10},
+        error_types={"ClientConnectorError": 90},
+    )
+    assert "200: 10 (10.0%)" in html
+    assert "no response: 90 (90.0%)" in html
+
+
+def test_a_run_with_all_answers_has_no_such_slice(tmp_path, monkeypatch):
+    html = _run(tmp_path, monkeypatch, total_requests=10, status_codes={"200": 8, "500": 2})
+    assert "200: 8 (80.0%)" in html
+    assert "no response" not in html
+
+
+def test_websocket_shares_count_handshakes_not_messages(tmp_path, monkeypatch):
+    websocket = {"primary_metric": "messages", "connections": {"opened": 3, "failed": 1}}
+    html = _run(
+        tmp_path, monkeypatch, total_requests=500, status_codes={"101": 3}, websocket=websocket
+    )
+    assert "101: 3 (75.0%)" in html
+    assert "no response: 1 (25.0%)" in html

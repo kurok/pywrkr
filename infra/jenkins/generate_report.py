@@ -47,6 +47,18 @@ def _pct_sort_key(item):
         return (1, 0.0)
 
 
+def _status_total(data: dict) -> int:
+    """How many attempts could have got a status code, as in pywrkr's own report.
+
+    In a WebSocket run a request is a message, and only the handshakes get one.
+    """
+    websocket = data.get("websocket") or {}
+    if websocket and websocket.get("primary_metric") != "steps":
+        connections = websocket.get("connections") or {}
+        return connections.get("opened", 0) + connections.get("failed", 0)
+    return data.get("total_requests", 0)
+
+
 def generate_html(data: dict) -> str:
     """Build a self-contained HTML report with inline SVG charts."""
     svg_charts = _load_svg_charts()
@@ -115,6 +127,11 @@ def generate_html(data: dict) -> str:
             sc_colors.append("#f59e0b")
         else:
             sc_colors.append("#ef4444")
+    unanswered = _status_total(data) - sum(sc_values)
+    if unanswered > 0:
+        sc_labels.append("no response")
+        sc_values.append(unanswered)
+        sc_colors.append("#9e9e9e")
     pct_chart = svg_charts.bar_chart(
         pct_labels,
         pct_values,
