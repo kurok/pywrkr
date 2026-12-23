@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import bisect
 import csv
+import io
 import math
 import time
 from collections.abc import Iterable
+
+from pywrkr.input_files import read_input_text
 
 # ---------------------------------------------------------------------------
 # Traffic profiles -- advanced traffic shaping
@@ -373,6 +376,14 @@ class BusinessHoursProfile(TrafficProfile):
         return "business-hours (24h curve compressed to test duration)"
 
 
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
 class CsvProfile(TrafficProfile):
     """Replay a traffic curve from a CSV file.
 
@@ -462,9 +473,8 @@ class CsvProfile(TrafficProfile):
 
     def _load(self, filepath: str) -> None:
         """Load and parse CSV data points from file."""
-        with open(filepath, newline="") as f:
-            reader = csv.reader(f)
-            rows = list(reader)
+        text = read_input_text(filepath, "CSV traffic profile", newline="")
+        rows = list(csv.reader(io.StringIO(text, newline="")))
         if not rows:
             raise ValueError(f"CSV traffic profile is empty: {filepath}")
 
@@ -473,6 +483,11 @@ class CsvProfile(TrafficProfile):
         try:
             float(rows[0][0])
         except (ValueError, IndexError):
+            if len(rows[0]) > 1 and _is_number(rows[0][1]):
+                # A header has text in both cells. Dropping this row would lose a point.
+                raise ValueError(
+                    f"Invalid time in CSV traffic profile {filepath} (line 1): {rows[0]!r}"
+                ) from None
             header = [c.strip().lower() for c in rows[0]]
             self._is_multiplier = any(h in ("multiplier", "factor") for h in header)
             start = 1
