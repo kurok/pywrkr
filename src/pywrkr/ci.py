@@ -425,7 +425,15 @@ def _autofind_lines(results: dict) -> list[str]:
     if results.get("interrupted"):
         lines.append("**Max sustainable users:** inconclusive — the ramp was interrupted.")
     elif isinstance(sustainable, int):
-        lines.append(f"**Max sustainable users:** {sustainable}")
+        # Files from 6.0.0 and older have no limit_found; their steps say the same.
+        if results.get("limit_found", any(not s.get("passed") for s in steps)):
+            lines.append(f"**Max sustainable users:** {sustainable}")
+        else:
+            top = (results.get("config") or {}).get("max_users")
+            limit = f" up to --max-users {top}" if isinstance(top, int) else ""
+            lines.append(
+                f"**Max sustainable users:** at least {sustainable} (no step failed{limit})"
+            )
     else:
         lines.append("**Max sustainable users:** none found within the ramp.")
     return lines
@@ -641,7 +649,8 @@ def _check_autofind(result: dict, label: str) -> None:
     steps = result["steps"]
     need(isinstance(steps, list), "steps", "an array")
     need(isinstance(result.get("config") or {}, dict), "config", "an object")
-    need(isinstance(result.get("interrupted", False), bool), "interrupted", "true or false")
+    for key in ("interrupted", "limit_found"):
+        need(isinstance(result.get(key, False), bool), key, "true or false")
     step_duration = result.get("step_duration")
     need(step_duration is None or is_measurement(step_duration), "step_duration", "a number >= 0")
     errors = result.get("export_errors") or []

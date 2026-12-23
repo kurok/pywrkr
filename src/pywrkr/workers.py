@@ -57,6 +57,7 @@ from pywrkr.reporting import (
     _redact_urls,
     _url_host,
     aggregate_breakdowns,
+    autofind_limit_found,
     compute_percentiles,
     format_bytes,
     format_duration,
@@ -2644,11 +2645,6 @@ async def _run_autofind(
         else:
             first_bad = current_users
             break
-    else:
-        # Reached max_users without failure
-        print_autofind_summary(steps, last_good)
-        _write_autofind_json(config, steps, last_good, started_at)
-        return steps
 
     # Phase 2: Binary search refinement between last_good and first_bad
     if last_good is not None and first_bad is not None and first_bad - last_good > 1:
@@ -2679,7 +2675,7 @@ async def _run_autofind(
     # sustainable, but the ramp never found where it stops.
     if any(s.interrupted for s in steps):
         last_good = None
-    print_autofind_summary(steps, last_good)
+    print_autofind_summary(steps, last_good, config.max_users)
     _write_autofind_json(config, steps, last_good, started_at)
     return steps
 
@@ -2745,6 +2741,8 @@ def _write_autofind_json(
         "max_p95": config.max_p95,
         "step_duration": config.step_duration,
         "max_sustainable_users": max_users,
+        # False when no step failed: max_sustainable_users is then a lower bound.
+        "limit_found": autofind_limit_found(steps),
         # True when a signal cut the ramp short: max_sustainable_users is then
         # null (inconclusive), and the last step is partial.
         "interrupted": any(s.interrupted for s in steps),

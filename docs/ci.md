@@ -354,7 +354,8 @@ For an `--autofind` result, `--threshold`, `--baseline` and `--fail-on` are refu
 exit code is `0` when a sustainable user count was found (or the ramp was interrupted) and `2` when
 none was. The outputs also include `max_sustainable_users`. The latencies, `rps` and `error_rate`
 are those of the step at that count, `total_requests` is the sum over the steps, and `passed` is
-`true` only when a count was found.
+`true` only when a count was found. If no step failed, the report shows the count as `at least N`,
+and the file has `limit_found: false`: the count then follows `--max-users`, not the target.
 A file with a malformed step, or with a count that does not belong to a step that passed, is refused
 with `64` and nothing is written.
 
@@ -481,7 +482,7 @@ reproducible runs.
 | `rps` | Requests per second |
 | `error-rate` | Percentage |
 | `total-requests` | Request count |
-| `max-sustainable-users` | User count found by `--autofind`. Empty otherwise |
+| `max-sustainable-users` | User count found by `--autofind`, only a lower bound when no step failed. Empty otherwise |
 | `results-file` | Path of the JSON results. Empty when the run wrote no result |
 | `summary-file` | Path of the markdown report |
 | `summary-exit-code` | Exit code of `pywrkr summary`: `0`, `2`, `3`, `4` or `64` |

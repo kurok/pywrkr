@@ -333,6 +333,11 @@ The search works like this:
 4. Report the largest passing count. If the first step fails, the result is
    `could not be determined`.
 
+If no step fails, the ramp ends without a limit. The largest passing count is then only a lower
+bound that depends on the options, and the result says so:
+`Sustainable load: at least 20 users (no step failed up to --max-users 35)`. Raise `--max-users` to
+find the limit.
+
 A step also fails when it sends no request, when nothing is answered, or when the target stops
 answering (see [The end of a step](#the-end-of-a-step)). An HTTP status of 400 or higher counts as
 an error.
@@ -398,7 +403,8 @@ The exit code is `0` when a step passed, `2` when no step passed, `1` when every
 step failed or got no answer, `4` for a failed metrics export on an otherwise passing run, and `130`
 after an interrupt. See [exit codes](cli-reference.md#exit-codes).
 
-The `--json` file holds `max_sustainable_users`, `interrupted` and one entry per step in `steps`
+The `--json` file holds `max_sustainable_users`, `limit_found` (`false` when the count is only a
+lower bound), `interrupted` and one entry per step in `steps`
 (`users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`, `total_errors`, `passed`).
 See [output](output.md).
 
