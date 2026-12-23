@@ -439,6 +439,7 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 A step entry has `users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`,
 `total_errors`, `passed`, `interrupted`, `measured`, `latency_samples`, `cut_off`, `stalled` and
 `export_errors`. `measured` says whether the percentiles come from real samples.
+The values are not rounded, and `rps` covers the measured time of the step, as in a `-u` run.
 
 `cut_off` is the number of requests that got no answer before the step ended. They are not in
 `total_requests` or `total_errors`, but the time they waited is one of the `latency_samples`.

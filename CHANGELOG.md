@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** the check that refuses to send credentials over unverified TLS now also knows headers such as `X-JWT`, `Cf-Access-Jwt-Assertion`, `X-Pass` and `OK-ACCESS-PASSPHRASE`, and no longer refuses `Idempotency-Key`, `X-Cache-Key` or `X-Author`. `har-import` uses the same rule, so it now also warns about `X-Session`, `X-Authentication` and `X-CSRF`. (#708)
 - A WebSocket run redacts URLs in the message about a crashed socket, and says why it exits `1` when every handshake failed. The threshold table names the target in every mode, the `--fail-on-rate` message of a distributed master says when the target is an average, and `-v` logs the same settings with and without `-u`. (#709)
 - `--traffic-profile csv:FILE` keeps the first point of a file that starts with a UTF-8 byte order mark. A first row with a number only in the second cell, such as `O,10`, is refused instead of taken for a header. (#710)
+- An `--autofind` step computes RPS over the measured time instead of `--step-duration`, so short and interrupted steps show the right rate. An error rate exactly on `--max-error-rate` passes, and the values in the `--json` file are no longer rounded. (#711)
 
 ## [6.0.0] - 2026-12-22
 

@@ -39,6 +39,7 @@ from pywrkr.config import (
     _relay_interrupt,
     count_content_encoding,
     default_step_name,
+    error_percentage,
     fit_rps_per_second,
     is_same_origin_path,
     loggable_url,
@@ -317,7 +318,7 @@ class LiveDashboard:
         rps = total_req / elapsed if elapsed > 0 else 0.0
         total_bytes = sum(ws.total_bytes for ws in self.all_stats)
         transfer_rate = total_bytes / elapsed if elapsed > 0 else 0.0
-        error_rate = (total_err / total_req * 100) if total_req > 0 else 0.0
+        error_rate = error_percentage(total_err, total_req)
 
         status_codes: dict[int, int] = {}
         for ws in self.all_stats:
@@ -2518,9 +2519,12 @@ def _extract_step_result(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     tail: StepTail | None = None,
 ) -> StepResult:
-    """Extract a StepResult from merged WorkerStats."""
+    """Extract a StepResult from merged WorkerStats.
+
+    *duration* is the measured one, as in the report of a ``-u`` run.
+    """
     rps = stats.total_requests / duration if duration > 0 else 0.0
-    error_rate = (stats.errors / stats.total_requests * 100) if stats.total_requests > 0 else 0.0
+    error_rate = error_percentage(stats.errors, stats.total_requests)
 
     pct_map = dict(compute_percentiles(stats.latencies)) if stats.latencies else {}
     p50 = pct_map.get(50, 0.0)
@@ -2648,10 +2652,18 @@ async def _run_autofind(
             _quiet=True,
         )
         tail = StepTail(config.max_p95, config.timeout_sec)
-        stats, _ = await run_user_simulation(bench_config, interrupt=interrupt, tail=tail)
+        measured = config.step_duration
+
+        def capture(_stats: WorkerStats, duration: float, _concurrency: int) -> None:
+            nonlocal measured
+            measured = duration
+
+        stats, _ = await run_user_simulation(
+            bench_config, interrupt=interrupt, tail=tail, on_complete=capture
+        )
         step_result = _extract_step_result(
             stats,
-            config.step_duration,
+            measured,
             num_users,
             config,
             getattr(bench_config, "_export_errors", None),
@@ -2795,13 +2807,14 @@ def _write_autofind_json(
         # null (inconclusive), and the last step is partial.
         "interrupted": any(s.interrupted for s in steps),
         "steps": [
+            # Unrounded, so that a reader sees the numbers that decided the step.
             {
                 "users": s.users,
-                "rps": round(s.rps, 2),
-                "p50": round(s.p50, 4),
-                "p95": round(s.p95, 4),
-                "p99": round(s.p99, 4),
-                "error_rate": round(s.error_rate, 2),
+                "rps": s.rps,
+                "p50": s.p50,
+                "p95": s.p95,
+                "p99": s.p99,
+                "error_rate": s.error_rate,
                 "total_requests": s.total_requests,
                 "total_errors": s.total_errors,
                 "passed": s.passed,

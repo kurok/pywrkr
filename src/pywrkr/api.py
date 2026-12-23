@@ -40,6 +40,7 @@ from pywrkr.config import (
     check_basic_auth,
     check_scenario_steps,
     check_verbosity,
+    error_percentage,
     validate_target_url,
 )
 from pywrkr.exit_codes import (
@@ -206,8 +207,7 @@ class Result:
     @property
     def error_rate(self) -> float:
         """Errors as a percentage of requests."""
-        total = self.total_requests
-        return (self.total_errors / total * 100) if total else 0.0
+        return error_percentage(self.total_errors, self.total_requests)
 
     @property
     def total_bytes(self) -> int:
