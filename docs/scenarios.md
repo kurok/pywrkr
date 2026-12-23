@@ -185,7 +185,7 @@ A status check alone lets a test pass while the API returns wrong data. Each HTT
 | `assert_body_regex` | The regex matches in the first 8,192 characters of the body. See [regex limits](#regex-limits). |
 | `assert_json` | Every JSONPath exists and equals the expected scalar. `"*"` means "exists, any value". |
 | `assert_header` | Each header equals the string, or matches `{regex: "..."}`. The header must be present. |
-| `assert_max_latency` | The request took no longer than this: `"500ms"`, `"1.5s"`, `"250us"`, or a number of seconds. |
+| `assert_max_latency` | The request took no longer than this: `"500ms"`, `"1.5s"`, `"250us"`. A number without a unit means seconds and logs a warning. |
 
 ```yaml
   - name: get-user

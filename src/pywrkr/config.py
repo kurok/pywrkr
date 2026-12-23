@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, NamedTuple, Self, TypeVar
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
-from pywrkr.assertions import parse_step_assertions
+from pywrkr.assertions import parse_step_assertions, warn_without_time_unit
 from pywrkr.input_files import read_input_text
 from pywrkr.templating import (
     EXTRACT_SOURCES,
@@ -30,6 +30,7 @@ from pywrkr.templating import (
     compile_extractor,
     is_valid_var_name,
 )
+from pywrkr.terminal import safe_text
 
 if TYPE_CHECKING:
     from pywrkr.assertions import StepAssertions
@@ -2158,6 +2159,11 @@ def parse_scenario(
 
         extract = parse_extract_spec(step_data.get("extract"), f"Scenario step {i}")
         assertions = parse_step_assertions(step_data, f"Scenario step {i}")
+        # Not in parse_step_assertions: a worker gets the seconds without a unit.
+        warn_without_time_unit(
+            step_data.get("assert_max_latency"),
+            f"Scenario step {i} ({safe_text(name)}) 'assert_max_latency'",
+        )
 
         steps.append(
             ScenarioStep(
