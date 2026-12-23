@@ -102,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `har-import` and `openapi-import` check what they write with the rules of the scenario and URL-file loaders. A recorded request with a template that cannot be filled is left out with a warning, header values and bodies of another JSON type become text, an empty URL file is an error (exit 64), and `--think-time`, `--think-time-multiplier` and the `openapi-import` `--timeout` refuse negative, NaN and infinite values. (#714)
 - `har-import` names the steps whose recorded path, headers or body hold `${...}`, which the scenario runs as a template. (#715)
 - `openapi-import` puts auth headers only on the operations that need them: it reads each operation's own `security`, and `security: []` gives a step without an auth header. (#716)
+- `openapi-import` uses the first entry with a `value` in the `examples` of a parameter or a request body, after its `example` and before the schema. (#717)
 
 ## [6.0.0] - 2026-12-22
 
