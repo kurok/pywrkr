@@ -6,6 +6,7 @@ import collections
 import json
 import os
 import tempfile
+import time
 import unittest
 from io import StringIO
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1008,6 +1009,35 @@ class TestHttpxTotalTimeout(unittest.IsolatedAsyncioTestCase):
                 resp = await session.send("GET", self.server.url, {}, None, 5)
         self.assertEqual(resp.status, 200)
         self.assertEqual(len(calls), 2)
+
+    async def _send_on_closed_connections(self, closed: "int | None", timeout: float):
+        """Send while the first *closed* connections (None: all) are closed under the request."""
+        _, session = await self._session()
+        calls = []
+        real = session._send_with_deadline
+
+        async def flaky(request, deadline, collect):
+            calls.append(1)
+            if closed is None or len(calls) <= closed:
+                raise session._httpx.LocalProtocolError(
+                    "Invalid input ConnectionInputs.SEND_HEADERS in state ConnectionState.CLOSED"
+                )
+            return await real(request, deadline, collect)
+
+        async with session:
+            with patch.object(session, "_send_with_deadline", flaky):
+                return await session.send("GET", self.server.url, {}, None, timeout), calls
+
+    async def test_send_headers_survives_several_closed_connections(self):
+        resp, calls = await self._send_on_closed_connections(5, timeout=5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(calls), 6)
+
+    async def test_send_headers_that_never_finds_a_connection_is_a_timeout(self):
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            await self._send_on_closed_connections(None, timeout=0.3)
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
 
     async def test_send_data_on_closed_connection_is_not_retried(self):
         _, session = await self._session()
