@@ -9,6 +9,7 @@ repository has no token, so a fork still publishes to GitHub Container Registry.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,9 +47,49 @@ def test_the_workflow_publishes_to_both_registries(workflow):
     assert env["DOCKERHUB_REGISTRY"] == "docker.io"
     assert env["DOCKERHUB_IMAGE"] == DOCKERHUB_IMAGE
 
-    images = _step(workflow, "build-and-push", "Extract metadata (tags, labels)")["with"]["images"]
-    assert "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" in images
-    assert "${{ env.DOCKERHUB_IMAGE }}" in images
+
+def _published_images(workflow: dict, tmp_path: Path, token: str) -> list[str]:
+    """Run the step that lists the images, as GitHub would, and read its output."""
+    step = _step(workflow, "build-and-push", "List the images to publish")
+    assert step["id"] == "images" and "if" not in step
+    output = tmp_path / "output"
+    env = {**workflow["env"], "IMAGE_NAME": "kurok/pywrkr", "DOCKERHUB_TOKEN": token}
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={**env, "GITHUB_OUTPUT": str(output)},
+        check=True,
+    )
+    first, *names, last = output.read_text().splitlines()
+    assert (first, last) == ("names<<END", "END")
+    return names
+
+
+def test_docker_hub_is_a_destination_only_with_a_token(workflow, tmp_path):
+    """The push fails for a registry without a login, and then for all of them (#683)."""
+    (tmp_path / "with").mkdir()
+    assert _published_images(workflow, tmp_path, "") == ["ghcr.io/kurok/pywrkr"]
+    assert _published_images(workflow, tmp_path / "with", "a-token") == [
+        "ghcr.io/kurok/pywrkr",
+        DOCKERHUB_IMAGE,
+    ]
+
+
+def test_every_pushed_tag_comes_from_that_list(workflow):
+    steps = _steps(workflow, "build-and-push")
+    listed = steps.index(_step(workflow, "build-and-push", "List the images to publish"))
+    tagging = [step for step in steps if "docker/metadata-action" in step.get("uses", "")]
+    assert [step["id"] for step in tagging] == ["meta", "meta-extra"]
+    for step in tagging:
+        assert step["with"]["images"] == "${{ steps.images.outputs.names }}"
+        assert steps.index(step) > listed
+
+    pushing = [step for step in steps if (step.get("with") or {}).get("push") is True]
+    assert [step["with"]["tags"].split("\n") for step in pushing] == [
+        ["${{ steps.meta.outputs.tags }}", "${{ steps.meta-extra.outputs.tags }}", ""]
+    ]
+    # Nothing else names Docker Hub, apart from the guarded login and the list.
+    for step in steps[listed + 1 :]:
+        assert "DOCKERHUB" not in str(step) and "docker.io" not in str(step), step["name"]
 
 
 def test_the_docker_hub_login_uses_the_repository_secrets(workflow):
