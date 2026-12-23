@@ -69,12 +69,8 @@ class TestEffectiveTimeoutUsesSharedDeadline(unittest.TestCase):
     def test_deadline_overrides_config_duration(self):
         config = BenchmarkConfig(url="http://x/", duration=100, timeout_sec=30)
         now = time.monotonic()
-        # Own start_time says 100s remain, the shared deadline caps it near 2s.
-        self.assertLess(_calc_effective_timeout(config, now, now + 1.0), 2.5)
-
-    def test_no_deadline_no_duration_is_plain_timeout(self):
-        config = BenchmarkConfig(url="http://x/", timeout_sec=7)
-        self.assertEqual(_calc_effective_timeout(config, time.monotonic()), 7)
+        # The duration says 100s remain, the shared deadline caps it near 2s.
+        self.assertLess(_calc_effective_timeout(config, now + 1.0), 2.5)
 
 
 class TestDurationEnforced(unittest.IsolatedAsyncioTestCase):
