@@ -931,8 +931,7 @@ async def worker(
     read_body = needs_body(config)
     client_timeout = config.timeout_sec
 
-    # Plain mode has no virtual-user identity to isolate, so it keeps the client
-    # library's default jar unless cookie sessions were explicitly turned off.
+    # Plain mode has no virtual-user identity to isolate: see create_cookie_jar.
     async with backend.create_session(stats, isolate_cookies=False) as session:
         while not stop_event.is_set():
             if deadline is not None and time.monotonic() >= deadline:

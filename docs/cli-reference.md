@@ -103,7 +103,7 @@ It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every 
 | `-p`, `--post-file` | none | File with the request body. Wins over `-b` |
 | `-A`, `--basic-auth` | none | `user:pass`. The password may be empty (`user:`). `@FILE` reads one line |
 | `-C`, `--cookie` | none | `name=value`, repeatable, sent on every request. `@FILE` reads one cookie per line |
-| `--no-session-cookies` | off | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar |
+| `--no-session-cookies` | off | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar, and in a `-c` run without `-u` each connection does |
 | `-R`, `--random-param` | off | Add a unique `_cb=<uuid>` query parameter to each request, to bypass caches |
 
 In a `--scenario` run the method and body come from each step, so `-m`, `-b` and `-p` have no effect.

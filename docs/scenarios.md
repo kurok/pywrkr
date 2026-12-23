@@ -396,7 +396,7 @@ needs no `extract` rules.
 the same name as a `-C` cookie, the server's value is sent instead.
 
 When the target host is an IP address, the jar accepts cookies for it, so sessions work against
-`127.0.0.1`. In a distributed run, a user's cookies stay on its worker node.
+`127.0.0.1`. A `-c` run without `-u` has one jar per connection and treats IP addresses the same. In a distributed run, a user's cookies stay on its worker node.
 
 ## WebSocket steps
 
