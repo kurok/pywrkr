@@ -36,7 +36,7 @@ See [Load modes](load-modes.md).
 | `-c`, `--connections` | `10` | Integer >= 1. Concurrent connections. With `--http2`: concurrent streams. With `ws://`: sockets. With `-u`: the pool holds at most this many connections (never more than the user count) |
 | `-d`, `--duration` | `10` | Seconds, > 0. Conflicts with `-n` |
 | `-n`, `--num-requests` | none | Integer >= 1. Send exactly this many requests. Conflicts with `-d`, `-u` |
-| `-t`, `--threads` | `4` | Integer >= 1. Number of worker groups that share the connections. These are asyncio task groups, not OS threads |
+| `-t`, `--threads` | `4` | Integer >= 1. No effect; accepted so that wrk-style command lines work. pywrkr is a single asyncio process. Set the load with `-c` or `-u` |
 | `--timeout` | `30` | Seconds per request, > 0 |
 
 ### Virtual users

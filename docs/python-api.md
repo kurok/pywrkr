@@ -49,7 +49,7 @@ any logging setup Python writes them to stderr.
 | `connections` | `10` | Concurrent connections |
 | `duration` | `10.0` | Seconds to run |
 | `num_requests` | `None` | Request count limit |
-| `threads` | `4` | Worker groups |
+| `threads` | `4` | No effect; kept for wrk-style settings |
 | `method` | `"GET"` | HTTP method |
 | `headers` | `{}` | Request headers |
 | `body` | `None` | Request body as `bytes` |

@@ -2091,9 +2091,9 @@ async def run_benchmark(
 ) -> tuple[WorkerStats, int]:
     """Run a fixed-concurrency benchmark and return merged stats with exit code.
 
-    Creates N worker tasks distributed across thread groups, each sharing a
-    connection pool via aiohttp.TCPConnector. Supports duration-based and
-    request-count modes, with optional rate limiting and live dashboard.
+    Creates one worker task per connection; they all share one connection pool.
+    Supports duration-based and request-count modes, with optional rate limiting
+    and live dashboard. ``config.threads`` has no effect.
 
     Args:
         config: Full benchmark configuration including URL, concurrency,
@@ -2108,9 +2108,8 @@ async def run_benchmark(
         and HTTP errors are captured in WorkerStats.
 
     Concurrency notes:
-        Workers are distributed across thread groups. Each group shares a
-        TCPConnector with a connection limit equal to the number of workers
-        in that group. A SIGINT/SIGTERM sets a stop_event that all workers
+        The pool holds at most ``config.connections`` connections, one per
+        worker. A SIGINT/SIGTERM sets a stop_event that all workers
         check between requests; the run then reports what it measured and
         exits 130. Pass *interrupt* to share one signal state (and one set of
         handlers, which the caller installs) across several runs; without it
@@ -2140,7 +2139,7 @@ async def run_benchmark(
     log_run_settings(
         config,
         "Running benchmark",
-        [f"{config.threads} worker groups, {config.connections} connections, {mode_str}"],
+        [f"{config.connections} connections, {mode_str}"],
     )
 
     # Per run, because the run's own deadline sets stop_event too and that is not
@@ -2149,14 +2148,6 @@ async def run_benchmark(
     force_event = asyncio.Event()
 
     rate_limiter = _create_rate_limiter(config, config.duration)
-
-    # Distribute connections across worker groups. Do NOT floor the per-group
-    # size to 1: with the old `max(1, ...)` floor, when connections < threads
-    # every group still got at least 1 worker PLUS the remainder was added,
-    # over-provisioning workers (e.g. -c 1 -t 4 spawned 5 workers). The empty
-    # groups are skipped below, so this yields exactly `connections` workers.
-    conns_per_group = config.connections // config.threads
-    remainder = config.connections % config.threads
 
     # Shared counter for request-count mode
     request_counter: RequestCounter | None = None
@@ -2175,60 +2166,45 @@ async def run_benchmark(
 
     backend = create_backend(config, config.connections)
 
-    # Log actual worker distribution across groups
-    group_sizes = []
-    for i in range(config.threads):
-        n_conns = conns_per_group + (1 if i < remainder else 0)
-        if n_conns == 0:
-            continue
-        group_sizes.append(n_conns)
-
-        for j in range(n_conns):
-            ws = WorkerStats()
-            all_stats.append(ws)
-            if config.scenario:
-                _active = ActiveUsers()
-                tasks.append(
-                    asyncio.create_task(
-                        scenario_worker(
-                            j,
-                            config,
-                            ws,
-                            backend,
-                            stop_event,
-                            start_time,
-                            _active,
-                            request_counter,
-                            rate_limiter,
-                            data_runtime,
-                            deadline,
-                            length_refs=length_refs,
-                        )
+    for i in range(config.connections):
+        ws = WorkerStats()
+        all_stats.append(ws)
+        if config.scenario:
+            _active = ActiveUsers()
+            tasks.append(
+                asyncio.create_task(
+                    scenario_worker(
+                        i,
+                        config,
+                        ws,
+                        backend,
+                        stop_event,
+                        start_time,
+                        _active,
+                        request_counter,
+                        rate_limiter,
+                        data_runtime,
+                        deadline,
+                        length_refs=length_refs,
                     )
                 )
-            else:
-                tasks.append(
-                    asyncio.create_task(
-                        worker(
-                            config,
-                            ws,
-                            backend,
-                            stop_event,
-                            request_counter,
-                            rate_limiter,
-                            deadline,
-                            start_time,
-                            length_refs=length_refs,
-                        )
+            )
+        else:
+            tasks.append(
+                asyncio.create_task(
+                    worker(
+                        config,
+                        ws,
+                        backend,
+                        stop_event,
+                        request_counter,
+                        rate_limiter,
+                        deadline,
+                        start_time,
+                        length_refs=length_refs,
                     )
                 )
-
-    logger.debug(
-        "Worker distribution: %d groups, sizes=%s, total=%d workers",
-        len(group_sizes),
-        group_sizes,
-        sum(group_sizes),
-    )
+            )
 
     progress_task = _create_progress_task(
         config,

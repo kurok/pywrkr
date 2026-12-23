@@ -176,9 +176,10 @@ The full output starts with a table of every metric with `Baseline`, `Current`, 
 
 pywrkr warns when the runs differ in `mode`, `connections`, `users`, `pool_size`, `duration`,
 `num_requests`, `rate`, `rate_ramp`, `traffic_profile`, `ramp_up`, `think_time`, `think_time_jitter`,
-`message_interval`, `http2`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. See
+`message_interval`, `http2`, `url_host`, `read_body`, `keep_alive` or `timeout_sec`. See
 [the `config` block](output.md#the-config-block) for their meaning. With `-u`, `connections` is the
 number of users and `pool_size` is `-c`. A field that one file did not record is skipped.
+`threads` is not compared, because `-t` does not change the load.
 `--strict-config` turns the warning into exit `1`, even when a rule also fired.
 
 What is requested is not compared: the path, method, headers, body and the steps of a scenario.

@@ -1284,17 +1284,17 @@ class TestAveragedBaselineUnion(unittest.TestCase):
             ["keep_alive: baseline True vs current False"],
         )
 
-    def test_null_threads_is_not_a_baseline_value(self):
-        none_doc = variant(**{"config.threads": None})
-        four_doc = variant(**{"config.threads": 4})
+    def test_null_think_time_is_not_a_baseline_value(self):
+        none_doc = variant(**{"config.think_time": None})
+        four_doc = variant(**{"config.think_time": 4})
         for docs in ([none_doc, four_doc], [four_doc, none_doc]):
             with self.subTest(first_is_none=docs[0] is none_doc):
                 self.assertEqual(
-                    self._warnings(docs, variant(**{"config.threads": 8})),
-                    ["threads: baseline 4 vs current 8"],
+                    self._warnings(docs, variant(**{"config.think_time": 8})),
+                    ["think_time: baseline 4 vs current 8"],
                 )
-                self.assertEqual(self._warnings(docs, variant(**{"config.threads": 4})), [])
-                self.assertEqual(self._warnings(docs, variant(**{"config.threads": None})), [])
+                self.assertEqual(self._warnings(docs, variant(**{"config.think_time": 4})), [])
+                self.assertEqual(self._warnings(docs, variant(**{"config.think_time": None})), [])
 
     def test_average_results_called_directly_keeps_the_warning(self):
         merged = average_results(

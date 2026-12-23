@@ -1202,9 +1202,9 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         # no query string). Unlike url_host it tells two endpoints of one host apart.
         "url": loggable_url(config.url, keep_query_names=True),
         # Load shape. `compare --strict-config` checks these so a baseline taken
-        # with different keep-alive, thread or timeout settings is flagged.
+        # with different keep-alive or timeout settings is flagged.
         "keep_alive": bool(config.keepalive),
-        # Worker groups for run_benchmark; user and WebSocket modes ignore it.
+        # Recorded as given; it has no effect on the load and is not compared.
         "threads": None
         if config.users is not None or config.websocket is not None
         else config.threads,

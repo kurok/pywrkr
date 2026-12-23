@@ -359,7 +359,7 @@ comparable.
 | `url_host` | `host[:port]` of the target |
 | `url` | The target, [redacted](#redaction-of-urls) |
 | `keep_alive` | Whether keep-alive was on |
-| `threads` | `-t` worker groups (not OS threads). `null` with `-u` and for WebSocket runs |
+| `threads` | `-t` as given; it has no effect on the load. `null` with `-u` and for WebSocket runs |
 | `timeout_sec` | Request timeout |
 | `read_body` | `false` with `--no-read-body` |
 

@@ -355,7 +355,7 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         "--threads",
         type=int,
         default=DEFAULT_THREADS,
-        help=f"Number of worker groups (default: {DEFAULT_THREADS})",
+        help="No effect; accepted for wrk-style command lines. Set the load with -c or -u",
     )
     parser.add_argument("-m", "--method", default="GET", help="HTTP method (default: GET)")
     parser.add_argument(

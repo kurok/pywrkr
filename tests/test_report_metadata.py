@@ -215,11 +215,11 @@ class TestCompareStrictConfig:
         diffs = config_differences(self.BASE, current)
         assert len(diffs) == 1 and diffs[0].startswith("keep_alive")
 
-    def test_threads_and_timeout_mismatch_are_flagged(self):
+    def test_timeout_mismatch_is_flagged_and_threads_is_not(self):
         base = {"config": {"threads": 1, "timeout_sec": 5.0}}
         current = {"config": {"threads": 4, "timeout_sec": None}}
         names = [d.split(":")[0] for d in config_differences(base, current)]
-        assert names == ["threads", "timeout_sec"]
+        assert names == ["timeout_sec"]
 
     def test_url_is_not_compared(self):
         base = {"config": {"url": "http://a/x"}}
@@ -232,10 +232,6 @@ class TestThreadsAndDistributedSnapshot:
         assert build_results_dict(_stats(), 1.0, 2, users)["config"]["threads"] is None
         plain = BenchmarkConfig(url="http://h/", connections=1, duration=1.0, threads=3)
         assert build_results_dict(_stats(), 1.0, 1, plain)["config"]["threads"] == 3
-
-    def test_compare_skips_a_null_threads(self):
-        assert config_differences({"config": {"threads": None}}, {"config": {"threads": 4}}) == []
-        assert config_differences({"config": {"threads": 4}}, {"config": {"threads": None}}) == []
 
     def test_master_snapshot_records_the_run_threads_and_timeout(self, tmp_path):
         import asyncio

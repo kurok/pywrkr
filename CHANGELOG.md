@@ -117,6 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Jenkins HTML report (`infra/jenkins/generate_report.py`) shows `n/a` without a colour instead of a green latency when every request failed or when a value is missing from the results file, and it says that all requests failed. (#737)
 - The status code chart of the HTML report has a grey "no response" part for requests that got no complete response, so its shares match the terminal. In a WebSocket run both reports now give the shares of the handshakes, not of the messages. (#742)
 - `openapi-import` and `har-import` no longer end in a traceback for a field of an unexpected type: an empty YAML key counts as empty, and a wrong type or a YAML value that does not fit its type gives a one-line error with exit code 64. In a YAML spec, every key (such as `on` or `200`) now stays the text that is written. (#740)
+- **Behaviour change:** `-t`/`--threads`, which never changed the load, no longer makes `--strict-config` fail or adds a config warning when two runs use different values. Each connection of a scenario run without `-u` now has its own user number in the log, and the help says that the option has no effect. (#726)
 
 ### Security
 
