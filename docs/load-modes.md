@@ -382,6 +382,7 @@ little for both limits, so a step also fails, as `FAIL (stalled, 5 cut off)`, in
 Autofind sends plain, unauthenticated GET requests to the URL.
 
 - These options apply: `--think-time`, `--think-jitter`, `-R`, `--timeout`, `--no-keepalive`, `-c`,
+  `-v` (for the requests of every step),
   the TLS options, `--json`, `--tag`, `--otel-endpoint`, `--prom-remote-write` and
   `--export-interval`.
 - These are refused with exit code `64`: `-m`, `-H`, `-b`, `-p`, `-A`, `-C`, `-l`, `-n`, `-u`,

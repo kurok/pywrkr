@@ -2797,6 +2797,7 @@ async def _run_autofind(
             otel_endpoint=config.otel_endpoint,
             prom_remote_write=config.prom_remote_write,
             export_interval=config.export_interval,
+            verbosity=config.verbosity,
             # step_users makes the ramp legible in a live dashboard: each step's
             # series is separable instead of one smeared line.
             tags={**config.tags, "step_users": str(num_users)},

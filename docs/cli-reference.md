@@ -78,7 +78,8 @@ See [Load modes](load-modes.md) for the profile parameters and how the achieved 
 | `--max-p95` | `5.0` | Seconds, > 0. A step fails above this p95 latency. Also how long a step waits for its last answers |
 | `--max-error-rate` | `1.0` | Percent, >= 0. A step fails above this error rate |
 
-The `--autofind`-only options have no effect without `--autofind`.
+Without `--autofind`, the other options of this table have no effect. With `--worker` they are an
+error.
 
 `--autofind` sends plain GET requests. It rejects `-n`, `-d`, `-u`, `--rate`, `--rate-ramp`,
 `--traffic-profile`, `--threshold`, `-m` (other than GET), `-H`, `-b`, `-p`, `-A`, `-C`, `-l`,
@@ -89,7 +90,7 @@ It also rejects the other options that it cannot use: `--scenario`, `--data`, `-
 `--latency-breakdown`, `--live`, `--csv`, `--html`, `--html-report`, `--baseline`,
 `--save-baseline`, `--fail-on`, `--strict-config` and `--compare-format`.
 
-It uses `-c`, `--timeout`, `--keepalive`, `-R`, the think-time options, the TLS options, `--json`,
+It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every step), the think-time options, the TLS options, `--json`,
 `--tag` and the export options.
 
 ### Request
@@ -212,6 +213,11 @@ See [Distributed mode](distributed.md).
 
 `--master` conflicts with `--autofind`, `--url-file` and a `ws://` target.
 
+`--expect-workers`, `--bind`, `--port`, `--worker-wait-timeout` and `--allow-partial` are errors
+without `--master`, and `--worker-secret` is an error without `--master` or `--worker`. With
+`--worker`, the only other option is `--worker-secret`: a URL or any other option is an error. An
+option that repeats its default value is accepted.
+
 ### WebSocket
 
 These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.md).
@@ -235,7 +241,7 @@ A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-
 a redirected one.
 
 It also rejects `--export-interval` and `--live`, because metrics are exported once, at the end.
-`-t`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
+`-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
 `--no-read-body` have no effect, so a value other than the default is rejected.
 
 On an HTTP target, every `--ws-*` option is an error, unless it repeats the default value.

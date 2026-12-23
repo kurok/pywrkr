@@ -5874,6 +5874,7 @@ class TestDetermineAndRunMode(unittest.TestCase):
             think_time=1.0,
             think_jitter=0.5,
             random_param=False,
+            verbosity=0,
             timeout=30,
             json=None,
         )

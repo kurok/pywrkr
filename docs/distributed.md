@@ -32,7 +32,8 @@ pywrkr --worker 127.0.0.1:9220     # run this twice, in two other terminals
 ```
 
 `-v` on the master applies to the workers too, so `-v 3` and `-v 4` print request lines on each
-worker's stderr.
+worker's stderr. A worker takes no option but `--worker-secret`: everything else comes from the
+master.
 
 The master and the workers print warnings and errors only. A worker that succeeds prints nothing.
 The master prints the merged report when the run ends.
