@@ -34,7 +34,12 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
-from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.config import (
+    encode_url_chars,
+    loggable_url,
+    parse_scenario,
+    validate_target_url,
+)
 from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
@@ -1300,7 +1305,10 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         report.skipped.extend(f"{s['method']} {s['path']}: {reason}" for s in left_out)
         names = {step["name"] for step in left_out}
         report.placeholders = [p for p in report.placeholders if p.step not in names]
-    report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
+    if not lines:
+        # An empty url-file cannot be loaded, and has no place for a note.
+        raise SpecError(f"nothing to write: {'; '.join(report.skipped)}")
+    report.scenario = {"_url_file": "\n".join(lines) + "\n"}
     return report
 
 
@@ -1321,6 +1329,12 @@ def convert_openapi(
     else:
         report = openapi_to_scenario(spec, config, name)
         content = json.dumps(report.scenario, indent=2) + "\n"
+        # A scenario without steps is documented; the report says why it is empty.
+        if report.scenario["steps"]:
+            try:
+                parse_scenario(json.loads(content), strict_datasets=True)
+            except ValueError as e:
+                raise SpecError(f"the generated scenario cannot be loaded: {e}") from None
 
     if output_path:
         with open(output_path, "w", encoding="utf-8") as handle:

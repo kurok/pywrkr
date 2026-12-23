@@ -12,6 +12,7 @@ import bisect
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -25,6 +26,8 @@ from pywrkr.config import (
     default_step_name,
     encode_url_chars,
     loggable_url,
+    parse_scenario,
+    validate_target_url,
 )
 from pywrkr.credential_names import is_credential_name
 from pywrkr.input_files import read_input_text
@@ -196,6 +199,13 @@ def _encode_form_params(params: object, content_type: object) -> str | None:
         return None
 
 
+def _text(value: object) -> str:
+    """A field that HAR defines as text, when an exporter wrote another JSON type."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
 def parse_har(path: str) -> list[HarEntry]:
     """Parse a HAR file and return a list of HarEntry objects.
 
@@ -232,10 +242,10 @@ def parse_har(path: str) -> list[HarEntry]:
             response = {}
 
         url = request.get("url", "")
-        if not url:
+        if not url or not isinstance(url, str):
             continue
 
-        method = request.get("method", "GET").upper()
+        method = _text(request.get("method", "GET")).upper()
         if not _HTTP_TOKEN.fullmatch(method):
             logger.warning(
                 "Skipping HAR entry with an invalid HTTP method: %s",
@@ -252,8 +262,8 @@ def parse_har(path: str) -> list[HarEntry]:
             for h in raw_headers:
                 if not isinstance(h, dict):
                     continue
-                name = h.get("name", "")
-                value = h.get("value", "")
+                name = _text(h.get("name"))
+                value = _text(h.get("value"))
                 # An HTTP/2 recording also lists the pseudo-headers (:authority,
                 # :method, :path, :scheme). They are not header fields (RFC 9113
                 # section 8.3), and a server refuses a request that carries them.
@@ -288,8 +298,8 @@ def parse_har(path: str) -> list[HarEntry]:
         # a bare string/list. Guard so a non-dict postData is ignored rather
         # than crashing on post_data.get(...).
         if isinstance(post_data, dict):
-            text = post_data.get("text", "")
-            content_type = post_data.get("mimeType", "")
+            text = _text(post_data.get("text"))
+            content_type = _text(post_data.get("mimeType"))
             if text and post_data.get("encoding") == "base64":
                 try:
                     raw = base64.b64decode(text, validate=True)
@@ -594,6 +604,19 @@ def _compute_think_times(
     return think_times
 
 
+def _load_problem(step: dict) -> str | None:
+    """Why the scenario loader would refuse *step*, or None.
+
+    Recorded text with ``${...}`` in it is a template to the loader, and one that
+    calls an unknown function or names a data set stops the whole scenario.
+    """
+    try:
+        parse_scenario({"steps": [{**step, "name": "request"}]}, strict_datasets=True)
+    except ValueError as exc:
+        return str(exc).removeprefix("Step 1 (request): ")
+    return None
+
+
 def har_to_scenario(
     entries: list[HarEntry],
     config: HarImportConfig,
@@ -606,6 +629,10 @@ def har_to_scenario(
     """
     if not entries:
         raise ValueError("No HAR entries to convert (all filtered out?)")
+    if not 0 <= config.think_time_multiplier < math.inf:
+        raise ValueError(
+            f"think_time_multiplier must be finite and >= 0, got {config.think_time_multiplier}"
+        )
 
     # The scenario format derives a single base_url (scheme + host) and emits
     # bare per-step paths that the runner concatenates onto it. If the HAR spans
@@ -658,7 +685,7 @@ def har_to_scenario(
         else [0.0] * len(entries)
     )
 
-    steps = []
+    steps: list[dict] = []
     for i, entry in enumerate(entries):
         parts = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
@@ -673,7 +700,7 @@ def har_to_scenario(
             # (and step: threshold) is keyed by it, which merged them into one
             # row. The 1-based index keeps the names unique, the same way the
             # scenario loader names an unnamed step (#455).
-            "name": default_step_name(entry.method, path, i + 1),
+            "name": default_step_name(entry.method, path, len(steps) + 1),
             "path": path,
             "method": entry.method,
         }
@@ -709,11 +736,23 @@ def har_to_scenario(
         if think_times[i] > 0:
             step["think_time"] = think_times[i]
 
+        reason = _load_problem(step)
+        if reason:
+            logger.warning(
+                "Skipping a recorded request that a scenario cannot hold, %s: %s",
+                safe_text(f"{entry.method} {loggable_url(entry.url)}"),
+                safe_text(reason),
+            )
+            continue
         steps.append(step)
+
+    if not steps:
+        raise ValueError("Nothing to write: a scenario cannot hold any of the recorded requests")
 
     # Derive base_url from the first entry's scheme + host
     first_parsed = urlparse(entries[0].url)
     base_url = f"{first_parsed.scheme}://{first_parsed.netloc}"
+    validate_target_url(base_url, context=" in the recording")
 
     scenario: dict = {"name": name, "base_url": base_url}
     if config.add_think_time:
@@ -777,6 +816,11 @@ def har_to_url_file(
         if key in seen:
             continue
         seen.add(key)
+        try:
+            validate_target_url(encode_url_chars(entry.url))
+        except ValueError as exc:
+            logger.warning("Skipping a recorded URL that cannot be a target: %s", exc)
+            continue
         if entry.method == "GET":
             lines.append(encode_url_chars(entry.url))
         else:
@@ -1197,6 +1241,8 @@ def convert_har(
                 dropped,
             )
         content = har_to_url_file(filtered)
+        if not content.strip():
+            raise ValueError("Nothing to write: no recorded URL can be a target")
     else:
         raise ValueError(
             f"Unknown output format: {output_format!r} (expected 'scenario' or 'url-file')"
