@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` writes array and object parameters by their `style` and `explode`. A query array repeats its name (`?tag=red&tag=blue`) instead of sending one string of JSON text. The report names a value that its style cannot hold. (#687)
 - `openapi-import` keeps a request body whose media type is written with capitals, such as `Application/JSON`. The step had no body, and the report said that only JSON bodies are generated. (#688)
 - **Behaviour change:** `pywrkr.run()` raises `ValueError` before the run for option combinations that the command line refuses. Examples are `users` with `duration=None`, a `ramp_up` that is not shorter than `duration`, and a metrics endpoint that is not a usable URL. Such a run used a hidden 60-second duration, ignored the option, or failed only after the whole load. (#698)
+- A `-p`, `--url-file` or `--data` file that cannot be read is an error with exit code 64 instead of a traceback with exit code 1. Every named input file can now also be a pipe, such as `<(cmd)`, and every text file may start with a UTF-8 byte order mark. (#699)
 
 ## [6.0.0] - 2026-12-22
 

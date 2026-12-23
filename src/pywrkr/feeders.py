@@ -20,6 +20,7 @@ import os
 import random
 from dataclasses import dataclass, field
 
+from pywrkr.input_files import read_input_text
 from pywrkr.templating import TemplateFunctions, stringify
 
 logger = logging.getLogger(__name__)
@@ -243,7 +244,7 @@ def load_feeder(name: str, path: str, strategy: str = FEEDER_STRATEGIES[0]) -> F
         strategy: One of :data:`FEEDER_STRATEGIES`.
 
     Raises:
-        ValueError: Unknown strategy or name, or the file is missing, empty, or
+        ValueError: Unknown strategy or name, or the file is unreadable, empty, or
             malformed. Everything is reported here, at startup, rather than
             mid-run.
     """
@@ -259,11 +260,10 @@ def load_feeder(name: str, path: str, strategy: str = FEEDER_STRATEGIES[0]) -> F
             f"data set {name!r}: unknown strategy {strategy!r}; "
             f"expected one of {', '.join(FEEDER_STRATEGIES)}"
         )
-    if not os.path.isfile(path):
-        raise ValueError(f"data set {name!r}: file not found: {path}")
-
-    with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-        text = handle.read()
+    try:
+        text = read_input_text(path, f"data set {name!r}: file", newline="")
+    except OSError as exc:
+        raise ValueError(str(exc)) from None
     if not text.strip():
         raise ValueError(f"data set {name!r}: file is empty: {path}")
 

@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -36,6 +35,7 @@ from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
 from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
@@ -429,11 +429,12 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     elif scheme and len(scheme) > 1:
         raise SpecError(f"Unsupported spec location scheme {scheme!r}: use a path, http or https")
     else:
-        if not os.path.isfile(source):
-            shown = loggable_url(source) if any(c in source for c in "?@#;") else source
-            raise SpecError(f"Spec file not found: {shown}")
-        with open(source, "r", encoding="utf-8") as handle:
-            text = handle.read()
+        # A mistyped URL lands here too, and it can hold credentials.
+        shown = loggable_url(source) if any(c in source for c in "?@#;") else source
+        try:
+            text = read_input_text(source, "Spec file", shown=shown)
+        except (OSError, ValueError) as exc:
+            raise SpecError(str(exc)) from None
         origin = source
 
     spec = _parse_document(text, origin)

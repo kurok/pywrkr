@@ -20,7 +20,10 @@ of a subcommand.
 whitespace or control characters. Write a space as `%20`. You can leave `URL` out with `--url-file`,
 with `--worker`, or with a `--scenario` file that has a `base_url`.
 
-A command-line error prints a message and exits `64` before any request.
+A command-line error prints a message and exits `64` before any request. So does a named input file
+that cannot be read. An input file can also be a pipe, such as `<(cmd)`, and a text file may start
+with a UTF-8 byte order mark. A missing `--baseline` file is
+[reported after the run](ci.md#missing-or-invalid-baseline).
 
 ## Main command
 

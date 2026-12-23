@@ -27,6 +27,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
+from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
 
 logger = logging.getLogger(__name__)
@@ -556,15 +557,12 @@ def schema_version_error(data: dict) -> "str | None":
 
 def _read_document(path: str) -> dict:
     """Read one results file: it exists, is a JSON object, and has a known schema."""
-    if not os.path.isfile(path):
-        raise ResultsError(f"Results file not found: {path}")
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except ValueError as exc:
+        data = json.loads(read_input_text(path, "Results file"))
+    except json.JSONDecodeError as exc:
         raise ResultsError(f"{path}: not valid JSON: {exc}") from None
-    except OSError as exc:
-        raise ResultsError(f"{path}: cannot be read: {exc.strerror or exc}") from None
+    except (OSError, ValueError) as exc:
+        raise ResultsError(str(exc)) from None
     if not isinstance(data, dict):
         raise ResultsError(f"{path}: expected a JSON object, got {type(data).__name__}")
 

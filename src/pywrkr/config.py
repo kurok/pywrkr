@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Callable, NamedTuple, Self, TypeVar
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions
+from pywrkr.input_files import read_input_text
 from pywrkr.templating import (
     EXTRACT_SOURCES,
     ON_EXTRACT_FAILURE_CHOICES,
@@ -1946,14 +1947,10 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
     opened: the caller supplies those data sets itself.
     """
     logger.debug("Loading scenario from %s", path)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"Scenario file not found: {path}")
-
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-    except UnicodeDecodeError as exc:
-        raise ScenarioParseError(f"not UTF-8 text: {exc}") from None
+        content = read_input_text(path, "Scenario file")
+    except ValueError as exc:
+        raise ScenarioParseError(str(exc)) from None
 
     data = _parse_scenario_content(content, os.path.splitext(path)[1].lower())
     if not isinstance(data, dict):
