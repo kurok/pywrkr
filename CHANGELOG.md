@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import`: a property whose example, default or first enum value is null is sent as `null` if the schema allows it. It became a `${...}` placeholder that the user had to fill. (#680)
 - The pytest plugin works with `--pywrkr-run -n 1`. xdist used to restart its worker again and again and ran no test. Several workers given with `--tx` are now refused once, before any worker starts. (#681)
 - The image workflow no longer tries to push to Docker Hub in a repository without Docker Hub secrets. That failed the whole publication, including the one to GitHub Container Registry. (#683)
+- `pywrkr summary` checks an `--autofind` file before it writes anything. A malformed step or user count is an error with exit code 64. It could be reported as a success, such as "Max sustainable users: -2", or end in a traceback. (#685)
 
 ## [6.0.0] - 2026-12-22
 

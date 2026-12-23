@@ -348,6 +348,8 @@ exit code is `0` when a sustainable user count was found (or the ramp was interr
 none was. The outputs also include `max_sustainable_users`. The latencies, `rps` and `error_rate`
 are those of the step at that count, `total_requests` is the sum over the steps, and `passed` is
 `true` only when a count was found.
+A file with a malformed step, or with a count that does not belong to a step that passed, is refused
+with `64` and nothing is written.
 
 ## Baselines with --url-file
 
