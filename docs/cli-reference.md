@@ -314,7 +314,7 @@ pywrkr har-import recording.har -o scenario.json
 | `--keep-header` | none | Keep this header although the skip list drops it, repeatable. Has an effect with `--preserve-headers` |
 | `--no-think-time` | off | Do not derive think times from the recorded timing |
 | `--think-time-multiplier` | `1.0` | Factor for the derived think times |
-| `--assert-status` | off | Assert the recorded status codes |
+| `--assert-status` | off | Assert the recorded status codes, but not a 304 or 206 whose request header is not in the file |
 
 Avoid regex patterns with nested repetition such as `(a+)+`. They can hang the import.
 

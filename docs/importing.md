@@ -37,7 +37,7 @@ choose "Save all as HAR with content". Proxies such as Charles and Fiddler also 
 | `--keep-header NAME` | none | Remove a header from the skip list (repeatable). |
 | `--no-think-time` | off | Do not derive pauses from the recording. |
 | `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. At least 0. |
-| `--assert-status` | off | Add `assert_status` for recorded 2xx and 3xx responses. |
+| `--assert-status` | off | Add `assert_status` for recorded 2xx and 3xx responses ([exceptions](#scenario-output)). |
 
 Filter rules:
 
@@ -90,6 +90,10 @@ For the others, a warning names the steps and the place (path, header or body):
 - A URL-encoded form that the recording lists as parameters (`postData.params`) becomes the body, with
   the order and repeated names kept. The recorded text wins if there is one. For a multipart form or a
   file listed this way, the step has no body and pywrkr warns.
+- With `--assert-status`, a step recorded as 304 gets no assertion when `If-None-Match` and
+  `If-Modified-Since` are not in the file, and one recorded as 206 when `Range` is not. The server would
+  answer 200 to it. A warning names these steps. With `--preserve-headers` they keep the assertion, which
+  holds as long as the recorded `ETag` or date is still valid.
 - The pause on a step runs after its request. It is the time between the end of this request and the
   start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
   Without timestamps, this request's duration is used. A zero pause is not written, and the last
