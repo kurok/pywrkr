@@ -69,8 +69,8 @@ steps:
 | `path` | required unless `ws` | Path, query and fragment to request. |
 | `method` | `GET` | HTTP method. |
 | `headers` | none | Object of header names and values (strings). |
-| `body` | none | String, object or array. |
-| `name` | `Step N: METHOD /path` | Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
+| `body` | none | String, object or array of JSON values. |
+| `name` | `Step N: METHOD /path` | String. Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
 | `think_time` | scenario value | Pause after this step, in seconds (a number, 0 or more). |
 | `extract` | none | [Extraction rules](#extraction-and-correlation). |
 | `assert_status`, `assert_body_contains`, `assert_body_regex`, `assert_json`, `assert_header`, `assert_max_latency` | none | [Assertions](#assertions). |
@@ -81,6 +81,10 @@ Give each step a unique `name`. Two steps with the same name share one row in th
 A `body` that is an object or array is sent as JSON, with `Content-Type: application/json` added.
 A content type that you set yourself, in any casing, is kept. A string `body` is sent as written,
 so set `Content-Type` yourself.
+
+In YAML, put quotes around a name that looks like a number (`"404"`) and around a date in a `body`
+(`arrival: "2026-12-22"`). Without quotes YAML makes them a number and a date, and pywrkr exits with
+code 64 before the first request.
 
 ## How a run works
 
