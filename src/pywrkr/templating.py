@@ -452,6 +452,11 @@ def parse_json_path(expr: str) -> tuple[str | int, ...]:
             raise ValueError(
                 f"unsupported JSONPath syntax in {expr!r} at offset {pos}; {_SUPPORTED_SYNTAX}"
             )
+        if match.group("name") == "*":
+            raise ValueError(
+                f"unsupported JSONPath wildcard in {expr!r} at offset {pos}; "
+                f'{_SUPPORTED_SYNTAX}. A key with the name * is written ["*"]'
+            )
         if match.group("name") is not None:
             segments.append(match.group("name"))
         elif match.group("index") is not None:

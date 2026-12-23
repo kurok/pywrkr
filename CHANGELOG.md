@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `config` block of the results records `rate_ramp`, `traffic_profile`, `ramp_up`, `think_time`, `think_time_jitter`, `message_interval` and `http2`, and `pywrkr compare` and `--baseline` warn when they differ. With `--strict-config` such a comparison now exits 1. (#722)
 - The statistics of a finished run are computed once and shared by the exports, the gates and all reports, so a run with several outputs ends sooner. `pywrkr compare` and `pywrkr summary` treat `rps` and `transfer_rate` of a run with no duration as not measured, as the live gate does. (#723)
 - `har-import` skips an entry whose method is not text or whose URL cannot be read, with a warning, instead of stopping or making a request with the method `123`. A huge `status` or `time` no longer ends in a traceback. (#689)
+- A JSON path with a dotted wildcard, such as `$.*` or `$.items.*`, is refused when the scenario loads. It was read as a key with the name `*`; write `$["*"]` for such a key. (#690)
 
 ### Security
 
