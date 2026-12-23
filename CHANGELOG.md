@@ -98,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--traffic-profile csv:FILE` keeps the first point of a file that starts with a UTF-8 byte order mark. A first row with a number only in the second cell, such as `O,10`, is refused instead of taken for a header. (#710)
 - An `--autofind` step computes RPS over the measured time instead of `--step-duration`, so short and interrupted steps show the right rate. An error rate exactly on `--max-error-rate` passes, and the values in the `--json` file are no longer rounded. (#711)
 - The `--live` dashboard no longer slows down the load. Its percentiles come from a random sample of about 5,000 latencies, so a refresh costs the same in a long run, and the first panel is drawn before the run starts. (#712)
+- The multi-region pipeline refuses more than 4 workers per region, and a CPU and memory pair that Fargate does not have, in `Validate Parameters`. Before, such a build stopped only at `terraform apply`. (#713)
 
 ## [6.0.0] - 2026-12-22
 

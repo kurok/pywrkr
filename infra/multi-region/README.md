@@ -244,7 +244,7 @@ run, and the next build creates it again.
 | `USERS` | `10` | Virtual users per worker. 0 selects connection mode |
 | `CONNECTIONS` | `10` | Connections per worker, at least 1. Raised to `USERS` when that is larger |
 | `RATE` | `0` | Total requests per second per region. 0 is unlimited |
-| `WORKER_COUNT_PER_REGION` | `3` | 1 to 10. Terraform also limits it to 4 (2 per AZ, 2 AZs) |
+| `WORKER_COUNT_PER_REGION` | `3` | 1 to 4: 2 per availability zone, and the pipeline deploys 2 zones |
 | `THRESHOLDS` | `p95 < 500ms,error_rate < 5%` | Comma-separated. One line, no item starting with `-` |
 | `SCENARIO_FILE` | empty | Empty, or a path under `/scenarios/` without `..` |
 | `EGRESS_MODE` | `nat_eip` | `nat_eip` or `public_ip` |
@@ -254,7 +254,7 @@ run, and the next build creates it again.
 | `OTEL_ENDPOINT` | empty | Empty, or an `http(s)` URL |
 | `PROM_REMOTE_WRITE` | empty | Empty, or an `http(s)` URL |
 | `MASTER_CPU`, `WORKER_CPU` | `1024` | 256, 512, 1024, 2048, 4096, 8192 or 16384 |
-| `MASTER_MEMORY`, `WORKER_MEMORY` | `2048` | MiB, 512 to 122880. Must be valid for the CPU size |
+| `MASTER_MEMORY`, `WORKER_MEMORY` | `2048` | MiB, 512 to 122880. Must be a [size that Fargate has](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html#fargate-tasks-size) for the CPU |
 
 `jenkins/validate_parameters.py` checks the parameters before any AWS call and prints one
 `<NAME>: <reason>` line for each problem, without the value. The master receives the values as
