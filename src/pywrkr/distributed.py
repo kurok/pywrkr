@@ -341,7 +341,13 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     check_scenario_steps(config, " from master")
     # The bundle is the master's setting. It is read here only when this run
     # would open it: a TLS target or scenario step with verification on.
-    check_ca_bundle(config.ssl_config, [config.url], config.scenario, "ca_bundle from master")
+    check_ca_bundle(
+        config.ssl_config,
+        [config.url],
+        config.scenario,
+        "ca_bundle from master",
+        follow_redirects=config.follow_redirects,
+    )
     if config.scenario is not None:
         for i, step in enumerate(config.scenario.steps, 1):
             if step.ws is not None:

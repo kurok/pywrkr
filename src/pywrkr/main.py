@@ -2477,14 +2477,16 @@ def _parse_and_validate_args(
     targets = [args.url] if args.url else []
     targets += [entry.url for entry in getattr(args, "url_entries", None) or []]
 
-    # Only a run that will open the bundle looks at it: a TLS target with
-    # verification on. Otherwise the setting is ignored, as it always was.
+    # Only a run that will open the bundle looks at it: a TLS target, or
+    # redirects that may lead to one, with verification on. Otherwise the setting
+    # is ignored.
     try:
         checked = check_ca_bundle(
             ssl_config,
             targets,
             scenario,
             "--ca-bundle" if args.ca_bundle else "PYWRKR_CA_BUNDLE",
+            follow_redirects=args.follow_redirects,
         )
     except CABundleError as exc:
         print(f"Error: {exc}", file=sys.stderr)

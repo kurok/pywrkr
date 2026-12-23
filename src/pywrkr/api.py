@@ -404,7 +404,12 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             config.num_requests,
             len(config.scenario.steps),
         )
-    check_ca_bundle(config.ssl_config, [config.url], config.scenario)
+    check_ca_bundle(
+        config.ssl_config,
+        [config.url],
+        config.scenario,
+        follow_redirects=config.follow_redirects,
+    )
     check_credentials_over_tls(config, [config.url])
     if config.ssl_config.allow_insecure_credentials and credentials_in_use(config, [config.url]):
         logger.warning(

@@ -96,6 +96,7 @@ latency covers one request.
 - The server decides which host receives the later requests.
 - The hop limit is that of the client library: 10 by default, 20 with `--http2`. Exceeding it is
   counted as `TooManyRedirects`.
+- A redirect to `https` uses `--ssl-verify` and `--ca-bundle` as a direct `https` target does.
 
 ### Withheld headers
 
