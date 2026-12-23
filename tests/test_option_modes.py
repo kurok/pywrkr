@@ -95,6 +95,19 @@ def test_two_modes(argv, expected):
     assert expected in refusal(*argv)
 
 
+@pytest.mark.parametrize(
+    "export",
+    [[], ["--export-interval", "1", "--prom-remote-write", "http://127.0.0.1:9/"]],
+    ids=["no-export", "export"],
+)
+def test_the_master_refuses_a_live_dashboard_before_it_waits(export):
+    result = cli(*MODES[_Mode.MASTER], "--port", "0", "-d", "2", "--live", *export)
+    assert result.returncode == 64
+    assert "--live is not supported with --master" in result.stderr
+    assert "--export-interval" in result.stderr
+    assert "aiting for" not in result.stdout + result.stderr
+
+
 def test_the_exit_code_of_the_program():
     result = cli("--worker", "127.0.0.1:9", "--master", "--expect-workers", "2", URL)
     assert result.returncode == 64

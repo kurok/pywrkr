@@ -142,7 +142,7 @@ See [Output](output.md).
 | `-e`, `--csv` | none | Write a CSV percentile table to this file |
 | `-w`, `--html` | off | Also print the results as an HTML table |
 | `--html-report` | none | Write an HTML report with charts to this file |
-| `--live` | off | Live dashboard. Needs the `tui` extra |
+| `--live` | off | Live dashboard. Needs the `tui` extra. Rejected with `--master` |
 | `--latency-breakdown` | off | Report latency per phase. With `--http2` only TTFB and transfer are measured |
 | `-v`, `--verbosity` | `0` | `0` or `1`: no extra output. `2`: warnings, such as failed assertions. `3`: status code of each request. `4`: method, URL, status, size and latency of each request. Levels 3 and 4 write to stderr |
 

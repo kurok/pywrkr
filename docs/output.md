@@ -157,7 +157,8 @@ pywrkr http://localhost:8080/ -c 4 -d 2 --live
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-`--live` is rejected for `ws://` targets and with `--autofind`.
+`--live` is rejected for `ws://` targets, with `--autofind` and with `--master`. To follow a
+distributed run, use [`--export-interval`](observability.md#live-streaming-with---export-interval).
 
 ## Verbosity
 
