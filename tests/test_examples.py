@@ -87,7 +87,8 @@ def test_example_json_has_the_current_schema(live_run):
         assert current <= set(shipped), f"{name}.json lacks {sorted(current - set(shipped))}"
         assert set(shipped) - current == MODE_KEYS.get(name, set()), name
         # The nested run configuration drifts too.
-        assert set(shipped["config"]) == set(results["config"]), name
+        extra = {"pool_size"} if name == "user-simulation" else set()
+        assert set(shipped["config"]) == set(results["config"]) | extra, name
 
 
 def test_example_outputs_match_the_current_report(live_run):
