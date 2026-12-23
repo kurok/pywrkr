@@ -220,12 +220,6 @@ variable "log_retention_days" {
 # Safety controls
 # -----------------------------------------------------------------------------
 
-variable "confirm_production" {
-  description = "Must be 'yes' to target non-internal URLs. Safety gate to prevent accidental production load."
-  type        = string
-  default     = "no"
-}
-
 variable "run_id" {
   description = "Identifier of this run. The master prints it in its log after the results, so a pipeline can tell its own run from an earlier one. The Jenkins pipelines set a new one for each build."
   type        = string

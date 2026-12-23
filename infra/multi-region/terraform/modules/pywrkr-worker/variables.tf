@@ -75,7 +75,6 @@ variable "master_dns" {
 variable "coordination_port" {
   description = "TCP port for master/worker coordination"
   type        = number
-  default     = 9220
 }
 
 variable "tags" {

@@ -2,10 +2,6 @@ output "cluster_name" {
   value = module.ecs_cluster.cluster_name
 }
 
-output "cluster_arn" {
-  value = module.ecs_cluster.cluster_arn
-}
-
 output "master_service_name" {
   value = module.master.service_name
 }
@@ -32,10 +28,6 @@ output "nat_eips" {
 
 output "namespace_name" {
   value = module.ecs_cluster.namespace_name
-}
-
-output "vpc_id" {
-  value = module.network.vpc_id
 }
 
 output "worker_secret_parameter_name" {

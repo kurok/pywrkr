@@ -10,7 +10,6 @@ module "network" {
   name_prefix        = local.name_prefix
   vpc_cidr           = var.vpc_cidr
   enable_nat_gateway = var.enable_nat_gateway
-  aws_region         = var.aws_region
 }
 
 # --- IAM ---

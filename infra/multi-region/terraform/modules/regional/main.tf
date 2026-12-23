@@ -12,6 +12,9 @@
 # the clear.
 locals {
   worker_secret_parameter_name = "/${var.name_prefix}/pywrkr/worker-secret"
+
+  # The master listens on it, the workers connect to it, the security groups open it.
+  coordination_port = 9220
 }
 
 data "aws_ssm_parameter" "worker_secret" {
@@ -87,6 +90,7 @@ module "network" {
   az_count            = var.az_count
   worker_subnet_count = var.worker_count
   egress_mode         = var.egress_mode
+  coordination_port   = local.coordination_port
   tags                = var.tags
 }
 
@@ -143,6 +147,7 @@ module "master" {
   assign_public_ip      = var.egress_mode == "public_ip"
   log_group_name        = module.logging.master_log_group_name
   aws_region            = var.region_name
+  coordination_port     = local.coordination_port
   cloudmap_namespace    = var.cloudmap_namespace
   worker_count          = var.worker_count
   target_url            = var.target_url
@@ -184,6 +189,7 @@ module "workers" {
   log_group_name    = module.logging.worker_log_group_name
   aws_region        = var.region_name
   master_dns        = module.master.dns_name
+  coordination_port = local.coordination_port
   tags              = var.tags
 
   depends_on            = [module.master]

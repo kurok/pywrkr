@@ -12,8 +12,3 @@ variable "enable_nat_gateway" {
   description = "Enable NAT gateway for private subnets"
   type        = bool
 }
-
-variable "aws_region" {
-  description = "AWS region"
-  type        = string
-}
