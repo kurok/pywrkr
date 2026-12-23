@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, NamedTuple, Self, TypeVar
+from typing import TYPE_CHECKING, Callable, NamedTuple, Self
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions, warn_without_time_unit
@@ -486,8 +486,6 @@ def check_scenario(
     validate_scenario_templates(scenario, strict_datasets=strict_datasets)
 
 
-T = TypeVar("T")
-
 # ---------------------------------------------------------------------------
 # Default constants
 # ---------------------------------------------------------------------------
@@ -617,8 +615,8 @@ class RequestResult:
     error: str | None = None
 
 
-#: Every phase a backend may report. Kept here rather than in backends.py so
-#: config has no import dependency on it.
+#: Every phase a backend may report; the aiohttp trace hooks measure all of them.
+#: Kept here rather than in backends.py so config has no import dependency on it.
 LATENCY_PHASES = ("dns", "connect", "tls", "ttfb", "transfer", "total")
 
 

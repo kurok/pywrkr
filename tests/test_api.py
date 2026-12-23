@@ -46,6 +46,7 @@ class TestPublicSurface(unittest.TestCase):
             self.assertTrue(hasattr(pywrkr, name), name)
 
     def test_every_exported_name_resolves(self):
+        self.assertEqual(len(pywrkr.__all__), len(set(pywrkr.__all__)))
         missing = [name for name in pywrkr.__all__ if not hasattr(pywrkr, name)]
         self.assertEqual(missing, [])
 

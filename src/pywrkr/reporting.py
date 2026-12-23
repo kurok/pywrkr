@@ -1,6 +1,5 @@
 """Output formatting, reporting, and observability exports for pywrkr."""
 
-import base64
 import contextvars
 import csv
 import glob
@@ -72,6 +71,7 @@ from pywrkr.config import (
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
 from pywrkr.formatting import _step_decimals, format_bytes, format_duration
+from pywrkr.http_open import open_http_only, split_userinfo
 from pywrkr.status_keys import status_code_name
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.terminal import safe_text
@@ -2666,33 +2666,6 @@ def export_to_otel(
     return True
 
 
-def _split_endpoint_auth(endpoint: str) -> tuple[str, str | None]:
-    """Split ``user:password@`` off a Pushgateway endpoint.
-
-    urllib reads the authority of ``http://user:pw@host`` itself and, with no
-    explicit port, fails with a message that quotes the password. The
-    credentials are sent as HTTP Basic instead.
-
-    Returns:
-        The endpoint without userinfo, and a ``Basic ...`` header value when
-        there was userinfo (``None`` otherwise).
-
-    Raises:
-        ValueError: *endpoint* does not parse (``http://[::1:x``). A
-            ``UnicodeDecodeError`` (a ValueError) means userinfo has an
-            invalid percent escape.
-    """
-    parts = urlsplit(endpoint)
-    userinfo, at, host = parts.netloc.rpartition("@")
-    if not at:
-        return endpoint, None
-    user, _, password = userinfo.partition(":")
-    # Strict: a bad escape (%FF) must fail the export, not send a wrong password.
-    credentials = f"{unquote(user, errors='strict')}:{unquote(password, errors='strict')}".encode()
-    token = base64.b64encode(credentials).decode("ascii")
-    return urlunsplit(parts._replace(netloc=host)), f"Basic {token}"
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Report a 3xx as an HTTPError instead of following it."""
 
@@ -2701,23 +2674,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open_push_request(req: urllib.request.Request, timeout: float) -> Any:
-    """Open a metrics push without following redirects.
-
-    http and https only (no file or ftp handlers; any other scheme is an error).
-    The environment proxy settings still apply.
-    """
-    opener = urllib.request.OpenerDirector()
-    for handler in (
-        urllib.request.ProxyHandler(),
-        urllib.request.HTTPHandler(),
-        urllib.request.HTTPSHandler(),
-        urllib.request.HTTPDefaultErrorHandler(),
-        urllib.request.HTTPErrorProcessor(),
-        urllib.request.UnknownHandler(),
-        _NoRedirect(),
-    ):
-        opener.add_handler(handler)
-    return opener.open(req, timeout=timeout)  # nosec B310
+    """Open a metrics push without following redirects."""
+    return open_http_only(req, timeout, _NoRedirect())
 
 
 def export_to_prometheus(
@@ -2752,7 +2710,7 @@ def export_to_prometheus(
             lines.append(f"{prom_name}{labels_str} {value}")
 
         body = "\n".join(lines) + "\n"
-        clean_endpoint, authorization = _split_endpoint_auth(endpoint)
+        clean_endpoint, authorization = split_userinfo(endpoint)
         # Into the path, not after it: a query string would otherwise swallow the
         # job path, and the push would go to the wrong place and report success.
         push = urlsplit(clean_endpoint)

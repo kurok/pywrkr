@@ -41,6 +41,7 @@ from pywrkr.config import (
     parse_scenario,
     validate_target_url,
 )
+from pywrkr.http_open import open_http_only, split_userinfo
 from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
@@ -345,46 +346,8 @@ def _make_redirect_handler():
 
 
 def _open_spec(request, timeout: float, context):
-    """Open *request* with http and https only (no ftp, file or data handlers)."""
-    import urllib.request
-
-    opener = urllib.request.OpenerDirector()
-    for handler in (
-        urllib.request.ProxyHandler(),
-        urllib.request.HTTPHandler(),
-        urllib.request.HTTPSHandler(context=context),
-        urllib.request.HTTPDefaultErrorHandler(),
-        urllib.request.HTTPErrorProcessor(),
-        urllib.request.UnknownHandler(),
-        _make_redirect_handler()(),
-    ):
-        opener.add_handler(handler)
-    # Scheme is validated by the caller; only http(s) reaches this point.
-    return opener.open(request, timeout=timeout)  # nosec B310
-
-
-def _split_userinfo(url: str) -> tuple[str, str | None]:
-    """Return ``(url without userinfo, "Basic ..." header value or None)``."""
-    from base64 import b64encode
-    from urllib.parse import unquote, urlunsplit
-
-    parts = urlsplit(url)
-    if "@" not in parts.netloc:
-        return url, None
-    userinfo, _, hostport = parts.netloc.rpartition("@")
-    user, _, password = userinfo.partition(":")
-    try:
-        user = unquote(user, errors="strict")
-        password = unquote(password, errors="strict")
-    except UnicodeDecodeError:
-        raise SpecError(
-            f"{loggable_url(url)}: the user name or password in the URL is not valid UTF-8"
-        ) from None
-    if not user and not password:
-        # `http://@host/` and `http://:@host/` carry no credential.
-        return urlunsplit(parts._replace(netloc=hostport)), None
-    token = b64encode(f"{user}:{password}".encode()).decode("ascii")
-    return urlunsplit(parts._replace(netloc=hostport)), f"Basic {token}"
+    """Open *request* with the redirect rules for a spec."""
+    return open_http_only(request, timeout, _make_redirect_handler()(), context)
 
 
 def _fetch_remote(
@@ -423,7 +386,12 @@ def _fetch_remote(
             )
         else:
             context = ssl_module.create_default_context()
-    clean_url, authorization = _split_userinfo(url)
+    try:
+        clean_url, authorization = split_userinfo(url)
+    except UnicodeError:
+        raise SpecError(
+            f"{shown}: the user name or password in the URL is not valid UTF-8"
+        ) from None
     if authorization and is_https and not verified and not allow_insecure_credentials:
         raise SpecError(
             f"{shown}: refusing to send the user name and password from the URL over TLS "
@@ -1573,7 +1541,7 @@ def convert_openapi(
     """Load a spec and render it, returning the text and the report."""
     spec = load_spec(spec_source, ssl_config, timeout)
     if urlsplit(spec_source).scheme in ("http", "https"):
-        config = replace(config or OpenApiImportConfig(), spec_url=_split_userinfo(spec_source)[0])
+        config = replace(config or OpenApiImportConfig(), spec_url=split_userinfo(spec_source)[0])
     if output_format == "url-file":
         report = openapi_to_url_file(spec, config)
         content = report.scenario["_url_file"]

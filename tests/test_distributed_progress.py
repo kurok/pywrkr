@@ -502,15 +502,16 @@ class TestMasterExporter(unittest.IsolatedAsyncioTestCase):
         # A blocked loop records no ticks while a push sleeps; a free one records
         # ~30. Compared against a floor far below that, so jitter cannot trip it.
         self.assertGreater(during[0], 5, during)
-        self.assertGreaterEqual(exporter.exported, 2)
+        self.assertGreaterEqual(len(during), 2)
+        self.assertEqual(exporter.export_errors(), [])
 
-    async def test_a_failed_export_is_counted_not_raised(self):
+    async def test_a_failed_export_is_recorded_not_raised(self):
         config, agg, exporter = self.make()
         agg.record(0, progress(seq=1, at=999.0))
         with patch("pywrkr.reporting.export_to_otel", return_value=False):
             await exporter.start()
             await exporter.aclose(now=999.0)
-        self.assertGreaterEqual(exporter.failed, 1)
+        self.assertEqual([e["exporter"] for e in exporter.export_errors()], ["otel"])
 
     async def test_closing_twice_is_safe(self):
         config, agg, exporter = self.make()

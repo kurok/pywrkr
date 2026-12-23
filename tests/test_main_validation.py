@@ -18,16 +18,17 @@ from unittest.mock import patch
 import pytest
 
 from pywrkr.compare import EXIT_USAGE
+from pywrkr.config import DEFAULT_DURATION
 from pywrkr.main import (
     _build_compare_parser,
     _build_har_import_parser,
     _build_openapi_import_parser,
     _build_parser,
     _build_summary_parser,
+    _header_arg,
     _parse_and_validate_args,
     _run_har_import,
     main,
-    parse_header,
 )
 
 
@@ -49,21 +50,24 @@ def _parse(cli_args: list[str]):
 
 
 # ---------------------------------------------------------------------------
-# parse_header edge case
+# -H converter
 # ---------------------------------------------------------------------------
 
 
-class TestParseHeader:
+class TestHeaderArg:
     def test_valid_header(self):
-        name, value = parse_header("Content-Type: application/json")
-        assert name == "Content-Type"
-        assert value == "application/json"
+        assert _header_arg("Content-Type: application/json") == [
+            ("Content-Type", "application/json")
+        ]
+
+    def test_value_with_colon(self):
+        assert _header_arg("X-Custom: val:with:colons") == [("X-Custom", "val:with:colons")]
 
     def test_header_no_colon_raises(self):
         import argparse
 
         with pytest.raises(argparse.ArgumentTypeError, match="Invalid header"):
-            parse_header("InvalidHeaderNoColon")
+            _header_arg("InvalidHeaderNoColon")
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +403,7 @@ class TestScenarioValidation:
             os.unlink(path)
 
     def test_scenario_default_duration(self):
-        """Line 755: scenario mode defaults to 10s when no duration/count."""
+        """Scenario mode runs for the default duration without -d and -n."""
         scenario_data = {
             "base_url": "http://localhost:8080",
             "steps": [{"path": "/api/test"}],
@@ -409,7 +413,7 @@ class TestScenarioValidation:
             path = f.name
         try:
             config, _ = _parse(["--scenario", path])
-            assert config.duration == 10.0
+            assert config.duration == DEFAULT_DURATION
         finally:
             os.unlink(path)
 

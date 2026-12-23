@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp import connector as aiohttp_connector
 
-from pywrkr.config import LatencyBreakdown, WorkerStats
+from pywrkr.config import LATENCY_PHASES, LatencyBreakdown, WorkerStats
 from pywrkr.credential_names import is_credential_name
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 from pywrkr.redirects import (
@@ -64,9 +64,6 @@ HTTP2_INSTALL_HINT = "pip install 'pywrkr[http2]'"
 HTTP_1_1 = "1.1"
 HTTP_2 = "2"
 HTTP_UNKNOWN = "unknown"
-
-#: Every phase the aiohttp trace hooks can measure.
-ALL_PHASES = ("dns", "connect", "tls", "ttfb", "transfer", "total")
 
 #: What the httpx backend can measure: it has no hooks for the connection
 #: phases, so those are reported as unavailable rather than as zero.
@@ -104,23 +101,6 @@ class BackendResponse:
     body: bytes
     headers: Mapping[str, str]
     http_version: str
-
-
-def header_value(headers: Mapping[str, str], name: str) -> "str | None":
-    """One header's value, whatever the case of its name (HTTP names are case-insensitive).
-
-    aiohttp hands over a case-insensitive mapping; the httpx backend copies its
-    headers into a plain dict whose keys are lower-case (and HTTP/2 mandates
-    lower-case). A plain ``.get("Content-Encoding")`` therefore misses every
-    HTTP/2 response, so callers go through here (#450).
-    """
-    if type(headers) is dict:
-        wanted = name.lower()
-        for key, value in headers.items():
-            if key.lower() == wanted:
-                return value
-        return None
-    return headers.get(name)
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +163,7 @@ class Backend(ABC):
 
     name: str = BACKEND_AIOHTTP
     #: Phases this backend can actually measure.
-    phases: tuple[str, ...] = ALL_PHASES
+    phases: tuple[str, ...] = LATENCY_PHASES
     #: Exception types the worker loop should treat as request failures.
     transport_errors: tuple[type[BaseException], ...] = ()
 
@@ -594,7 +574,7 @@ def finalize_breakdown(stats: WorkerStats, ctx: dict, read_body: bool) -> None:
     # phase to report -- saying 0.0 would drag the fleet average down with a
     # measurement that never happened.
     transfer = end - headers_end if read_body else 0.0
-    available = ALL_PHASES if read_body else tuple(p for p in ALL_PHASES if p != "transfer")
+    available = LATENCY_PHASES if read_body else tuple(p for p in LATENCY_PHASES if p != "transfer")
 
     stats.breakdowns.append(
         LatencyBreakdown(
@@ -731,7 +711,7 @@ class AiohttpBackend(Backend):
     """The default backend: HTTP/1.1 with full phase-level tracing."""
 
     name = BACKEND_AIOHTTP
-    phases = ALL_PHASES
+    phases = LATENCY_PHASES
     # ValueError is aiohttp's answer to an unsendable request -- a control
     # character in a header, most often. It belongs here so one bad request is
     # one counted error rather than a dead virtual user.

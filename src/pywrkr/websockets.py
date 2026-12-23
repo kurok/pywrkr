@@ -41,6 +41,7 @@ import aiohttp
 
 from pywrkr.backends import create_redirect_refusal_trace
 from pywrkr.config import (
+    DEFAULT_WS_CLOSE_TIMEOUT,
     WS_SCHEMES,
     BenchmarkConfig,
     Interrupt,
@@ -85,9 +86,6 @@ __all__ = [
 #: Handshake status recorded on a successful upgrade, so ``status_codes`` in the
 #: results says something true rather than being empty.
 _SWITCHING_PROTOCOLS = 101
-
-#: How long to wait for the peer's close frame before dropping the transport.
-DEFAULT_CLOSE_TIMEOUT = 5.0
 
 
 def is_websocket_url(url: str) -> bool:
@@ -933,8 +931,8 @@ async def execute_ws_step(
     finally:
         shutdown.set()
         try:
-            await _close_socket(ws, ws_stats, DEFAULT_CLOSE_TIMEOUT)
-            await _drain_reader(reader, DEFAULT_CLOSE_TIMEOUT)
+            await _close_socket(ws, ws_stats, DEFAULT_WS_CLOSE_TIMEOUT)
+            await _drain_reader(reader, DEFAULT_WS_CLOSE_TIMEOUT)
         except asyncio.CancelledError:
             if outcome is None:
                 raise

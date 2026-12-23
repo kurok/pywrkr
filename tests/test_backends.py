@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pywrkr
 from pywrkr.backends import (
-    ALL_PHASES,
     HTTP2_INSTALL_HINT,
     HTTPX_PHASES,
     AiohttpBackend,
@@ -30,7 +29,7 @@ from pywrkr.backends import (
     normalize_http_version,
     target_is_ip_literal,
 )
-from pywrkr.config import LatencyBreakdown
+from pywrkr.config import LATENCY_PHASES, LatencyBreakdown
 from pywrkr.main import _build_parser, _parse_and_validate_args
 
 HTTP2_READY = http2_available()
@@ -119,7 +118,7 @@ class TestCreateBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(backend.aclose)
         self.assertIsInstance(backend, AiohttpBackend)
         self.assertEqual(backend.name, "aiohttp")
-        self.assertEqual(backend.phases, ALL_PHASES)
+        self.assertEqual(backend.phases, LATENCY_PHASES)
         self.assertIn("HTTP/1.1", backend.describe)
 
     async def test_connector_limit_is_the_pool_limit(self):

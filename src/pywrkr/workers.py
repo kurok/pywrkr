@@ -24,7 +24,7 @@ import aiohttp
 import yarl  # installed with aiohttp, which depends on it; the parser ws_connect uses
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
-from pywrkr.backends import Backend, BackendSession, create_backend, header_value
+from pywrkr.backends import Backend, BackendSession, create_backend
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
     _MAX_STEP_NAMES,  # noqa: F401 -- still importable from here
@@ -78,6 +78,7 @@ from pywrkr.templating import (
     TemplateError,
     TemplateFunctions,
     apply_extractors,
+    find_header,
     substitute,
     substitute_structure,
 )
@@ -523,7 +524,6 @@ class _RequestResult:
     __slots__ = (
         "latency",
         "status",
-        "data_len",
         "error_name",
         "cancelled",
         "body",
@@ -534,7 +534,6 @@ class _RequestResult:
     def __init__(self) -> None:
         self.latency: float = 0.0
         self.status: int = 0
-        self.data_len: int = 0
         self.error_name: str | None = None
         self.cancelled: bool = False
         # Response payload/headers, retained only when capture_response is set
@@ -622,7 +621,6 @@ async def _execute_request(
     url: str,
     headers: dict[str, str],
     body: bytes | None,
-    ssl_verify: bool,
     timeout: float,
     stats: WorkerStats,
     config: BenchmarkConfig,
@@ -668,7 +666,6 @@ async def _execute_request(
             tail.answered(number, latency)
         result.latency = latency
         result.status = resp.status
-        result.data_len = len(data)
         if capture_response:
             result.body = data
             result.headers = dict(resp.headers)
@@ -684,14 +681,14 @@ async def _execute_request(
             # "identity" is the absence of an encoding. The value is the
             # target's text: only a plain coding is kept (#501).
             encoding = normalize_content_encoding(
-                header_value(resp.headers, "Content-Encoding") or ""
+                find_header(resp.headers, "Content-Encoding") or ""
             )
             if encoding is not None:
                 count_content_encoding(stats.content_encodings, encoding)
             # The wire length, when the response states it. A chunked response
             # states nothing, and aiohttp counts the decoded bytes we already
             # have, so those are left out of the sum and counted separately.
-            declared_wire = header_value(resp.headers, "Content-Length")
+            declared_wire = find_header(resp.headers, "Content-Length")
             if declared_wire is not None:
                 try:
                     stats.total_wire_bytes += int(declared_wire)
@@ -716,7 +713,7 @@ async def _execute_request(
         # size -- comparing them would flag every compressed response as an
         # error. We therefore compare declared values for consistency only.
         if config.verify_content_length:
-            cl = header_value(resp.headers, "Content-Length")
+            cl = find_header(resp.headers, "Content-Length")
             if cl is not None:
                 try:
                     declared = int(cl)
@@ -984,7 +981,6 @@ async def _send_to_url(
             make_url(config.url, config.random_param),
             req_headers,
             config.body,
-            config.ssl_config.verify,
             timeout,
             stats,
             config,
@@ -1533,7 +1529,6 @@ async def scenario_worker(
                         request_url,
                         req_headers,
                         body,
-                        config.ssl_config.verify,
                         client_timeout,
                         stats,
                         config,

@@ -109,6 +109,24 @@ def test_the_wait_still_ends_at_its_limit(caplog):
     assert "timed out after 1.2s waiting for workers (0/2 connected)" in caplog.text
 
 
+def test_a_worker_that_does_not_close_cannot_hold_the_master_after_the_wait(caplog):
+    async def never_closed(self):
+        await asyncio.Event().wait()
+
+    async def scenario():
+        master, port = await _master(expect=2, wait=0.5)
+        _, idle = await asyncio.open_connection("127.0.0.1", port)
+        with (
+            patch.object(distributed, "_CLOSE_TIMEOUT_SECONDS", 0.1),
+            patch.object(asyncio.StreamWriter, "wait_closed", never_closed),
+        ):
+            assert await asyncio.wait_for(master, 10) is None
+        idle.close()
+
+    asyncio.run(scenario())
+    assert "waiting for workers (1/2 connected)" in caplog.text
+
+
 def test_a_surplus_worker_is_rejected_after_the_handshake(caplog):
     """Three workers in the handshake at once; only two places."""
 

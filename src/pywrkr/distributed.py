@@ -987,9 +987,8 @@ def _field_sequence(data: dict, key: str) -> list:
 _MAX_WIRE_NUMBER = 2**53
 
 
-def _non_negative(key: str, value: object, field: str = "") -> float:
-    """*value* as a finite, non-negative number, or a ValueError naming the field."""
-    name = f"{field}[{key!r}]" if field else key
+def _wire_number(name: str, value: object) -> float:
+    """*value* as a finite number of a size a float counts exactly, or a ValueError."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a number, got {type(value).__name__}")
     # isfinite() raises OverflowError on a huge int, so only a float goes to it.
@@ -997,23 +996,16 @@ def _non_negative(key: str, value: object, field: str = "") -> float:
         raise ValueError(f"{name} must be a finite number, got {value}")
     if abs(value) > _MAX_WIRE_NUMBER:
         raise ValueError(f"{name} is out of range")
-    if value < 0:
-        raise ValueError(f"{name} must not be negative, got {value}")
     return value
 
 
-def _field_number(data: dict, key: str, default: float = 0) -> float:
-    """The number at *key*, or a clear ValueError naming the field."""
-    value = data.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{key} must be a number, got {type(value).__name__}")
-    # isfinite() raises OverflowError on a huge int, so only a float goes to it.
-    if isinstance(value, float) and not math.isfinite(value):
-        # int(inf) is an OverflowError, which the caller does not expect.
-        raise ValueError(f"{key} must be a finite number, got {value}")
-    if abs(value) > _MAX_WIRE_NUMBER:
-        raise ValueError(f"{key} is out of range")
-    return value
+def _non_negative(key: str, value: object, field: str = "") -> float:
+    """*value* as a :func:`_wire_number` that is not negative; the error names the field."""
+    name = f"{field}[{key!r}]" if field else key
+    number = _wire_number(name, value)
+    if number < 0:
+        raise ValueError(f"{name} must not be negative, got {number}")
+    return number
 
 
 def _sample_list(
@@ -1256,7 +1248,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.template_errors = int(_non_negative("template_errors", data.get("template_errors", 0)))
     ws.crashed_workers = int(_non_negative("crashed_workers", data.get("crashed_workers", 0)))
     if data.get("rate_span") is not None:
-        span = _field_number(data, "rate_span")
+        span = _wire_number("rate_span", data["rate_span"])
         if span <= 0:
             raise ValueError(f"rate_span must be greater than 0, got {span}")
         ws.rate_span = float(span)
@@ -1316,9 +1308,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
             or not math.isfinite(stamp)
         ):
             raise ValueError(f"rps_timeline time must be a finite number, got {stamp!r:.100}")
-        if _non_negative("count", count, "rps_timeline") > _MAX_WIRE_NUMBER:
-            raise ValueError(f"rps_timeline count is too large, got {count!r:.100}")
-        timeline.append((stamp, count))
+        timeline.append((stamp, _non_negative("count", count, "rps_timeline")))
     if max_span is not None and timeline:
         span = max(t for t, _ in timeline) - min(t for t, _ in timeline)
         if span > max_span:
@@ -1708,8 +1698,6 @@ class _MasterExporter:
         self._start = start
         self._task: "asyncio.Task | None" = None
         self._stop = asyncio.Event()
-        self.exported = 0
-        self.failed = 0
         self._push_log = PushFailureLog()
 
     def export_errors(self) -> list[dict[str, str]]:
@@ -1732,12 +1720,11 @@ class _MasterExporter:
             await self._export_safely(asyncio.get_running_loop().time(), final=False)
 
     async def _export_safely(self, now: float, final: bool) -> None:
-        """One export; a failure is logged and counted, never raised."""
+        """One export; a failure is logged, never raised."""
         try:
             await self._export(now, final=final)
         except Exception as exc:
             logger.warning("Master: streaming export interval failed: %s", _peer_repr(exc, 200))
-            self.failed += 1
 
     async def aclose(self, now: float) -> None:
         """Emit a final cluster snapshot and stop.
@@ -1779,11 +1766,8 @@ class _MasterExporter:
         tags["workers_reporting"] = str(self._aggregator.reporting - len(stale))
         # In a thread: the push is synchronous HTTP (up to ~20s against a dead
         # OTel collector), and this loop is also servicing the workers.
-        ok = await asyncio.to_thread(push_results, results, tags, self._config, self._push_log)
-        if ok:
-            self.exported += 1
-        else:
-            self.failed += 1
+        # A failed push is logged there and recorded in the push log.
+        await asyncio.to_thread(push_results, results, tags, self._config, self._push_log)
 
 
 def _queue_msg(writer: asyncio.StreamWriter, obj: dict) -> None:
@@ -2208,11 +2192,11 @@ async def run_master(
             # open. Port scanners do this routinely.
             logger.warning("Master: connection lost during auth with %s: %s", peer, e)
             return False
-        if not isinstance(msg, dict) or msg.get("type") != "auth":
+        if msg.get("type") != "auth":
             logger.warning(
                 "Master: unexpected auth message from %s (type %s)",
                 peer,
-                _peer_repr(msg.get("type") if isinstance(msg, dict) else type(msg).__name__),
+                _peer_repr(msg.get("type")),
             )
             return False
         if msg.get("v") != _AUTH_VERSION:
@@ -2358,11 +2342,7 @@ async def run_master(
                 expect_workers,
             )
             for _, w in worker_connections:
-                w.close()
-                # A worker that died may have reset the connection already;
-                # closing it must not turn a clean exit 1 into a traceback.
-                with contextlib.suppress(OSError, ConnectionError):
-                    await w.wait_closed()
+                await _close_peer(w)
             return None
 
         # Snapshot the first expect_workers connections and stop accepting more
@@ -2952,14 +2932,10 @@ async def run_worker_node(
             except (ConnectionError, OSError) as e:
                 logger.error("Worker: connection lost while waiting for the auth challenge: %s", e)
                 return 1
-            if not isinstance(challenge, dict) or challenge.get("type") != "challenge":
+            if challenge.get("type") != "challenge":
                 logger.error(
                     "Worker: expected auth challenge, got %s",
-                    _peer_repr(
-                        challenge.get("type")
-                        if isinstance(challenge, dict)
-                        else type(challenge).__name__
-                    ),
+                    _peer_repr(challenge.get("type")),
                 )
                 return 1
             if challenge.get("v") != _AUTH_VERSION:
@@ -3007,12 +2983,10 @@ async def run_worker_node(
             except (ConnectionError, OSError) as e:
                 logger.error("Worker: connection lost while authenticating the master: %s", e)
                 return 1
-            if not isinstance(proof, dict) or proof.get("type") != "auth_ok":
+            if proof.get("type") != "auth_ok":
                 logger.error(
                     "Worker: master did not prove the shared secret (got %s); refusing to run",
-                    _peer_repr(
-                        proof.get("type") if isinstance(proof, dict) else type(proof).__name__
-                    ),
+                    _peer_repr(proof.get("type")),
                 )
                 return 1
             expected_proof = _auth_mac(worker_secret, b"master", master_nonce, worker_nonce)
