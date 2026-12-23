@@ -128,7 +128,7 @@ In a distributed run, give the master and the workers the same version. An earli
 | `--rate` | Limits steps per second across all users. Think time is added on top. |
 | `--timeout` | Applies to each step. |
 | `-R` | Adds the cache-buster parameter to every HTTP step. |
-| `-l` | Compares `Content-Length` across all of a user's steps, so steps with different response sizes count as errors. |
+| `-l` | Compares the `Content-Length` of each step with the first response of the same step (method and path), for all users together. Mismatches are counted in `content_length_errors`, not in `total_errors`. |
 | `--autofind` | Refused together with `--scenario`. Autofind sends plain `GET` requests to the URL. |
 
 Redirects are not followed unless you pass `--follow-redirects`.

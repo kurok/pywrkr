@@ -307,7 +307,7 @@ These keys are in every single-run file and in every `--url-file` endpoint entry
 | `total_wire_bytes` | int | Sum of declared `Content-Length` values |
 | `wire_bytes_responses` | int | Responses that the sum covers |
 | `encoding_unknown_responses` | int | Responses from a worker that does not report encodings |
-| `content_length_errors` | int | `-l` / `--verify-length` mismatches |
+| `content_length_errors` | int | `-l` / `--verify-length` mismatches. Not part of `total_errors` |
 | `redirect_headers_withheld` | int | Redirects to another origin followed without your headers |
 | `extract_failures` | int | Scenario `extract` rules that found no value |
 | `template_errors` | int | Scenario steps that could not be rendered |
@@ -491,7 +491,8 @@ See [ci.md](ci.md) for the commands and their exit codes.
 | `AssertStatus: ...`, `AssertMaxLatency: ...`, `AssertHeader: ...`, `AssertBody: ...`, `AssertBodyRegex: ...`, `AssertJson: ...` | Failed scenario assertion |
 | `ExtractFailure: ...`, `TemplateError: ...`, `HeaderInjection: ...`, `StepPathError` | Scenario step that could not extract a value or could not be sent |
 | `WSHandshake <status>`, `WSTimeout`, `WsExpect: ...` | Scenario `ws:` step |
-| `ws_handshake_<status>`, `ws_handshake_timeout`, `ws_reply_timeout`, `ws_transport_error`, `ws_closed_by_peer`, `ws_send_<exception>` | `ws://` and `wss://` runs |
+| `ws_handshake_<status>`, `ws_handshake_timeout`, `ws_transport_error`, `ws_closed_by_peer` | `ws://` and `wss://` runs, and scenario `ws:` steps |
+| `ws_reply_timeout`, `ws_send_<exception>` | `ws://` and `wss://` runs |
 | `[other errors]` | Everything after the first 1,000 distinct keys |
 
 One request that breaks several assertions adds one key per rule but counts as one error. The sum

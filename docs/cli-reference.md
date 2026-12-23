@@ -120,7 +120,7 @@ See [Protocols](protocols.md).
 | `--http2` | off | Needs the `http2` extra. Over `http://` it uses HTTP/2 with prior knowledge (h2c). Refused when `PYWRKR_DENY_PRIVATE_TARGETS` is on |
 | `--follow-redirects` | off | Follow 3xx responses instead of measuring them. Custom headers are not sent to another scheme, host or port |
 | `--no-read-body` | off | Release the connection without reading the body. Latency then excludes the body transfer, and the byte count includes only what was read |
-| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one of the same target. A distributed run uses one reference for all workers |
+| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one of the same target, or of the same step in a scenario. They are not counted as errors of the run. A distributed run uses one reference for all workers |
 
 ### TLS
 
@@ -159,7 +159,7 @@ See [CI](ci.md).
 |---|---|---|
 | `--threshold`, `--th` | none | Expression such as `'p95 < 300ms'` or `'step:login p95 < 200ms'`, repeatable. Exit `2` on a breach. A `step:` rule needs `--scenario` |
 | `--baseline` | none | Earlier `--json` file, or a glob whose runs are averaged. With `--url-file`: one file saved by a `--url-file` run, no glob |
-| `--save-baseline` | none | Write this run's results for a later `--baseline`. Skipped when the run was interrupted or failed |
+| `--save-baseline` | none | Write this run's results for a later `--baseline`. Skipped when the run was interrupted or failed, or an output file could not be written. See [the save rules](ci.md#when-the-save-is-skipped) |
 | `--fail-on` | none | Regression rule such as `'p95 > +10%'`, repeatable. Needs `--baseline`. Exit `3` when it fires or cannot be evaluated |
 | `--strict-config` | off | Exit `1` instead of warning when the baseline used a different load shape. Needs `--baseline` |
 | `--compare-format` | `table` | `table`, `markdown`, `json` |

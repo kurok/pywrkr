@@ -121,6 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** `-t`/`--threads`, which never changed the load, no longer makes `--strict-config` fail or adds a config warning when two runs use different values. Each connection of a scenario run without `-u` now has its own user number in the log, and the help says that the option has no effect. (#726)
 - The bars of the response time distribution in the HTML report have labels with enough decimals to tell them apart, and a tooltip with the range that the bar covers. The terminal histogram also uses more decimals when latencies above a second, or very close together, gave equal ranges. (#743)
 - **Behaviour change:** a plain `-c` run keeps the server's cookies when the target is an IP address, as it already did for a host name, with `-u` and with `--http2`. Before, every request to `http://127.0.0.1/` started a new session; `--no-session-cookies` gives the old behaviour. (#733)
+- The documentation now describes the current behaviour in four places: `==` in a threshold compares the exact value, `-l` in a scenario compares each step with itself, a scenario `ws:` step can fail with `ws_closed_by_peer`, and a `--url-file` baseline is not saved when an output file cannot be written. (#745)
 
 ### Security
 
