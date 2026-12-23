@@ -218,6 +218,8 @@ def parse_har(path: str) -> list[HarEntry]:
         data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in HAR file: {e}")
+    except RecursionError:
+        raise ValueError("Invalid HAR file: it is nested too deeply") from None
 
     if not isinstance(data, dict) or "log" not in data:
         raise ValueError("Invalid HAR file: missing 'log' key")
@@ -245,9 +247,16 @@ def parse_har(path: str) -> list[HarEntry]:
         url = request.get("url", "")
         if not url or not isinstance(url, str):
             continue
+        try:
+            urlsplit(url).port  # noqa: B018 - reading it checks the port
+        except ValueError as exc:
+            # The address is not quoted: without its parts it cannot be redacted.
+            logger.warning("Skipping a recorded URL that cannot be a target: %s", safe_text(exc))
+            continue
 
-        method = _text(request.get("method", "GET")).upper()
-        if not _HTTP_TOKEN.fullmatch(method):
+        raw_method = request.get("method", "GET")
+        method = _text(raw_method).upper()
+        if not isinstance(raw_method, str) or not _HTTP_TOKEN.fullmatch(method):
             logger.warning(
                 "Skipping HAR entry with an invalid HTTP method: %s",
                 safe_text(method, max_length=64),
@@ -325,7 +334,7 @@ def parse_har(path: str) -> list[HarEntry]:
         raw_status = response.get("status", 0)
         try:
             status = int(raw_status)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             status = 0
 
         # Timing.
@@ -340,7 +349,7 @@ def parse_har(path: str) -> list[HarEntry]:
         raw_time = entry.get("time", 0.0)
         try:
             time_ms = float(raw_time)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             time_ms = 0.0
 
         raw_started = entry.get("startedDateTime", "")
@@ -1227,6 +1236,8 @@ def convert_har(
         config = HarImportConfig()
 
     entries = parse_har(har_path)
+    if not entries:
+        raise ValueError("The HAR file has no usable request")
     filtered, unsupported, had_http = _filter_entries(entries, config)
     skipped = ""
     if unsupported:
