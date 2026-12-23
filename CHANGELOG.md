@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket runs: a handshake without an answer when the run ended kept the run waiting for up to `--timeout`, and a socket that opened after the end was counted. Such a handshake is now abandoned and reported as `unfinished`. A run in which no socket opened for that reason exits 1. A second Ctrl-C also stops waiting for close frames. (#667)
 - Averaging a baseline glob rounded the mean, so a change exactly at a `--fail-on` limit could count as a regression although the same single baseline passed. Rules now use the exact mean. (#671)
 - The documentation now says that the `error_rate` of a baseline glob is total errors over total requests, for the run and for each step. The rate is also exact now: a change exactly at a `--fail-on` limit, such as from 2/3% to 5/3% with `+1`, no longer counts as a regression. (#673)
+- Scenarios with more than 500 step names: a failed request could be counted twice, once under `[other steps]` and once under its own name, so a `--threshold` on that step could pass. Requests, errors and latencies of an attempt now always share one name. (#674)
 
 ## [6.0.0] - 2026-12-22
 

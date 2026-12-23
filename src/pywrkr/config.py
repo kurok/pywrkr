@@ -940,6 +940,8 @@ def step_sample_capacity(steps: int) -> int:
 
 
 _MAX_STEP_NAMES = 500
+#: The step that holds the attempts of every name after those.
+_OTHER_STEPS = "[other steps]"
 
 # A coding is a token; one header may list a few. Anything else is the
 # target's text, not ours to print, so it is counted as "other" (#501).
@@ -1020,8 +1022,7 @@ def _length_errors_between_nodes(all_stats: "list[WorkerStats]") -> int:
 def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     """Merge a list of WorkerStats into one aggregated WorkerStats.
 
-    Step latencies are capped at _MAX_STEP_NAMES unique keys to prevent
-    unbounded memory growth from dynamic step names, and their samples at
+    Steps are capped by :meth:`WorkerStats.step_key`, and their samples at
     :func:`step_sample_capacity` per step.
     """
     merged = WorkerStats()
@@ -1049,18 +1050,12 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.encoding_unknown_responses += ws.encoding_unknown_responses
         merged.total_wire_bytes += ws.total_wire_bytes
         merged.wire_bytes_responses += ws.wire_bytes_responses
-        for k, v in ws.step_latencies.items():
-            if k not in step_samplers and len(step_samplers) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            step_samplers.setdefault(k, []).append(v)
-        for k, count in ws.step_errors.items():
-            if k not in merged.step_errors and len(merged.step_errors) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            merged.step_errors[k] += count
         for k, count in ws.step_requests.items():
-            if k not in merged.step_requests and len(merged.step_requests) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            merged.step_requests[k] += count
+            merged.step_requests[merged.step_key(k)] += count
+        for k, v in ws.step_latencies.items():
+            step_samplers.setdefault(merged.step_key(k), []).append(v)
+        for k, count in ws.step_errors.items():
+            merged.step_errors[merged.step_key(k)] += count
     merged.content_length_errors += _length_errors_between_nodes(all_stats)
     merged.rps_timeline = bound_timeline(merged.rps_timeline)
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
@@ -1307,6 +1302,8 @@ class WorkerStats:
     # template error) has errors but no sample, so neither samples nor errors
     # can stand in for the attempt count that rates are taken over.
     step_requests: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # The names that have a row of their own; see step_key.
+    _step_names: set[str] = field(default_factory=set, repr=False, compare=False)
     breakdowns: ReservoirSampler = field(
         default_factory=lambda: BreakdownSampler(DEFAULT_RESERVOIR_SIZE)
     )
@@ -1318,6 +1315,20 @@ class WorkerStats:
     # every downstream consumer (JSON, HTML, compare, exporters) reaches WS
     # metrics through the same WorkerStats it already handles.
     ws: "WsStats | None" = None
+
+    def step_key(self, name: str) -> str:
+        """The key of step *name* in every ``step_*`` map.
+
+        The first ``_MAX_STEP_NAMES`` names keep their own, and all later ones
+        share ``[other steps]``, so dynamic names cannot grow the maps without
+        bound. One decision for all maps: a map of its own size each would file
+        the request and the error of one attempt under two names (#674).
+        """
+        if name not in self._step_names and name != _OTHER_STEPS:
+            if len(self._step_names) >= _MAX_STEP_NAMES:
+                return _OTHER_STEPS
+            self._step_names.add(name)
+        return name
 
     def record_latency(self, latency: float) -> None:
         """Add one latency to the run and, when a streaming export runs, to its interval."""
