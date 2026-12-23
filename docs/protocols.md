@@ -159,8 +159,10 @@ before `-d`.
   `--traffic-profile`, `--http2`, `--latency-breakdown`, `--autofind`, `--url-file`, `--scenario`
   and `--master`.
 - `--export-interval` and `--live` are rejected. Metrics are exported once, at the end.
-- `-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
-  `--no-read-body` have no effect, so a value other than the default is rejected.
+- `-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive` and `--no-read-body` have no
+  effect, so a value other than the default is rejected.
+- Each socket keeps its own cookies. A cookie that the server sets in a handshake is sent again when
+  that socket reconnects. `--no-session-cookies` ignores `Set-Cookie`.
 - A `--ws-*` option on an HTTP target is rejected, unless it repeats the default value.
 - `--follow-redirects` follows a redirected handshake. See [Redirects](#redirects). The `Location`
   must be an `http://` or `https://` URL, or a relative one. A `ws://` or `wss://` `Location` fails

@@ -1653,7 +1653,7 @@ _OPTION_MODES: dict[str, frozenset[_Mode]] = {
     "post_file": _HTTP_LOAD,
     "basic_auth": _LOAD,
     "cookies": _HTTP_LOAD,
-    "session_cookies": _HTTP_LOAD,
+    "session_cookies": _LOAD,
     "follow_redirects": _LOAD,
     "http2": _HTTP_LOAD,
     "keepalive": _HTTP,
@@ -1717,7 +1717,6 @@ _WS_NO_EFFECT = frozenset(
         "think_time",
         "think_jitter",
         "keepalive",
-        "session_cookies",
         "no_read_body",
         "verbosity",
     }

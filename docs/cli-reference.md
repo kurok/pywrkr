@@ -103,7 +103,7 @@ It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every 
 | `-p`, `--post-file` | none | File with the request body. Wins over `-b` |
 | `-A`, `--basic-auth` | none | `user:pass`. The password may be empty (`user:`). `@FILE` reads one line |
 | `-C`, `--cookie` | none | `name=value`, repeatable, sent on every request. `@FILE` reads one cookie per line |
-| `--no-session-cookies` | off | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar, and in a `-c` run without `-u` each connection does |
+| `--no-session-cookies` | off | Ignore `Set-Cookie`. By default each virtual user keeps its own cookie jar, and in a `-c` run without `-u` each connection does, also on a `ws://` target |
 | `-R`, `--random-param` | off | Add a unique `_cb=<uuid>` query parameter to each request, to bypass caches |
 
 In a `--scenario` run the method and body come from each step, so `-m`, `-b` and `-p` have no effect.
@@ -241,8 +241,8 @@ A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-
 a redirected one.
 
 It also rejects `--export-interval` and `--live`, because metrics are exported once, at the end.
-`-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
-`--no-read-body` have no effect, so a value other than the default is rejected.
+`-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive` and `--no-read-body` have no effect,
+so a value other than the default is rejected.
 
 On an HTTP target, every `--ws-*` option is an error, unless it repeats the default value.
 
