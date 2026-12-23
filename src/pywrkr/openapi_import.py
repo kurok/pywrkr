@@ -597,7 +597,7 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
     if not isinstance(content, dict):
         return None, None
     for media_type, media in content.items():
-        if "json" not in media_type:
+        if "json" not in media_type.lower():  # case-insensitive, RFC 9110 8.3.1
             continue
         if not isinstance(media, dict):
             continue
