@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-23
+
+A reliability release: results, thresholds and exit codes are right in many cases where a run could pass without its check or fail by chance, distributed runs keep the load and the statistics of a single run, and input that cannot work is refused before the first request.
+
+Check before upgrading: many entries are marked **Behaviour change**. The ones most likely to need an edit:
+
+- Scenario files with an unknown key are refused with exit code 64, as are options that the chosen mode does not use, and a `--live` with `--master`.
+- Gates can fail that passed before: a failed `extract` rule counts in the `error_rate` of its step, `-n 1 --rate` runs are judged against their rate, and `==` in a threshold is exact.
+- In the GitHub Action, `fail-on` without a `baseline` is a usage error.
+- In Python, `pywrkr.run()` raises `ValueError` for combinations that the command line refuses, and `Result.exit_code` is 1 below the `fail_on_rate` floor.
+- Baselines of `wss:` steps, step percentiles above 10,000 requests and p99.9 can differ. Record them again.
+- The multi-region Terraform stack no longer has the variable `confirm_production`.
+
 ### Fixed
 
 - A scenario `ws:` step that was still waiting when the run ended was not counted, so a run against a dead feed could pass. It now has the time limit of an HTTP step and counts as a request and an error. **Behaviour change:** `--timeout` now limits the handshake, the send and the wait for the expected message together, not each one. (#693)

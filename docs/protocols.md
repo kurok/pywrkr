@@ -234,7 +234,7 @@ nothing was measured. Times are in seconds.
 |-----|---------|
 | `latency_metric` | `rtt`, `handshake` or `step` |
 | `primary_metric` | `messages`, `connections` or `steps` |
-| `connections` | `opened`, `failed`, `dropped`, `reconnects`, `peak_concurrent` |
+| `connections` | `opened`, `failed`, `dropped`, `unfinished` (handshakes without an answer when the run ended), `reconnects`, `peak_concurrent` |
 | `messages` | `sent`, `received`, `sent_per_sec`, `received_per_sec`, `bytes_sent`, `bytes_received`, `reply_timeouts`, `unexpected_replies` |
 | `handshake`, `rtt` | `count`, `min`, `max`, `mean`, `percentiles` (`p50`, `p75`, `p90`, `p95`, `p99`) |
 | `close` | `frames_sent`, `unacknowledged` (no close frame came back), `codes` (count per close code) |
