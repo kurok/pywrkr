@@ -5517,7 +5517,7 @@ class TestConnectionPoolStrategy(AioHTTPTestCase):
             with patch("sys.stdout", new_callable=StringIO):
                 stats, _ = await pywrkr.run_benchmark(config)
 
-        # Should create exactly 1 connector, not 4 (one per thread group)
+        # Should create exactly 1 connector, whatever threads says
         self.assertEqual(len(created_connectors), 1)
         # The single connector should have limit equal to total connections
         self.assertEqual(created_connectors[0], 8)

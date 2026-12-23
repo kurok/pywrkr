@@ -28,9 +28,9 @@ _FIELD_NAMES: Mapping[str, str] = {}
 def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:
     """Refuse load settings that cannot work, alone or together.
 
-    Without this, ``duration=0`` never ends, ``threads=0`` divides by zero,
-    ``connections=0`` returns an empty run that counts as passed, and a ramp
-    longer than the run never reaches its users.
+    Without this, ``duration=0`` never ends, ``connections=0`` returns an empty
+    run that counts as passed, and a ramp longer than the run never reaches its
+    users.
 
     Raises:
         ValueError: A value is out of range, or two options do not fit.

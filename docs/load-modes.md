@@ -22,7 +22,7 @@ targets, see [protocols](protocols.md). For multi-step flows, see [scenarios](sc
 | `-c`, `--connections` | 10 | Concurrent connections. Without `-u`, also the number of concurrent request loops |
 | `-d`, `--duration` | 10 | Length of the run in seconds (decimals allowed) |
 | `-n`, `--num-requests` | none | Total number of requests |
-| `-t`, `--threads` | 4 | Number of worker groups. pywrkr is a single asyncio process, and all groups share one connection pool, so this does not change the load |
+| `-t`, `--threads` | 4 | No effect; accepted so that wrk-style command lines work. pywrkr is a single asyncio process, so set the load with `-c` or `-u` |
 | `--timeout` | 30 | Timeout per request in seconds |
 
 `-c`, `-t` and `-n` must be at least 1. `-d` and `--timeout` must be greater than 0.

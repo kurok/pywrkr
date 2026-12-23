@@ -20,7 +20,6 @@ COMPARED = {
     "connections": (PLAIN, 3),
     "duration": (PLAIN, 3.0),
     "num_requests": (PLAIN, 100),
-    "threads": (PLAIN, 1),
     "timeout_sec": (PLAIN, 1.0),
     "keepalive": (PLAIN, False),
     "http2": (PLAIN, True),
@@ -45,6 +44,8 @@ NOT_COMPARED = {
     *("verbosity", "csv_output", "html_output", "json_output", "live_dashboard", "html_report"),
     *("latency_breakdown", "_quiet", "tags", "otel_endpoint", "prom_remote_write"),
     "export_interval",
+    # Has no effect on the load (#726).
+    "threads",
     # Set by a distributed master for its workers; the cluster's rate is compared.
     *("rate_nodes", "rate_shard"),
 }

@@ -867,6 +867,7 @@ def average_results(runs: Sequence[dict]) -> dict:
 # ---------------------------------------------------------------------------
 
 #: Config-snapshot fields that must match for a comparison to mean anything.
+#: ``threads`` is recorded but not listed: it does not change the load.
 _CONFIG_FIELDS = (
     "mode",
     "connections",
@@ -883,7 +884,6 @@ _CONFIG_FIELDS = (
     # Load shape recorded since #359. Older files lack these and are skipped
     # (see config_differences), so existing baselines still compare cleanly.
     "keep_alive",
-    "threads",
     "timeout_sec",
     # Recorded since #722; older files lack these too.
     "rate_ramp",
@@ -896,9 +896,7 @@ _CONFIG_FIELDS = (
 )
 
 #: Fields whose null means "does not apply to this mode", not a value to compare.
-_MODE_FIELDS = frozenset(
-    {"threads", "ramp_up", "think_time", "think_time_jitter", "message_interval"}
-)
+_MODE_FIELDS = frozenset({"ramp_up", "think_time", "think_time_jitter", "message_interval"})
 
 
 def _config_field_differences(baseline: dict, current: dict) -> "list[tuple[str, Any, Any]]":

@@ -1407,7 +1407,7 @@ class BenchmarkConfig:
     connections: int = DEFAULT_CONNECTIONS
     duration: float | None = DEFAULT_DURATION
     num_requests: int | None = None  # ab-style -n mode
-    threads: int = DEFAULT_THREADS
+    threads: int = DEFAULT_THREADS  # no effect; kept for wrk-style command lines
     method: str = "GET"
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes | None = None
