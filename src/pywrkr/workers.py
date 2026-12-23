@@ -452,8 +452,7 @@ def needs_body(config: BenchmarkConfig, step=None) -> bool:
 
     ``--no-read-body`` is a request, not an instruction: anything that actually
     inspects the body overrides it, so the flag cannot silently break a scenario
-    that depends on response content. Computed once per step rather than per
-    request.
+    that depends on response content.
 
     Note what "not reading" costs. ``resp.release()`` returns before the body has
     arrived, so the measured latency stops including receipt of the response --
@@ -827,26 +826,14 @@ async def _think_time_wait(
         return False  # think time elapsed normally
 
 
-def _calc_effective_timeout(
-    config: BenchmarkConfig,
-    start_time: float,
-    deadline: float | None = None,
-) -> float:
-    """Calculate effective request timeout considering remaining duration.
-
-    *deadline* is the run's shared wall-clock deadline (see
-    :func:`_run_deadline`); without it the deadline is derived from
-    ``config.duration`` and *start_time*.
+def _calc_effective_timeout(config: BenchmarkConfig, deadline: float) -> float:
+    """The timeout of a request that starts now in a run that ends at *deadline*.
 
     Floor the remaining budget at 0.1s on overrun, but never increase
     the configured request timeout.
     """
-    if deadline is None and config.duration is not None:
-        deadline = start_time + config.duration
-    if deadline is not None:
-        remaining = deadline - time.monotonic()
-        return min(config.timeout_sec, max(0.1, remaining + 1))
-    return config.timeout_sec
+    remaining = deadline - time.monotonic()
+    return min(config.timeout_sec, max(0.1, remaining + 1))
 
 
 def _run_deadline(config: BenchmarkConfig, start_time: float) -> float | None:
@@ -888,6 +875,134 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 _LengthRefs = defaultdict[tuple[str, str], DeclaredLengths]
 
 
+class _RequestGate:
+    """What every request loop does before and after a request.
+
+    One per connection or virtual user, for a fixed URL and for a scenario, so
+    that the stop conditions, ``--rate`` and the throughput series cannot differ
+    between the modes. *run_start* is the zero of ``rps_per_second``;
+    *interval_start* is the start of the first ``rps_timeline`` interval.
+    """
+
+    def __init__(
+        self,
+        config: BenchmarkConfig,
+        stats: WorkerStats,
+        stop_event: asyncio.Event,
+        deadline: float | None,
+        run_start: float,
+        interval_start: float,
+        request_counter: RequestCounter | None = None,
+        rate_limiter: RateLimiter | None = None,
+        tail: StepTail | None = None,
+    ) -> None:
+        self._config = config
+        self._stats = stats
+        self._stop_event = stop_event
+        self._deadline = deadline
+        self._run_start = run_start
+        self._interval_start = interval_start
+        self._interval_count = 0
+        self._request_counter = request_counter
+        self._rate_limiter = rate_limiter
+        self._tail = tail
+
+    def _over(self) -> bool:
+        return self._stop_event.is_set() or (
+            self._deadline is not None and time.monotonic() >= self._deadline
+        )
+
+    async def next_timeout(self) -> float | None:
+        """Wait until the next request may be sent and return its timeout.
+
+        None means that this loop has to end: the run was stopped or reached its
+        deadline, or ``-n`` or the rate schedule is used up.
+        """
+        if self._over():
+            return None
+
+        counter = self._request_counter
+        if counter is not None:
+            if counter.remaining <= 0:
+                return None
+            counter.remaining -= 1
+
+        if self._rate_limiter is not None:
+            allowed = await self._rate_limiter.acquire(self._deadline, self._stop_event)
+            if not allowed or self._over():
+                # No request was sent: give the claimed slot back.
+                if counter is not None:
+                    counter.remaining += 1
+                return None
+
+        # An autofind step cuts off its last requests itself (see StepTail).
+        if self._deadline is None or self._tail is not None:
+            return self._config.timeout_sec
+        return _calc_effective_timeout(self._config, self._deadline)
+
+    def completed(self) -> None:
+        """Count one attempt, including one that failed before it was sent."""
+        self._interval_count += 1
+        now = time.monotonic()
+        _count_second(self._stats.rps_per_second, now, self._run_start)
+        if now - self._interval_start >= 1.0:
+            self._stats.rps_timeline.append((self._interval_start, self._interval_count))
+            self._interval_start = now
+            self._interval_count = 0
+
+    def flush(self) -> None:
+        """Record the last, unfinished interval."""
+        if self._interval_count > 0:
+            self._stats.rps_timeline.append((self._interval_start, self._interval_count))
+            self._interval_count = 0
+
+
+async def _send_to_url(
+    config: BenchmarkConfig,
+    stats: WorkerStats,
+    backend: Backend,
+    session,
+    gate: _RequestGate,
+    stop_event: asyncio.Event,
+    length_refs: _LengthRefs | None,
+    *,
+    think_time: float = 0.0,
+    log_prefix: str = "",
+    tail: StepTail | None = None,
+) -> None:
+    """Send requests to the configured URL until *gate* or *stop_event* ends the loop."""
+    req_headers = _build_request_headers(config)
+    if length_refs is None:
+        length_refs = _LengthRefs(DeclaredLengths)
+    lengths = length_refs[config.method, config.url]
+    read_body = needs_body(config)
+
+    while (timeout := await gate.next_timeout()) is not None:
+        result = await _execute_request(
+            session,
+            config.method,
+            make_url(config.url, config.random_param),
+            req_headers,
+            config.body,
+            config.ssl_config.verify,
+            timeout,
+            stats,
+            config,
+            {} if config.latency_breakdown else None,
+            lengths,
+            read_body=read_body,
+            log_prefix=log_prefix,
+            transport_errors=backend.transport_errors,
+            tail=tail,
+        )
+        if result.cancelled:
+            break
+        gate.completed()
+        if await _think_time_wait(think_time, config.think_time_jitter, stop_event):
+            break
+    gate.flush()
+
+
 async def worker(
     config: BenchmarkConfig,
     stats: WorkerStats,
@@ -899,17 +1014,10 @@ async def worker(
     run_start: float | None = None,
     length_refs: _LengthRefs | None = None,
 ) -> None:
-    """Async worker coroutine that sends HTTP requests in a loop.
+    """Send requests to the configured URL over one connection, without think time.
 
-    Executes HTTP requests against the configured URL until the stop condition
-    is met (duration elapsed, request count reached, or stop_event set).
-
-    NOTE: user_worker and scenario_worker share this loop skeleton (rate
-    limiting, duration tracking, stats recording). Any change to the loop
-    logic here must be mirrored in both. Known divergence: rps_timeline is
-    batched per-second here but recorded per-request in user_worker /
-    scenario_worker (rps_per_second is counted the same way in all three).
-    See issue #123 for the consolidation plan.
+    Ends when the duration is over, the request count is reached or *stop_event*
+    is set.
     """
     logger.debug("Worker starting (target=%s)", loggable_url(config.url))
     start_time = time.monotonic()
@@ -918,75 +1026,15 @@ async def worker(
     # counts from its own start.
     if run_start is None:
         run_start = start_time
-    per_second = stats.rps_per_second
     if deadline is None:
         deadline = _run_deadline(config, start_time)
-    interval_start = start_time
-    interval_count = 0
-
-    req_headers = _build_request_headers(config)
-    if length_refs is None:
-        length_refs = _LengthRefs(DeclaredLengths)
-    lengths = length_refs[config.method, config.url]
-    read_body = needs_body(config)
-    client_timeout = config.timeout_sec
+    gate = _RequestGate(
+        config, stats, stop_event, deadline, run_start, start_time, request_counter, rate_limiter
+    )
 
     # Plain mode has no virtual-user identity to isolate: see create_cookie_jar.
     async with backend.create_session(stats, isolate_cookies=False) as session:
-        while not stop_event.is_set():
-            if deadline is not None and time.monotonic() >= deadline:
-                break
-
-            if request_counter is not None:
-                if request_counter.remaining <= 0:
-                    break
-                request_counter.remaining -= 1
-
-            if rate_limiter is not None:
-                allowed = await rate_limiter.acquire(deadline, stop_event)
-                if (
-                    not allowed
-                    or stop_event.is_set()
-                    or (deadline is not None and time.monotonic() >= deadline)
-                ):
-                    # No request was sent: give the claimed slot back.
-                    if request_counter is not None:
-                        request_counter.remaining += 1
-                    break
-
-            if deadline is not None:
-                client_timeout = _calc_effective_timeout(config, start_time, deadline)
-            request_url = make_url(config.url, config.random_param)
-            trace_ctx = {} if config.latency_breakdown else None
-
-            result = await _execute_request(
-                session,
-                config.method,
-                request_url,
-                req_headers,
-                config.body,
-                config.ssl_config.verify,
-                client_timeout,
-                stats,
-                config,
-                trace_ctx,
-                lengths,
-                read_body=read_body,
-                transport_errors=backend.transport_errors,
-            )
-            if result.cancelled:
-                break
-
-            interval_count += 1
-            now = time.monotonic()
-            _count_second(per_second, now, run_start)
-            if now - interval_start >= 1.0:
-                stats.rps_timeline.append((interval_start, interval_count))
-                interval_start = now
-                interval_count = 0
-
-        if interval_count > 0:
-            stats.rps_timeline.append((interval_start, interval_count))
+        await _send_to_url(config, stats, backend, session, gate, stop_event, length_refs)
 
     logger.debug(
         "Worker finished: %d requests, %d errors",
@@ -1010,85 +1058,40 @@ async def user_worker(
 ) -> None:
     """Simulate a single virtual user with configurable think time.
 
-    NOTE: Shares a loop skeleton with worker and scenario_worker (rate
-    limiting, duration tracking, stats recording). Any change to that logic
-    must be mirrored across all three. Known divergence: rps_timeline is
-    recorded per-request here but batched per-second in worker. See #123.
+    The think time comes on top of ``--rate``: the limiter is asked before every
+    request, whatever the think time is.
     """
     logger.debug("User %d starting", user_id)
     if deadline is None:
         deadline = _run_deadline(config, start_time)
-    req_headers = _build_request_headers(config)
-    if length_refs is None:
-        length_refs = _LengthRefs(DeclaredLengths)
-    lengths = length_refs[config.method, config.url]
-    read_body = needs_body(config)
+    gate = _RequestGate(
+        config,
+        stats,
+        stop_event,
+        deadline,
+        start_time,
+        start_time,
+        rate_limiter=rate_limiter,
+        tail=tail,
+    )
     active_users.count += 1
-    client_timeout = config.timeout_sec
-    interval_start = start_time
-    interval_count = 0
-    per_second = stats.rps_per_second
 
     try:
         # One jar per virtual user: Set-Cookie from this user's responses is
         # replayed only to this user, so N VUs look like N distinct clients.
         async with backend.create_session(stats) as session:
-            while not stop_event.is_set():
-                if deadline is not None and time.monotonic() >= deadline:
-                    break
-
-                # The rate limiter is authoritative whenever present. Previously
-                # it was only consulted when think_time == 0, so `-u N --rate R`
-                # with the default think_time=1.0 silently ignored --rate.
-                # Think time (applied below) is now additive on top of the rate
-                # cap rather than overriding it.
-                if rate_limiter is not None:
-                    allowed = await rate_limiter.acquire(deadline, stop_event)
-                    if (
-                        not allowed
-                        or stop_event.is_set()
-                        or (deadline is not None and time.monotonic() >= deadline)
-                    ):
-                        break
-
-                if deadline is not None and tail is None:
-                    client_timeout = _calc_effective_timeout(config, start_time, deadline)
-                request_url = make_url(config.url, config.random_param)
-                trace_ctx = {} if config.latency_breakdown else None
-
-                result = await _execute_request(
-                    session,
-                    config.method,
-                    request_url,
-                    req_headers,
-                    config.body,
-                    config.ssl_config.verify,
-                    client_timeout,
-                    stats,
-                    config,
-                    trace_ctx,
-                    lengths,
-                    read_body=read_body,
-                    log_prefix=f"User {user_id} ",
-                    transport_errors=backend.transport_errors,
-                    tail=tail,
-                )
-                if result.cancelled:
-                    break
-
-                interval_count += 1
-                now = time.monotonic()
-                _count_second(per_second, now, start_time)
-                if now - interval_start >= 1.0:
-                    stats.rps_timeline.append((interval_start, interval_count))
-                    interval_start = now
-                    interval_count = 0
-
-                if await _think_time_wait(config.think_time, config.think_time_jitter, stop_event):
-                    break
-
-        if interval_count > 0:
-            stats.rps_timeline.append((interval_start, interval_count))
+            await _send_to_url(
+                config,
+                stats,
+                backend,
+                session,
+                gate,
+                stop_event,
+                length_refs,
+                think_time=config.think_time,
+                log_prefix=f"User {user_id} ",
+                tail=tail,
+            )
     finally:
         active_users.count -= 1
         logger.debug(
@@ -1122,12 +1125,14 @@ def _prepare_step_body(step_body, headers: dict) -> bytes | None:
 
 
 def _record_unsendable_step(
-    stats: WorkerStats, step_name: str, key: str, reason: object, user_id: int
+    stats: WorkerStats, step_name: str, key: str, reason: object, user_id: int, kind: str = ""
 ) -> None:
     """Count one step that was never sent, and log the first of each *key*.
 
-    The error key is fixed and the reason must not quote rendered text, so a
-    token in a path cannot reach error_types, the log or a report.
+    It counts as a request, so errors never exceed total_requests. Only the first
+    is logged, because every iteration can hit the same one. *key* and *reason*
+    must not quote rendered text, so a token in a path cannot reach error_types,
+    the log or a report. *kind* names the error in the log line.
     """
     stats.total_requests += 1
     _record_step_request(stats, step_name)
@@ -1136,7 +1141,11 @@ def _record_unsendable_step(
     stats.errors += 1
     if stats.error_types[key] == 1:
         logger.warning(
-            "Scenario user %d step '%s': %s", user_id, safe_text(step_name), safe_text(reason)
+            "Scenario user %d step '%s'%s: %s",
+            user_id,
+            safe_text(step_name),
+            kind,
+            safe_text(reason),
         )
 
 
@@ -1311,7 +1320,7 @@ async def scenario_worker(
     backend: Backend,
     stop_event: asyncio.Event,
     start_time: float,
-    active_users: ActiveUsers,
+    active_users: ActiveUsers | None,
     request_counter: RequestCounter | None = None,
     rate_limiter: RateLimiter | None = None,
     data_runtime: "DataRuntime | None" = None,
@@ -1333,10 +1342,7 @@ async def scenario_worker(
     per-VU jar, which ``session: fresh_per_iteration`` additionally empties
     between iterations.
 
-    NOTE: Shares a loop skeleton with worker and user_worker (rate limiting,
-    duration tracking, stats recording). Any change to that logic must be
-    mirrored across all three. Known divergence: rps_timeline is recorded
-    per-request here but batched per-second in worker. See #123.
+    *active_users* is None in a run that does not report the number of users.
     """
     logger.debug("Scenario user %d starting", user_id)
     if deadline is None:
@@ -1350,21 +1356,16 @@ async def scenario_worker(
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     if length_refs is None:
         length_refs = _LengthRefs(DeclaredLengths)
-    client_timeout = config.timeout_sec
-    interval_start = start_time
-    interval_count = 0
-    per_second = stats.rps_per_second
-
-    def record_throughput() -> None:
-        """Bucket each completed attempt, including failures before a send."""
-        nonlocal interval_start, interval_count
-        interval_count += 1
-        now = time.monotonic()
-        _count_second(per_second, now, start_time)
-        if now - interval_start >= 1.0:
-            stats.rps_timeline.append((interval_start, interval_count))
-            interval_start = now
-            interval_count = 0
+    gate = _RequestGate(
+        config,
+        stats,
+        stop_event,
+        deadline,
+        start_time,
+        start_time,
+        request_counter,
+        rate_limiter,
+    )
 
     # Per-VU correlation scope; reset at the start of every iteration.
     variables: dict[str, str] = {}
@@ -1373,7 +1374,8 @@ async def scenario_worker(
     fresh_session_per_iteration = scenario.session == "fresh_per_iteration"
     runtime = data_runtime if data_runtime is not None else DataRuntime.for_feeders(scenario.data)
 
-    active_users.count += 1
+    if active_users is not None:
+        active_users.count += 1
     try:
         async with backend.create_session(stats) as session:
             while not stop_event.is_set():
@@ -1397,34 +1399,9 @@ async def scenario_worker(
                 # retry after an abort.
                 pace = 0.0
                 for step in scenario.steps:
-                    if stop_event.is_set():
-                        break
-
-                    if deadline is not None and time.monotonic() >= deadline:
+                    client_timeout = await gate.next_timeout()
+                    if client_timeout is None:
                         return
-
-                    if request_counter is not None:
-                        if request_counter.remaining <= 0:
-                            return
-                        request_counter.remaining -= 1
-
-                    # Honor --rate in scenario mode too. Without this the rate
-                    # limiter is built and the banner advertises it, but it is
-                    # never consulted, so --rate was silently ignored for every
-                    # scenario run.
-                    if rate_limiter is not None:
-                        allowed = await rate_limiter.acquire(deadline, stop_event)
-                        if (
-                            not allowed
-                            or stop_event.is_set()
-                            or (deadline is not None and time.monotonic() >= deadline)
-                        ):
-                            if request_counter is not None:
-                                request_counter.remaining += 1
-                            return
-
-                    if deadline is not None:
-                        client_timeout = _calc_effective_timeout(config, start_time, deadline)
 
                     step_name = step.name or default_step_name(step.method, step.path)
                     # 0 is a value and means no pause; only None is "not set".
@@ -1448,56 +1425,19 @@ async def scenario_worker(
                             send = substitute(
                                 send, variables, keep_literal, rows, runtime.functions
                             )
-                    except TemplateError as exc:
-                        # An attempted step that never reached the wire still
-                        # counts as a request, so errors <= total_requests.
-                        stats.total_requests += 1
-                        _record_step_request(stats, step_name)
-                        _record_step_error(stats, step_name)
-                        stats.template_errors += 1
-                        template_key = f"TemplateError: {exc}"
-                        stats.error_types[template_key] += 1
-                        stats.errors += 1
-                        record_throughput()
-                        if stats.error_types[template_key] == 1:
-                            logger.warning(
-                                "Scenario user %d step '%s' template error: %s",
-                                user_id,
-                                safe_text(step_name),
-                                safe_text(exc),
-                            )
-                        iteration_aborted = True
-                        break
-                    except HeaderInjectionError as exc:
-                        # Abort this iteration like a template error: the
-                        # request is unsendable. The user lives on and its next
-                        # iteration still carries load.
-                        stats.total_requests += 1
-                        _record_step_request(stats, step_name)
-                        _record_step_error(stats, step_name)
-                        key = f"HeaderInjection: {exc.template}"
-                        stats.error_types[key] += 1
-                        stats.errors += 1
-                        record_throughput()
-                        if stats.error_types[key] == 1:
-                            # Every iteration hits the same bad header, so log
-                            # the first and let error_types carry the count --
-                            # a soak would otherwise emit thousands of copies.
-                            logger.warning(
-                                "Scenario user %d step '%s': %s",
-                                user_id,
-                                safe_text(step_name),
-                                safe_text(exc),
-                            )
-                        iteration_aborted = True
-                        break
-                    except StepPathError as exc:
-                        # The rendered path or ws URL would move the request
-                        # to another host. Same handling as a header injection: one
-                        # counted error, the iteration ends, the user lives on.
-                        # The key is fixed: the value may hold a token.
-                        _record_unsendable_step(stats, step_name, "StepPathError", exc, user_id)
-                        record_throughput()
+                    except (TemplateError, HeaderInjectionError, StepPathError) as exc:
+                        # The step cannot be sent. The iteration ends, but the
+                        # user lives on and its next iteration still carries load.
+                        kind = ""
+                        if isinstance(exc, TemplateError):
+                            stats.template_errors += 1
+                            key, kind = f"TemplateError: {exc}", " template error"
+                        elif isinstance(exc, HeaderInjectionError):
+                            key = f"HeaderInjection: {exc.template}"
+                        else:
+                            key = "StepPathError"
+                        _record_unsendable_step(stats, step_name, key, exc, user_id, kind)
+                        gate.completed()
                         iteration_aborted = True
                         break
 
@@ -1539,13 +1479,13 @@ async def scenario_worker(
                             # attempt once, not twice.
                             if stats.errors == errors_before_ws:
                                 stats.errors += 1
-                            record_throughput()
+                            gate.completed()
                             if outcome.cancelled:
                                 return
                             iteration_aborted = True
                             break
                         stats.total_requests += 1
-                        record_throughput()
+                        gate.completed()
                         _record_step_request(stats, step_name)
                         _record_step_latency(stats, step_name, outcome.latency)
                         stats.record_latency(outcome.latency)
@@ -1579,7 +1519,7 @@ async def scenario_worker(
                         _record_unsendable_step(
                             stats, step_name, "InvalidURL", "the request URL is not valid", user_id
                         )
-                        record_throughput()
+                        gate.completed()
                         iteration_aborted = True
                         break
 
@@ -1609,7 +1549,7 @@ async def scenario_worker(
                     if result.cancelled:
                         return
 
-                    record_throughput()
+                    gate.completed()
 
                     if step.extract:
                         if result.error_name is None:
@@ -1645,9 +1585,9 @@ async def scenario_worker(
                         return
 
     finally:
-        if interval_count > 0:
-            stats.rps_timeline.append((interval_start, interval_count))
-        active_users.count -= 1
+        gate.flush()
+        if active_users is not None:
+            active_users.count -= 1
         logger.debug(
             "Scenario user %d finished: %d requests, %d errors",
             user_id,
@@ -2099,8 +2039,8 @@ async def run_benchmark(
             duration/request count, and output options.
 
     Returns:
-        Tuple of (merged_stats, exit_code) where exit_code is 0 for success
-        or 2 if any SLO threshold was breached.
+        Tuple of (merged_stats, exit_code). The codes are 0, 1, 2, 3, 4 and 130;
+        see :mod:`pywrkr.exit_codes`.
 
     Raises:
         No exceptions are raised to the caller. Network errors, timeouts,
@@ -2169,7 +2109,6 @@ async def run_benchmark(
         ws = WorkerStats()
         all_stats.append(ws)
         if config.scenario:
-            _active = ActiveUsers()
             tasks.append(
                 asyncio.create_task(
                     scenario_worker(
@@ -2179,7 +2118,7 @@ async def run_benchmark(
                         backend,
                         stop_event,
                         start_time,
-                        _active,
+                        None,
                         request_counter,
                         rate_limiter,
                         data_runtime,
@@ -2284,8 +2223,8 @@ async def run_user_simulation(
         tail: Set by autofind: how this step treats its last requests.
 
     Returns:
-        Tuple of (merged_stats, exit_code) where exit_code is 0 for success
-        or 2 if any SLO threshold was breached.
+        Tuple of (merged_stats, exit_code). The codes are 0, 1, 2, 3, 4 and 130;
+        see :mod:`pywrkr.exit_codes`.
 
     Concurrency notes:
         All users share a single TCPConnector with
@@ -2708,8 +2647,7 @@ async def _run_autofind(
     else:
         # Reached max_users without failure
         print_autofind_summary(steps, last_good)
-        if config.json_output:
-            _write_autofind_json(config, steps, last_good, started_at)
+        _write_autofind_json(config, steps, last_good, started_at)
         return steps
 
     # Phase 2: Binary search refinement between last_good and first_bad
@@ -2717,8 +2655,6 @@ async def _run_autofind(
         lo, hi = last_good, first_bad
         while hi - lo > max(1, lo // 10):  # refine until gap is <10% of lo
             mid = (lo + hi) // 2
-            if mid == lo or mid == hi:
-                break
             logger.info("  Refine: testing %d users ...", mid)
             result = await _run_step(mid)
             steps.append(result)
@@ -2744,8 +2680,7 @@ async def _run_autofind(
     if any(s.interrupted for s in steps):
         last_good = None
     print_autofind_summary(steps, last_good)
-    if config.json_output:
-        _write_autofind_json(config, steps, last_good, started_at)
+    _write_autofind_json(config, steps, last_good, started_at)
     return steps
 
 
@@ -2769,7 +2704,7 @@ def _write_autofind_json(
     max_users: int | None,
     started_at: str | None = None,
 ) -> None:
-    """Write autofind results to a JSON file.
+    """Write autofind results to ``config.json_output``, if it is set.
 
     The document carries the same header keys as the single-run and ``--url-file``
     files: ``schema_version``, a ``config`` block describing the load shape and
@@ -2777,13 +2712,16 @@ def _write_autofind_json(
     artefact people compare across environments, and ``--tag`` was dropped
     entirely (#460).
     """
+    if not config.json_output:
+        return
     data: dict = {
         "schema_version": SCHEMA_VERSION,
         "pywrkr_version": _pywrkr_version(),
         "url": loggable_url(config.url, keep_query_names=True),
         # The load shape of the ramp, in the same shape the other files use for
-        # a run. `connections` is the pool each step offered; `users` is the ramp
-        # itself and lives in the step list.
+        # a run. `connections` is the configured value: the pool of a step is at
+        # least its number of users. `users` is the ramp itself and lives in the
+        # step list.
         "config": {
             "mode": "autofind",
             "url": loggable_url(config.url, keep_query_names=True),
@@ -2840,8 +2778,6 @@ def _write_autofind_json(
     }
     if started_at is not None:
         data["started_at"] = started_at
-    if config.json_output is None:
-        return
     try:
         with open(config.json_output, "w") as f:
             json.dump(data, f, indent=2)

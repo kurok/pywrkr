@@ -12,8 +12,8 @@ from pywrkr.workers import _calc_effective_timeout, run_benchmark, run_user_simu
 def test_timed_request_never_exceeds_short_configured_timeout():
     config = BenchmarkConfig(url="http://localhost/", timeout_sec=0.01, duration=10)
     now = time.monotonic()
-    assert _calc_effective_timeout(config, now) == 0.01
-    assert _calc_effective_timeout(config, now, deadline=now - 2) == 0.01
+    assert _calc_effective_timeout(config, now + 10) == 0.01
+    assert _calc_effective_timeout(config, now - 2) == 0.01
 
 
 class TestShortRequestTimeout(unittest.IsolatedAsyncioTestCase):
