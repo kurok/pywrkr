@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import json
 import logging
 import math
@@ -331,6 +332,50 @@ def check_think_time(value: object, where: str) -> None:
         )
 
 
+def check_step_name(name: object, where: str) -> None:
+    """Raise ValueError unless *name* is a string or None (the default name)."""
+    if name is not None and not isinstance(name, str):
+        kind = type(name).__name__
+        hint = "" if isinstance(name, (dict, list)) else f"; write {str(name)!r} in quotes"
+        raise ValueError(f"{where} 'name' must be a string, got {kind}{hint}")
+
+
+def check_step_body(body: object, where: str) -> None:
+    """Raise ValueError unless a structured step *body* can be sent as JSON.
+
+    YAML has values that JSON lacks. An unquoted ``2026-12-22`` is a date, and an
+    alias can make a list contain itself. Such a body would only fail when a
+    worker encodes it, in the middle of the run.
+    """
+
+    def check(value: object, at: str, parents: frozenset[int]) -> None:
+        if value is None or isinstance(value, (str, int, float)):
+            return
+        if not isinstance(value, (dict, list, tuple)):
+            hint = f"; write {str(value)!r} in quotes" if isinstance(value, datetime.date) else ""
+            raise ValueError(f"{where} {at} must be a JSON value, got {type(value).__name__}{hint}")
+        if id(value) in parents:
+            raise ValueError(f"{where} {at} contains itself")
+        parents |= {id(value)}
+        if not isinstance(value, dict):
+            for i, item in enumerate(value):
+                check(item, f"{at}[{i}]", parents)
+            return
+        for key, item in value.items():
+            if key is not None and not isinstance(key, (str, int, float)):
+                hint = f"; write {str(key)!r} in quotes" if isinstance(key, datetime.date) else ""
+                raise ValueError(
+                    f"{where} {at} has a key that is not a string but a {type(key).__name__}{hint}"
+                )
+            check(item, f"{at}[{key!r}]", parents)
+
+    if isinstance(body, (dict, list, tuple)):
+        try:
+            check(body, "'body'", frozenset())
+        except RecursionError:
+            raise ValueError(f"{where} 'body' is nested too deeply") from None
+
+
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
     """Refuse an empty scenario or steps that pywrkr cannot use.
 
@@ -345,8 +390,9 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             whitespace or control character, or a literal HTTP step path does
             not start with ``/``, ``?`` or ``#`` (it would change the target
             host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
-            not a finite number >= 0, assertions on a ``ws`` step, or a
-            placeholder that can never be filled (see
+            not a finite number >= 0, a name that is not a string, a body that
+            JSON cannot hold, assertions on a ``ws`` step, or a placeholder
+            that can never be filled (see
             :func:`validate_scenario_templates`).
     """
     if config.scenario is None:
@@ -358,6 +404,8 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
         check_think_time(step.think_time, f"Scenario step {i}{context}")
+        check_step_name(step.name, f"Scenario step {i}{context}")
+        check_step_body(step.body, f"Scenario step {i}{context}")
         # A scenario file cannot hold these; a step built in Python can.
         for key, value in (("hold", step.hold), ("max_latency", step.assertions.max_latency)):
             if value is not None and not 0 <= value <= sys.float_info.max:
@@ -1955,6 +2003,8 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
                 f"Step {i} 'body' must be a string, object, array, or null, "
                 f"got {type(body).__name__}"
             )
+        check_step_body(body, f"Step {i}")
+        check_step_name(step_data.get("name"), f"Step {i}")
 
         check_think_time(step_data.get("think_time"), f"Step {i}")
 
@@ -1970,10 +2020,8 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
                 assert_status=step_data.get("assert_status"),
                 assert_body_contains=step_data.get("assert_body_contains"),
                 think_time=step_data.get("think_time"),
-                name=step_data.get(
-                    "name",
-                    default_step_name(step_data.get("method", "GET"), step_data["path"], i + 1),
-                ),
+                name=step_data.get("name")
+                or default_step_name(step_data.get("method", "GET"), step_data["path"], i + 1),
                 extract=extract,
                 assertions=assertions,
                 ws=step_data.get("ws"),
