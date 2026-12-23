@@ -52,6 +52,7 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import validate_unique_capacity
 from pywrkr.reporting import (
+    RunStatistics,
     build_results_dict,
     evaluate_thresholds,
     parse_threshold,
@@ -519,7 +520,8 @@ def build_result(
     want the typed result object.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
-    evaluated = evaluate_thresholds(config.thresholds, stats, duration)
+    measured = RunStatistics(stats, duration)
+    evaluated = evaluate_thresholds(config.thresholds, stats, duration, measured)
     data = build_results_dict(
         stats,
         duration,
@@ -528,6 +530,7 @@ def build_result(
         started_at=started_at,
         export_errors=export_errors,
         threshold_results=evaluated,
+        measured=measured,
     )
     verdicts = tuple(
         ThresholdVerdict(
