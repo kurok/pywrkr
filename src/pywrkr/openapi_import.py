@@ -36,6 +36,7 @@ from typing import Any, Iterable, Sequence
 from urllib.parse import quote, urlparse, urlsplit
 
 from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -1138,7 +1139,11 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
+    left_out = []
     for number, step in enumerate(report.scenario["steps"], start=1):
+        if step["method"] not in HTTP_METHODS:
+            left_out.append(step)
+            continue
         url = f"{base.rstrip('/')}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
             raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
@@ -1149,6 +1154,14 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         except ValueError as e:
             raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
+    if left_out:
+        methods = ", ".join(sorted({step["method"] for step in left_out}))
+        reason = f"a url-file cannot hold the method {methods}; use --format scenario"
+        if not lines:
+            raise SpecError(f"nothing to write: {reason}")
+        report.skipped.extend(f"{s['method']} {s['path']}: {reason}" for s in left_out)
+        names = {step["name"] for step in left_out}
+        report.placeholders = [p for p in report.placeholders if p.step not in names]
     report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
     return report
 

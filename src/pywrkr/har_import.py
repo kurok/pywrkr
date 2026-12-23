@@ -26,6 +26,7 @@ from pywrkr.config import (
     encode_url_chars,
     loggable_url,
 )
+from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -736,13 +737,18 @@ def har_to_url_file(
         The url-file format cannot carry request bodies, so recorded
         POST/PUT payloads are dropped. Use ``--format scenario`` to preserve
         bodies. URLs containing control characters are skipped to prevent
-        line injection.
+        line injection. So are methods that a URL file cannot name, such as
+        PROPFIND, with a warning.
+
+    Raises:
+        ValueError: There is no entry that a URL file can hold.
     """
     if not entries:
         raise ValueError("No HAR entries to convert (all filtered out?)")
 
     seen = set()
     lines = []
+    unsupported: Counter[str] = Counter()
     for entry in entries:
         # The url-file format is line-oriented and parsed line-by-line. A URL
         # OR method containing a raw newline/carriage-return (a malicious or
@@ -765,6 +771,9 @@ def har_to_url_file(
                 loggable_url(entry.url),
             )
             continue
+        if entry.method.upper() not in HTTP_METHODS:
+            unsupported[entry.method] += 1
+            continue
         key = (entry.method, entry.url)
         if key in seen:
             continue
@@ -774,6 +783,12 @@ def har_to_url_file(
         else:
             lines.append(f"{entry.method} {encode_url_chars(entry.url)}")
 
+    if unsupported:
+        methods = ", ".join(f"{name!r} ({n})" for name, n in sorted(unsupported.items()))
+        reason = f"a url-file cannot hold these methods: {methods}. Use --format scenario."
+        if not lines:
+            raise ValueError(f"Nothing to write: {reason}")
+        logger.warning("%d HAR entries skipped: %s", unsupported.total(), reason)
     return "\n".join(lines) + "\n"
 
 
