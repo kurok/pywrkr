@@ -140,6 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The table of `pywrkr compare` and `--baseline` escapes control characters and line breaks in step names, paths, warnings and notes. The error messages of `compare` and `summary` do the same. (#724)
 - `openapi-import` refuses a spec whose YAML aliases expand to more than 4 MiB. Nested aliases let a file of a few hundred bytes grow about ten times per level, until the memory was full. (#851)
+- `openapi-import` stops with an error when the examples for the requests would be larger than 32 MiB in total. Schemas that refer to each other with `$ref` grew by a factor per level, so a small spec could fill the memory. (#861)
 
 ### Changed
 
