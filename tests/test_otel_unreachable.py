@@ -12,7 +12,7 @@ from pywrkr import reporting
 from tests.helpers import free_port
 
 RESULTS = {"total_requests": 1, "duration_sec": 1.0}
-SECRET = "http://u:PWSECRET@127.0.0.1:{port}?token=SEKRET"
+COLLECTOR = "http://u:PWSECRET@127.0.0.1:{port}?token=SEKRET"
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +51,7 @@ class TestExport:
     def test_a_closed_port_fails_soon_with_the_reason(self, caplog):
         errors: list[str] = []
         started = time.monotonic()
-        ok = reporting.export_to_otel(RESULTS, SECRET.format(port=free_port()), {}, errors)
+        ok = reporting.export_to_otel(RESULTS, COLLECTOR.format(port=free_port()), {}, errors)
         assert ok is False
         # Before: 20 seconds, for two pushes of 10 seconds each.
         assert time.monotonic() - started < 8
@@ -93,3 +93,13 @@ def test_a_proxied_collector_is_not_checked(monkeypatch):
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
     monkeypatch.setattr("socket.create_connection", lambda *a, **k: pytest.fail("connected"))
     assert reporting._otel_unreachable("http://collector:4318/v1/metrics") is None
+
+
+def test_a_url_without_a_host_is_left_to_the_exporter():
+    assert reporting._otel_unreachable("http:///v1/metrics") is None
+
+
+def test_a_closed_port_is_reported_when_the_time_is_over(monkeypatch):
+    monkeypatch.setattr(reporting, "_OTEL_CONNECT_SECONDS", 0.5)
+    reason = reporting._otel_unreachable(f"http://127.0.0.1:{free_port()}/v1/metrics")
+    assert reason == "cannot connect to the collector: Connection refused"
