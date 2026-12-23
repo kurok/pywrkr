@@ -654,7 +654,7 @@ class TestWebSocketBenchmark(WsServerCase):
         reported: list[float] = []
 
         with patch(
-            "pywrkr.reporting.print_results",
+            "pywrkr.run_lifecycle.print_results",
             side_effect=lambda stats, duration, *a, **kw: reported.append(duration),
         ):
             started = time.monotonic()

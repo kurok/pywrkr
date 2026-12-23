@@ -32,7 +32,6 @@ import asyncio
 import contextlib
 import logging
 import ssl
-import sys
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -50,20 +49,18 @@ from pywrkr.config import (
     _count_second,
     _relay_interrupt,
     fit_rps_per_second,
+    loggable_url,
     merge_stats,
     merge_ws_stats,
     rps_slot_duration,
 )
-from pywrkr.exit_codes import (
-    EXIT_EXPORT_FAILED,
-    EXIT_FAILED,
-    EXIT_INTERRUPTED,
-    EXIT_THRESHOLD,
-    combine_exit_codes,
-)
 from pywrkr.netguard import socket_factory_for_env
 from pywrkr.redirects import aiohttp_redirect_middleware, guard_redirects
-from pywrkr.reporting import ws_results_section  # noqa: F401 -- re-exported, see __all__
+from pywrkr.reporting import (
+    started_at_now,
+    ws_results_section,  # noqa: F401 -- re-exported, see __all__
+)
+from pywrkr.run_lifecycle import finish_run, report_crashes, run_with_own_interrupt
 from pywrkr.status_keys import status_code_key, status_label
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -653,24 +650,12 @@ async def run_websocket_benchmark(
     waiting for the peers' close frames.
     """
     if interrupt is None:
-        own_interrupt = Interrupt()
-        uninstall = own_interrupt.install() if install_signal_handlers else None
-        try:
-            return await run_websocket_benchmark(
-                config, install_signal_handlers=False, quiet=quiet, interrupt=own_interrupt
-            )
-        finally:
-            if uninstall is not None:
-                uninstall()
-    from pywrkr.reporting import (
-        evaluate_thresholds,
-        preload_baseline,
-        print_results,
-        print_threshold_results,
-        run_baseline_gate,
-        run_observability_exports,
-        started_at_now,
-    )
+        return await run_with_own_interrupt(
+            lambda own: run_websocket_benchmark(
+                config, install_signal_handlers=False, quiet=quiet, interrupt=own
+            ),
+            install_signal_handlers=install_signal_handlers,
+        )
 
     ws_config = config.websocket
     if ws_config is None:  # pragma: no cover - the CLI always supplies one
@@ -744,11 +729,7 @@ async def run_websocket_benchmark(
             forcer.cancel()
         await session.close()
 
-    crashed_workers = 0
-    for i, result in enumerate(results):
-        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-            crashed_workers += 1
-            logger.error("Socket %d crashed: %s: %s", i, type(result).__name__, result)
+    crashed_workers = report_crashes(results, "Socket", logger)
 
     # Load ended when the stop event fired; anything after that is teardown.
     # Falls back to the gather time for a run that ended because every socket
@@ -767,80 +748,32 @@ async def run_websocket_benchmark(
         merged_ws.connections_failed > 0 or merged_ws.connections_unfinished > 0
     )
 
-    # Exports first, so a failure shows in the report footer and in --json.
-    # Same reason as workers._finalize_run: synchronous HTTP with a 10s
-    # timeout must not run on the loop thread.
-    export_errors = await asyncio.to_thread(
-        run_observability_exports, merged, duration, count, config, None
-    )
-    config._export_errors = export_errors  # type: ignore[attr-defined]
-
-    th_results = (
-        evaluate_thresholds(config.thresholds, merged, duration) if config.thresholds else None
-    )
-    # Read before print_results writes --json: a baseline glob must not match this run.
-    preloaded = preload_baseline(config)
-    outputs_ok = True
-    if not quiet:
-        outputs_ok = print_results(
-            merged,
-            duration,
-            count,
-            start_time,
-            config,
-            started_at=started_at,
-            export_errors=export_errors,
-            interrupted=interrupted,
-            threshold_results=th_results,
+    if merged_ws.connections_failed:
+        text = (
+            f"No WebSocket to {loggable_url(config.url)} opened: "
+            f"{merged_ws.connections_failed} handshake(s) failed; exiting non-zero."
         )
-
-    codes: list[int] = []
-    if th_results is not None:
-        if not quiet:
-            print_threshold_results(th_results, file=sys.stdout)
-        if any(not passed for _, _, passed in th_results):
-            codes.append(EXIT_THRESHOLD)
-
-    codes.append(
-        run_baseline_gate(
-            merged,
-            duration,
-            count,
-            config,
-            None,
-            started_at=started_at,
-            interrupted=interrupted,
-            failure=None if outputs_ok else "an output file could not be written",
-            preloaded=preloaded,
-            # The rule that decides the exit code below, not all_requests_failed:
-            # a run where some sockets opened is not a failed run.
-            all_failed=no_socket_opened,
+    elif interrupted:
+        text = ""  # the handshakes were cut off, which says nothing about the target
+    else:
+        text = (
+            f"No WebSocket opened: {merged_ws.connections_unfinished} handshake(s) "
+            "had no answer when the run ended."
         )
+    exit_code = await finish_run(
+        merged,
+        duration,
+        count,
+        config,
+        start_time=start_time,
+        started_at=started_at,
+        interrupted=interrupted,
+        quiet=quiet,
+        # Not all_requests_failed: a run where some sockets opened is not a
+        # failed run, and one where every handshake failed is.
+        nothing_worked=no_socket_opened,
+        nothing_worked_text=text,
     )
-
-    if merged.crashed_workers:
-        codes.append(EXIT_FAILED)
-
-    # Reported by print_results; it fails the run only after the gates above.
-    if not outputs_ok:
-        codes.append(EXIT_FAILED)
-
-    # Every socket failing its handshake is a failed run, not a clean one that
-    # happens to report zeroes.
-    if no_socket_opened:
-        if merged_ws.connections_unfinished and not interrupted:
-            logger.error(
-                "No WebSocket opened: %d handshake(s) had no answer when the run ended.",
-                merged_ws.connections_unfinished,
-            )
-        codes.append(EXIT_FAILED)
-
-    # Weakest signal: only decides the exit code of an otherwise clean run.
-    if export_errors:
-        codes.append(EXIT_EXPORT_FAILED)
-    if interrupted:
-        codes.append(EXIT_INTERRUPTED)
-    exit_code = combine_exit_codes(*codes)
 
     return merged, exit_code
 

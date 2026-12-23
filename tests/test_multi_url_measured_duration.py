@@ -45,7 +45,7 @@ async def _run_with_slow_export():
     )
     entries = [UrlEntry(url=f"{base}/a", method="GET"), UrlEntry(url=f"{base}/b", method="GET")]
     try:
-        with patch("pywrkr.workers.run_observability_exports", slow_exports):
+        with patch("pywrkr.run_lifecycle.run_observability_exports", slow_exports):
             results = await run_multi_url(entries, config)
     finally:
         await runner.cleanup()
