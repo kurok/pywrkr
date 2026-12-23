@@ -1561,6 +1561,15 @@ class AutofindConfig:
     verbosity: int = 0
 
 
+def error_percentage(errors: int, total: int) -> float:
+    """*errors* of *total* in percent, 0.0 for no requests.
+
+    Multiplied first: ``7 / 25 * 100`` is 28.000000000000004, which is above a
+    limit of 28.
+    """
+    return errors * 100 / total if total else 0.0
+
+
 @dataclass
 class StepResult:
     """Result of a single autofind step."""

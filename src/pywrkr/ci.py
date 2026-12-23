@@ -25,6 +25,7 @@ from pywrkr.compare import (
     _SECONDS,
     RESULT_COUNTERS,
     ComparisonReport,
+    _percentage,
     config_value,
     format_value,
     is_autofind_result,
@@ -315,7 +316,7 @@ def _multi_url_metric(results: dict, metric: str) -> "float | None":
     if metric == "error_rate":
         requests = _multi_url_metric(results, "total_requests")
         errors = _multi_url_metric(results, "total_errors")
-        return None if not requests or errors is None else errors / requests * 100
+        return None if not requests or errors is None else _percentage(errors, requests)
     worst = [v for v in values if v is not None]
     return max(worst) if worst else None
 

@@ -67,6 +67,7 @@ from pywrkr.config import (
     WorkerStats,
     _query_name_is_safe,
     breakdown_phase_values,
+    error_percentage,
     loggable_url,
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
@@ -1619,7 +1620,7 @@ def generate_gatling_html_report(
     bd_agg = aggregate_breakdowns(stats.breakdowns) if stats.breakdowns else {}
 
     # -- Error rate --
-    error_rate = (stats.errors / stats.total_requests * 100) if stats.total_requests else 0
+    error_rate = error_percentage(stats.errors, stats.total_requests)
 
     # -- Mode description (the same text the terminal prints) --
     mode = describe_run_mode(config) if config else "Duration mode"
