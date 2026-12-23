@@ -51,6 +51,7 @@ from pywrkr.compare import (
     compare_results,
     load_baseline,
     metric_unit,
+    metric_value,
     percentile_sample_note,
     render_report,
     step_metric_value,
@@ -130,6 +131,26 @@ def _is_sampled(samples: Sequence) -> bool:
     return _seen(samples) > len(samples)
 
 
+def _mean(values: Sequence[float]) -> float:
+    """The mean of finite *values*: exact to the last digits, in a tenth of the time."""
+    try:
+        mean = math.fsum(values) / len(values)
+    except OverflowError:
+        return statistics.mean(values)
+    # Rounding must not push the mean of equal values past them.
+    return min(max(mean, min(values)), max(values))
+
+
+def _stdev(values: Sequence[float], mean: float) -> float:
+    """The sample standard deviation of finite *values*, 0.0 for a single one."""
+    if len(values) < 2:
+        return 0.0
+    try:
+        return math.sqrt(math.fsum((x - mean) ** 2 for x in values) / (len(values) - 1))
+    except OverflowError:
+        return statistics.stdev(values)
+
+
 class LatencySummary:
     """The statistics of latencies that a sample alone cannot give reliably.
 
@@ -139,13 +160,14 @@ class LatencySummary:
     is otherwise not in the sample at all, or stands for four such requests.
 
     Attributes:
-        finite: The finite values in the sample. Percentiles come from these.
+        finite: The finite values in the sample, in ascending order. Percentiles
+            come from these.
         count: Latencies that the statistics cover; 0 when there is none, and
             the other statistics then do not exist.
     """
 
     def __init__(self, samples: Sequence[float]) -> None:
-        self.finite = [x for x in samples if math.isfinite(x)]
+        self.finite = sorted(x for x in samples if math.isfinite(x))
         self.sampled = bool(self.finite) and _is_sampled(samples)
         self.count = _seen(samples) if self.sampled else len(self.finite)
         self._samples = samples
@@ -158,16 +180,16 @@ class LatencySummary:
 
     @cached_property
     def min(self) -> float:
-        return min(self.finite) if self._totals is None else self._totals.low
+        return self.finite[0] if self._totals is None else self._totals.low
 
     @cached_property
     def max(self) -> float:
-        return max(self.finite) if self._totals is None else self._totals.high
+        return self.finite[-1] if self._totals is None else self._totals.high
 
     @cached_property
     def mean(self) -> float:
         if self._totals is None or not math.isfinite(self._totals.total):
-            return statistics.mean(self.finite)
+            return _mean(self.finite)
         # Rounding must not push the mean of equal values past them.
         return min(max(self._totals.total / self.count, self.min), self.max)
 
@@ -175,9 +197,41 @@ class LatencySummary:
     def stdev(self) -> float:
         """The sample standard deviation, 0.0 for a single latency."""
         if self._totals is None or not math.isfinite(self._totals.squares):
-            return statistics.stdev(self.finite) if len(self.finite) > 1 else 0.0
+            return _stdev(self.finite, _mean(self.finite))
         total, squares = self._totals.total, self._totals.squares
         return math.sqrt(max(squares - total * total / self.count, 0.0) / (self.count - 1))
+
+    @cached_property
+    def percentiles(self) -> dict[float, float]:
+        """The pairs of :func:`compute_percentiles`, by percentile."""
+        return dict(compute_percentiles(self.finite))
+
+
+class RunStatistics:
+    """The statistics of a finished run, each computed once, when first read.
+
+    The export, the gates and every report need the same numbers. Whoever ends a
+    run makes one of these and hands it to all of them (#723). *stats* must not
+    change after that.
+    """
+
+    def __init__(self, stats: WorkerStats, duration: float) -> None:
+        self._stats = stats
+        self._duration = duration
+
+    @cached_property
+    def latency(self) -> LatencySummary:
+        return LatencySummary(self._stats.latencies)
+
+    @cached_property
+    def steps(self) -> dict[str, dict]:
+        """The blocks of :func:`build_step_stats`."""
+        return build_step_stats(self._stats, self._duration)
+
+    @cached_property
+    def breakdown(self) -> dict:
+        """The unrounded result of :func:`aggregate_breakdowns`."""
+        return aggregate_breakdowns(self._stats.breakdowns)
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +284,7 @@ def aggregate_breakdowns(breakdowns: list[LatencyBreakdown]) -> dict:
         sorted_vals = sorted(values)
         n = len(sorted_vals)
         result[name] = {
-            "avg": statistics.mean(values),
+            "avg": _mean(values),
             "min": low,
             "max": high,
             "p50": sorted_vals[_nearest_rank_idx(50, n)],
@@ -475,7 +529,10 @@ def print_latency_histogram(
     latencies: list[float], buckets: int = 20, file: TextIO = sys.stdout
 ) -> None:
     """Print an ASCII histogram of latency distribution."""
-    summary = LatencySummary(latencies)
+    _print_histogram(LatencySummary(latencies), buckets, file)
+
+
+def _print_histogram(summary: LatencySummary, buckets: int = 20, file: TextIO = sys.stdout) -> None:
     histogram = latency_histogram(summary, buckets)
     if histogram is None:
         return
@@ -707,6 +764,7 @@ def evaluate_thresholds(
     thresholds: "list[Threshold]",
     stats: "WorkerStats",
     duration: float,
+    measured: "RunStatistics | None" = None,
 ) -> "list[tuple[Threshold, float | None, bool]]":
     """Evaluate thresholds against benchmark results.
 
@@ -723,98 +781,29 @@ def evaluate_thresholds(
 
     A genuine zero is still a zero: a run with requests and no failures really
     does have ``error_rate == 0.0`` and keeps passing ``error_rate < 1%``.
-    """
-    # Pre-compute percentiles from latencies
-    summary = LatencySummary(stats.latencies)
-    pct_map = dict(compute_percentiles(summary.finite))
 
+    *measured* holds statistics of the run that the caller already has.
+    """
     results: list[tuple[Threshold, "float | None", bool]] = []
-    step_stats: "dict | None" = None
+    if not thresholds:
+        return results
+    # The same document and readers as `pywrkr summary`, so the two gates agree
+    # by construction.
+    document = build_results_dict(stats, duration, 0, measured=measured)
     for th in thresholds:
         if th.step is not None:
-            if step_stats is None:
-                step_stats = build_step_stats(stats, duration)
-            actual = _get_step_metric_value(th, stats, duration, step_stats)
+            actual = step_metric_value(document, th.step, th.metric)
         else:
-            actual = _get_metric_value(th.metric, stats, duration, pct_map, summary)
+            actual = metric_value(document, th.metric)
         if actual is not None and not math.isfinite(actual):
             # A NaN/inf latency is not a measurement; it must not satisfy a
             # threshold (NaN compares false, -inf < x compares true).
             actual = None
+        if actual is not None:
+            actual = float(actual)
         passed = actual is not None and compare_threshold(actual, th.operator, th.value)
         results.append((th, actual, passed))
     return results
-
-
-def _get_step_metric_value(
-    threshold: "Threshold",
-    stats: "WorkerStats",
-    duration: float,
-    step_stats: "dict | None" = None,
-) -> "float | None":
-    """One step's own metric, or None when that step produced nothing.
-
-    None rather than a zero for the same reason as the aggregate path: a typo in
-    the step name, or a step that never ran because an earlier one aborted the
-    iteration, must not read as a satisfied threshold.
-
-    Nothing is computed here. The step's block is built by :func:`step_block`
-    (through :func:`build_step_stats`) and read by the same
-    :func:`pywrkr.compare.step_metric_value` that evaluates a results file, so
-    the live gate and ``pywrkr summary`` agree by construction. *step_stats*
-    lets a caller evaluating several thresholds build the blocks once.
-    """
-    if step_stats is None:
-        step_stats = build_step_stats(stats, duration)
-    return step_metric_value({"step_stats": step_stats}, threshold.step or "", threshold.metric)
-
-
-#: Threshold metric to the :class:`LatencySummary` field that holds it.
-_SUMMARY_METRICS = {
-    "min_latency": "min",
-    "max_latency": "max",
-    "avg_latency": "mean",
-    "stdev_latency": "stdev",
-}
-
-
-def _get_metric_value(
-    metric: str,
-    stats: "WorkerStats",
-    duration: float,
-    pct_map: dict[float, float],
-    summary: LatencySummary,
-) -> "float | None":
-    """Extract the actual metric value from stats, or None if unmeasurable."""
-    if metric in _PERCENTILE_MAP:
-        # Absent rather than zero: no samples means no percentile exists.
-        return pct_map.get(_PERCENTILE_MAP[metric])
-    if metric in _SUMMARY_METRICS:
-        return getattr(summary, _SUMMARY_METRICS[metric]) if summary.count else None
-    if metric == "error_rate":
-        # A rate over no requests is undefined, not zero.
-        if stats.total_requests == 0:
-            return None
-        return stats.errors * 100 / stats.total_requests
-    if metric == "rps":
-        return stats.total_requests / duration if duration > 0 else None
-    if metric == "total_requests":
-        return float(stats.total_requests)
-    if metric == "total_errors":
-        # Zero on an empty run, as the results file records it.
-        return float(stats.errors)
-    if metric == "total_bytes":
-        return float(stats.total_bytes)
-    if metric == "transfer_rate":
-        # None at zero duration, like rps; the results file writes 0 there.
-        # Rounded to 2 places as the results file stores it.
-        return round(stats.total_bytes / duration, 2) if duration > 0 else None
-    if metric == "duration":
-        # The results file stores round(duration, 3); gate on the same number.
-        return round(duration, 3)
-    if metric == "median_latency":
-        return pct_map.get(50)
-    return None
 
 
 def compare_threshold(actual: float, operator: str, threshold: float) -> bool:
@@ -1057,7 +1046,7 @@ def step_block(samples: Sequence[float], errors: int, attempts: int, duration: f
     summary = LatencySummary(samples)
     if not summary.count:
         return block
-    pct_map = dict(compute_percentiles(summary.finite))
+    pct_map = summary.percentiles
     block["min"] = summary.min
     block["max"] = summary.max
     block["mean"] = summary.mean
@@ -1241,6 +1230,7 @@ def build_results_dict(
     interrupted: bool = False,
     threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
     include_thresholds: bool = False,
+    measured: RunStatistics | None = None,
 ) -> dict:
     """Build a structured results dict for JSON/HTML/programmatic use.
 
@@ -1254,7 +1244,11 @@ def build_results_dict(
     ``interrupted`` is always present: ``True`` when SIGINT/SIGTERM cut the run
     short, so a consumer can tell a truncated run from a completed short one. A
     run that simply reached its ``-d`` deadline is not interrupted.
+
+    ``measured`` holds statistics of the run that the caller already has.
     """
+    if measured is None:
+        measured = RunStatistics(stats, duration)
     rps = stats.total_requests / duration if duration > 0 else 0
     successful = max(stats.total_requests - stats.errors, 0)
     transfer_rate = stats.total_bytes / duration if duration > 0 else 0
@@ -1365,28 +1359,27 @@ def build_results_dict(
         and config is not None
         and config.thresholds
     ):
-        threshold_results = evaluate_thresholds(config.thresholds, stats, duration)
+        threshold_results = evaluate_thresholds(config.thresholds, stats, duration, measured)
     if threshold_results is not None and (config is None or config.thresholds):
         result["thresholds"] = [
             threshold_json(th, actual, ok) for th, actual, ok in threshold_results
         ]
     if stats.ws is not None:
         result["websocket"] = ws_results_section(stats.ws, duration)
-    summary = LatencySummary(stats.latencies)
+    summary = measured.latency
     if summary.count:
-        pct_pairs = compute_percentiles(summary.finite)
         result["latency"] = {
             "min": summary.min,
             "max": summary.max,
             "mean": summary.mean,
             # The nearest-rank p50, so latency.median and percentiles.p50 agree
             # (the ab-style table and print_percentiles also use nearest-rank).
-            "median": dict(pct_pairs)[50],
+            "median": summary.percentiles[50],
             "stdev": summary.stdev,
         }
-        result["percentiles"] = {f"p{p}": v for p, v in pct_pairs}
+        result["percentiles"] = {f"p{p}": v for p, v in summary.percentiles.items()}
     # Per-step latency stats for scenario mode
-    step_stats = build_step_stats(stats, duration)
+    step_stats = measured.steps
     if step_stats:
         # Kept under the existing "step_stats" key rather than renamed, so JSON
         # consumers written against earlier releases keep working; the block
@@ -1394,7 +1387,7 @@ def build_results_dict(
         result["step_stats"] = step_stats
     # Latency breakdown
     if stats.breakdowns:
-        agg = aggregate_breakdowns(stats.breakdowns)
+        agg = measured.breakdown
         bd_json: dict = {}
         # Omitted entirely when the backend cannot observe connection reuse,
         # rather than reported as zero.
@@ -1454,17 +1447,17 @@ def write_output(kind: str, path: str, fn: Callable[[], object]) -> bool:
     return True
 
 
-def write_csv_output(path: str, stats: WorkerStats) -> None:
+def write_csv_output(path: str, stats: WorkerStats, measured: RunStatistics | None = None) -> None:
     """Write ab-style CSV with percentile served times.
 
     Non-finite samples are dropped here too: writing ``inf`` into a CSV of
     millisecond timings produces a column no spreadsheet or plotting tool
     reads back as a number.
     """
-    summary = LatencySummary(stats.latencies)
+    summary = measured.latency if measured is not None else LatencySummary(stats.latencies)
     if not summary.count:
         return
-    sorted_lat = sorted(summary.finite)
+    sorted_lat = list(summary.finite)
     # The 100% row is the slowest request, which may not be in the sample.
     sorted_lat[-1] = summary.max
     n = len(sorted_lat)
@@ -1492,6 +1485,7 @@ def generate_html_report(
     connections: int,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    measured: RunStatistics | None = None,
 ) -> str:
     """Generate an ab-style HTML table report.
 
@@ -1505,7 +1499,12 @@ def generate_html_report(
     the two disagreed about whether report data is trusted.
     """
     results = build_results_dict(
-        stats, duration, connections, export_errors=export_errors, interrupted=interrupted
+        stats,
+        duration,
+        connections,
+        export_errors=export_errors,
+        interrupted=interrupted,
+        measured=measured,
     )
 
     def cell(value: object) -> str:
@@ -1542,6 +1541,7 @@ def generate_gatling_html_report(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
     threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
+    measured: RunStatistics | None = None,
 ) -> str:
     """Generate a Gatling-style interactive HTML report with charts.
 
@@ -1561,6 +1561,8 @@ def generate_gatling_html_report(
     - Status code breakdown (donut chart)
     - Latency breakdown by phase (if available)
     """
+    if measured is None:
+        measured = RunStatistics(stats, duration)
     results = build_results_dict(
         stats,
         duration,
@@ -1571,6 +1573,7 @@ def generate_gatling_html_report(
         interrupted=interrupted,
         threshold_results=threshold_results,
         include_thresholds=True,
+        measured=measured,
     )
     latency = results.get("latency", {})
     percentiles = results.get("percentiles", {})
@@ -1581,7 +1584,7 @@ def generate_gatling_html_report(
     hist_labels: list[str] = []
     hist_counts: list[int] = []
     hist_colors: list[str] = []
-    summary = LatencySummary(stats.latencies)
+    summary = measured.latency
     # About 20 bars.
     histogram = latency_histogram(summary, min(30, max(10, len(summary.finite) // 50)))
     if histogram is not None:
@@ -1634,7 +1637,7 @@ def generate_gatling_html_report(
     # -- Latency breakdown --
     # The unrounded aggregate, the one the terminal prints from; the results
     # dict rounds to six places, which can change a value's unit.
-    bd_agg = aggregate_breakdowns(stats.breakdowns) if stats.breakdowns else {}
+    bd_agg = measured.breakdown
 
     # -- Error rate --
     error_rate = error_percentage(stats.errors, stats.total_requests)
@@ -2953,6 +2956,7 @@ def run_baseline_gate(
     failure: "str | None" = None,
     preloaded: "PreloadedBaseline | None" = None,
     all_failed: "bool | None" = None,
+    measured: RunStatistics | None = None,
 ) -> int:
     """Apply ``--baseline``, then write ``--save-baseline``.
 
@@ -2997,6 +3001,7 @@ def run_baseline_gate(
         rate_limiter,
         started_at=started_at,
         interrupted=interrupted,
+        measured=measured,
     )
     code = _compare_with_baseline(results, config, out, preloaded) if config.baseline else 0
 
@@ -3122,6 +3127,7 @@ def run_observability_exports(
     rate_limiter: "RateLimiter | None" = None,
     *,
     extra_tags: "Mapping[str, str] | None" = None,
+    measured: RunStatistics | None = None,
 ) -> list[dict[str, str]]:
     """Run configured OTel/Prometheus exports.
 
@@ -3136,7 +3142,9 @@ def run_observability_exports(
     """
     if not (config.otel_endpoint or config.prom_remote_write):
         return []
-    results = build_results_dict(stats, duration, connections, config, rate_limiter)
+    results = build_results_dict(
+        stats, duration, connections, config, rate_limiter, measured=measured
+    )
     tags = {**config.tags, **(extra_tags or {})}
     errors: list[dict[str, str]] = []
 
@@ -3169,13 +3177,12 @@ def _latency_summary(samples: "Sequence[float]") -> dict:
     summary = LatencySummary(samples)
     if not summary.count:
         return {}
-    pct_pairs = compute_percentiles(summary.finite)
     return {
         "count": summary.count,
         "min": round(summary.min, 6),
         "max": round(summary.max, 6),
         "mean": round(summary.mean, 6),
-        "percentiles": {f"p{p}": round(v, 6) for p, v in pct_pairs},
+        "percentiles": {f"p{p}": round(v, 6) for p, v in summary.percentiles.items()},
     }
 
 
@@ -3287,7 +3294,7 @@ def print_websocket_stats(ws: "WsStats", duration: float, file: TextIO | None = 
         summary = LatencySummary(samples)
         if not summary.count:
             continue
-        pct = dict(compute_percentiles(summary.finite))
+        pct = summary.percentiles
         print(
             f"\n  {label} latency: "
             f"min {format_duration(summary.min)} · "
@@ -3312,6 +3319,7 @@ def _print_console_results(
     file: TextIO | None = None,
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
+    measured: RunStatistics | None = None,
 ) -> None:
     """Render all console output for a completed benchmark run.
 
@@ -3319,6 +3327,8 @@ def _print_console_results(
     Callers that need to suppress or redirect output pass ``file``.
     """
     out = file if file is not None else sys.stdout
+    if measured is None:
+        measured = RunStatistics(stats, duration)
 
     rps = stats.total_requests / duration if duration > 0 else 0
     transfer_rate = stats.total_bytes / duration if duration > 0 else 0
@@ -3423,10 +3433,10 @@ def _print_console_results(
         print_websocket_stats(stats.ws, duration, file=out)
 
     # Latency stats (computed on finite samples only to avoid NaN/inf poisoning)
-    summary = LatencySummary(stats.latencies)
+    summary = measured.latency
     if summary.count:
         # Nearest-rank p50, consistent with the ab-style table / percentiles.
-        median = dict(compute_percentiles(summary.finite))[50]
+        median = summary.percentiles[50]
         print(f"\n{'=' * 70}", file=out)
         print("  LATENCY STATISTICS", file=out)
         print(f"{'=' * 70}", file=out)
@@ -3441,7 +3451,7 @@ def _print_console_results(
         print_percentiles(summary.finite, file=out)
 
         # ab-style "percentage of requests served within" table
-        sorted_lat = sorted(summary.finite)
+        sorted_lat = list(summary.finite)
         sorted_lat[-1] = summary.max
         n = len(sorted_lat)
         print(file=out)
@@ -3453,11 +3463,11 @@ def _print_console_results(
             )
 
         print(file=out)
-        print_latency_histogram(stats.latencies, file=out)
+        _print_histogram(summary, file=out)
 
     # Latency breakdown
     if stats.breakdowns:
-        agg = aggregate_breakdowns(stats.breakdowns)
+        agg = measured.breakdown
         print(f"\n{'=' * 70}", file=out)
         print("  LATENCY BREAKDOWN (averages)", file=out)
         print(f"{'=' * 70}", file=out)
@@ -3515,7 +3525,7 @@ def _print_console_results(
             print(f"    {safe_text(err)}: {count:>10,}", file=out)
 
     # Per-step stats (scenario mode)
-    step_stats = build_step_stats(stats, duration)
+    step_stats = measured.steps
     if step_stats:
         print(f"\n{'=' * 70}", file=out)
         print("  PER-STEP BREAKDOWN", file=out)
@@ -3559,6 +3569,7 @@ def _write_output_files(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
     threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
+    measured: RunStatistics | None = None,
 ) -> bool:
     """Write any configured output files (CSV, JSON, HTML).
 
@@ -3573,16 +3584,18 @@ def _write_output_files(
     their failures can influence the process exit code.
     """
     out = file if file is not None else sys.stdout
+    if measured is None:
+        measured = RunStatistics(stats, duration)
     ok = True
 
     if config.csv_output:
         if not write_output(
             "CSV percentile data",
             config.csv_output,
-            lambda: write_csv_output(config.csv_output, stats),
+            lambda: write_csv_output(config.csv_output, stats, measured),
         ):
             ok = False
-        elif any(math.isfinite(x) for x in stats.latencies):
+        elif measured.latency.count:
             # write_csv_output writes nothing without latency samples, so only
             # report a file that exists; an empty run is not a write failure.
             print(f"\n  CSV percentile data written to: {config.csv_output}", file=out)
@@ -3599,6 +3612,7 @@ def _write_output_files(
             interrupted=interrupted,
             threshold_results=threshold_results,
             include_thresholds=True,
+            measured=measured,
         )
         if write_output(
             "JSON results",
@@ -3610,7 +3624,9 @@ def _write_output_files(
             ok = False
 
     if config.html_output:
-        html = generate_html_report(stats, duration, connections, export_errors, interrupted)
+        html = generate_html_report(
+            stats, duration, connections, export_errors, interrupted, measured
+        )
         print(f"\n{html}", file=out)
 
     if config.html_report:
@@ -3625,6 +3641,7 @@ def _write_output_files(
             export_errors,
             interrupted,
             threshold_results,
+            measured,
         )
         if write_output(
             "HTML report",
@@ -3796,6 +3813,7 @@ def print_results(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     interrupted: bool = False,
     threshold_results: "Sequence[tuple[Threshold, float | None, bool]] | None" = None,
+    measured: RunStatistics | None = None,
 ) -> bool:
     """Print full benchmark results to stdout and write any configured output files.
 
@@ -3811,6 +3829,8 @@ def print_results(
         stderr); True otherwise. The caller decides the exit code, after its
         own threshold and baseline gates.
     """
+    if measured is None:
+        measured = RunStatistics(stats, duration)
     _print_console_results(
         stats,
         duration,
@@ -3821,6 +3841,7 @@ def print_results(
         file,
         export_errors,
         interrupted,
+        measured,
     )
     return _write_output_files(
         stats,
@@ -3834,6 +3855,7 @@ def print_results(
         export_errors,
         interrupted,
         threshold_results,
+        measured,
     )
 
 

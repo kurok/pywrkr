@@ -164,14 +164,20 @@ def _error_rate(results: dict) -> "float | None":
     return _percentage(errors, total)
 
 
+def _per_second(results: dict, key: str) -> "float | None":
+    """A rate, or None for a run of no duration, whose file has 0 there."""
+    rate = _dig(results, key)
+    return None if rate == 0 and _dig(results, "duration_sec") == 0 else rate
+
+
 #: metric name -> (accessor, unit, higher_is_better)
 _METRICS: dict[str, tuple[Callable[[dict], "float | None"], str, bool]] = {
-    "rps": (lambda r: _dig(r, "requests_per_sec"), _RATE, True),
+    "rps": (lambda r: _per_second(r, "requests_per_sec"), _RATE, True),
     "error_rate": (_error_rate, _PERCENT, False),
     "total_requests": (lambda r: _dig(r, "total_requests"), _COUNT, True),
     "total_errors": (lambda r: _dig(r, "total_errors"), _COUNT, False),
     "total_bytes": (lambda r: _dig(r, "total_bytes"), _BYTES, True),
-    "transfer_rate": (lambda r: _dig(r, "transfer_per_sec_bytes"), _BYTES, True),
+    "transfer_rate": (lambda r: _per_second(r, "transfer_per_sec_bytes"), _BYTES, True),
     "duration": (lambda r: _dig(r, "duration_sec"), _SECONDS, False),
     "min_latency": (lambda r: _dig(r, "latency", "min"), _SECONDS, False),
     "max_latency": (lambda r: _dig(r, "latency", "max"), _SECONDS, False),

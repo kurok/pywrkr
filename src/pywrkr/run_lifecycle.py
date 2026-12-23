@@ -22,6 +22,7 @@ from pywrkr.exit_codes import (
     combine_exit_codes,
 )
 from pywrkr.reporting import (
+    RunStatistics,
     _redact_urls,
     all_requests_failed,
     describe_session_mode,
@@ -154,6 +155,8 @@ async def finish_run(
         after_report: Called after the report and before the gates, for output
             of the caller.
     """
+    # Every output below reads the same statistics.
+    measured = RunStatistics(stats, duration)
     # Exports run first, so a failure shows in the report footer and in --json.
     # Off the loop thread: they do synchronous HTTP with a 10s timeout each, and
     # the loop may still serve the streaming exporter or worker connections.
@@ -165,14 +168,17 @@ async def finish_run(
         config,
         rate_limiter,
         extra_tags=export_tags,
+        measured=measured,
     )
     # Library callers (api.arun) read this; the CLI reads the return value.
     config._export_errors = failed_exports  # type: ignore[attr-defined]
 
     # Evaluated once: the verdicts the JSON records are the ones that gate the
-    # exit code, and the latency list is sorted only here.
+    # exit code.
     verdicts = (
-        evaluate_thresholds(config.thresholds, stats, duration) if config.thresholds else None
+        evaluate_thresholds(config.thresholds, stats, duration, measured)
+        if config.thresholds
+        else None
     )
     # Read before print_results writes --json: a baseline glob must not match this run.
     preloaded = preload_baseline(config)
@@ -189,6 +195,7 @@ async def finish_run(
             export_errors=failed_exports,
             interrupted=interrupted,
             threshold_results=verdicts,
+            measured=measured,
         )
     if after_report is not None:
         after_report()
@@ -222,6 +229,7 @@ async def finish_run(
             failure=failure,
             preloaded=preloaded,
             all_failed=nothing_worked,
+            measured=measured,
         )
     )
 
