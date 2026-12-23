@@ -20,6 +20,7 @@ import math
 import os
 import stat
 import sys
+import threading
 from typing import Callable, Collection, Iterable, Mapping, NoReturn
 from urllib.parse import urlparse
 
@@ -304,6 +305,23 @@ def _finite_float(raw: str) -> float:
         raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from None
     if not math.isfinite(value):
         raise argparse.ArgumentTypeError(f"must be finite, got {raw!r}")
+    return value
+
+
+def _non_negative_float(raw: str) -> float:
+    value = _finite_float(raw)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {raw!r}")
+    return value
+
+
+def _wait_seconds(raw: str) -> float:
+    """A time that a socket can wait: above 0, and within what the system can hold."""
+    value = _finite_float(raw)
+    if not 0 < value <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"must be > 0 and at most {threading.TIMEOUT_MAX:.0f}, got {raw!r}"
+        )
     return value
 
 
@@ -935,7 +953,7 @@ Examples:
     )
     parser.add_argument(
         "--think-time-multiplier",
-        type=float,
+        type=_non_negative_float,
         default=1.0,
         help="Multiply derived think times by this factor (default: 1.0)",
     )
@@ -1367,14 +1385,14 @@ invented.
     )
     parser.add_argument(
         "--think-time",
-        type=float,
+        type=_non_negative_float,
         default=None,
         metavar="SECONDS",
         help="Scenario-wide think time between steps",
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_wait_seconds,
         default=30.0,
         metavar="SECONDS",
         help="Timeout for fetching a remote spec (default: 30)",

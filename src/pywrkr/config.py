@@ -1991,6 +1991,38 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         raise ScenarioParseError(str(exc)) from None
 
     data = _parse_scenario_content(content, os.path.splitext(path)[1].lower())
+    base_dir = os.path.dirname(os.path.abspath(path))
+    scenario = parse_scenario(data, base_dir, skip_data=skip_data)
+    logger.info(
+        "Loaded scenario %r with %d steps from %s",
+        scenario.name,
+        len(scenario.steps),
+        path,
+    )
+    return scenario
+
+
+def parse_scenario(
+    data: object,
+    base_dir: str = ".",
+    *,
+    skip_data: frozenset[str] = frozenset(),
+    strict_datasets: "bool | None" = False,
+) -> Scenario:
+    """Build a scenario from the content of a scenario file, with every check of the loader.
+
+    The importers use it to check what they are about to write.
+
+    Args:
+        data: The decoded JSON or YAML document.
+        base_dir: The directory that the paths of data files are relative to.
+        skip_data: As for :func:`load_scenario`.
+        strict_datasets: As for :func:`validate_scenario_templates`. The default is
+            not strict, because ``--data`` may still supply a data set.
+
+    Raises:
+        ValueError: The document is not a scenario that pywrkr can run.
+    """
     if not isinstance(data, dict):
         raise ScenarioParseError(
             f"Scenario file must contain a JSON/YAML object, got {type(data).__name__}"
@@ -2014,9 +2046,6 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         # Validate value types before constructing the step so configuration
         # errors are reported clearly at load time instead of crashing deep in
         # aiohttp at request time.
-        # Use a distinct name so this does not shadow the `path` function
-        # parameter (the scenario file path), which is reused in the trailing
-        # log message after the loop.
         step_path = step_data["path"]
         if not isinstance(step_path, str):
             raise ValueError(
@@ -2068,9 +2097,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
             )
         )
 
-    feeders = parse_data_spec(
-        data.get("data"), os.path.dirname(os.path.abspath(path)), skip_data=skip_data
-    )
+    feeders = parse_data_spec(data.get("data"), base_dir, skip_data=skip_data)
 
     scenario = Scenario(
         name=data.get("name", "Unnamed Scenario"),
@@ -2082,14 +2109,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         session=_parse_choice(data, "session", SESSION_CHOICES),
         data=feeders,
     )
-    # Not strict about unknown data sets yet: --data may still supply one.
-    check_scenario(scenario, strict_datasets=False)
-    logger.info(
-        "Loaded scenario %r with %d steps from %s",
-        scenario.name,
-        len(steps),
-        path,
-    )
+    check_scenario(scenario, strict_datasets=strict_datasets)
     return scenario
 
 

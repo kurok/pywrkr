@@ -36,7 +36,7 @@ choose "Save all as HAR with content". Proxies such as Charles and Fiddler also 
 | `--skip-headers NAME` | none | Add a header to the skip list (repeatable, one name each). |
 | `--keep-header NAME` | none | Remove a header from the skip list (repeatable). |
 | `--no-think-time` | off | Do not derive pauses from the recording. |
-| `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. |
+| `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. At least 0. |
 | `--assert-status` | off | Add `assert_status` for recorded 2xx and 3xx responses. |
 
 Filter rules:
@@ -71,7 +71,8 @@ Headers:
   always dropped, also with `--keep-header`. A server refuses a request that carries them.
 
 Recorded text that contains `${...}` is treated as a [template](scenarios.md#templates) when the
-scenario runs.
+scenario runs. A request with a template that pywrkr cannot fill, such as `${price(1)}` or
+`${foo.bar}`, is left out of the scenario with a warning, because the file would not load.
 
 ### Scenario output
 
@@ -146,8 +147,8 @@ needs `pip install "pywrkr[yaml]"`. Swagger 2.0 is rejected; convert it first.
 | `--tag TAG`, `--tag-filter TAG` | all | Keep operations with this tag, ignoring case (repeatable). |
 | `--base-url URL` | first usable `servers[].url` | Target URL to write. |
 | `--assert-status` | off | Assert the lowest documented 2xx status. |
-| `--think-time SECONDS` | none | Scenario `think_time`. `0` means no pause. |
-| `--timeout SECONDS` | `30` | Timeout for fetching the spec. |
+| `--think-time SECONDS` | none | Scenario `think_time`, at least 0. `0` means no pause. |
+| `--timeout SECONDS` | `30` | Timeout for fetching the spec, above 0. |
 | `--ssl-verify` | off | Verify the spec host's certificate (`PYWRKR_SSL_VERIFY`). |
 | `--ca-bundle FILE` | none | Trust this CA; implies `--ssl-verify` (`PYWRKR_CA_BUNDLE`). |
 | `--allow-insecure-credentials` | off | Send URL credentials without verification (`PYWRKR_ALLOW_INSECURE_CREDENTIALS`). |
@@ -230,8 +231,8 @@ writes a scenario with no steps, which cannot be run.
 `--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
 It needs an absolute `--base-url` or `servers[].url`. Headers, bodies, names, pauses and assertions
 are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
-file. A URL file cannot hold `TRACE`: such operations are listed as skipped, and the import fails if no
-other is left.
+file. A URL file cannot hold `TRACE`: such operations are listed as skipped. The import fails if no
+operation is left.
 
 ### Text from the spec is data
 
@@ -260,7 +261,7 @@ other is left.
 |------|---------|
 | 0 | Output written. |
 | 1 | The spec could not be fetched (refused, timeout, 5xx), or the output file could not be written. |
-| 64 | Bad option, unreadable or invalid input, nothing left after HAR filtering, or an output directory that does not exist. |
+| 64 | Bad option, unreadable or invalid input, nothing left to write (but see [scenarios without steps](#the-report)), or an output directory that does not exist. |
 
 See also [exit codes](cli-reference.md#exit-codes).
 
