@@ -51,7 +51,8 @@ Filter rules:
 Dropped:
 
 - Entries that are not `http` or `https`. `ws`, `wss` and `ftp` entries are counted in a warning.
-  `data:` and similar are dropped silently. Entries with an invalid method are skipped.
+  `data:` and similar are dropped silently.
+- Entries with an invalid method or URL, with a warning.
 - Static assets, unless `--include-static`. The extension of the URL path decides: `.css`, `.js`,
   `.map`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.ico`, `.webp`, `.avif`, `.woff`, `.woff2`,
   `.ttf`, `.eot`, `.otf`, `.mp4`, `.webm`, `.mp3`, `.ogg`.
