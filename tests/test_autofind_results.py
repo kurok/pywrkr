@@ -14,7 +14,7 @@ import json
 import pytest
 
 from pywrkr.ci import render_markdown, summary_outputs
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 
 def _step(users, rps, p50, p95, p99, err, total, *, passed=True, **extra) -> dict:

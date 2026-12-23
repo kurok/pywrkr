@@ -13,9 +13,7 @@ days, for 127.0.0.1 only, and deleted afterwards. Nothing is checked in.
 from __future__ import annotations
 
 import os
-import shutil
 import ssl
-import subprocess  # nosec B404 - runs the local openssl binary with fixed arguments
 import unittest
 import warnings
 from io import StringIO
@@ -27,74 +25,7 @@ from aiohttp import web
 
 import pywrkr
 from pywrkr.config import BenchmarkConfig, SSLConfig
-
-OPENSSL = shutil.which("openssl")
-
-_OPENSSL_CONFIG = """\
-[req]
-distinguished_name = dn
-prompt = no
-[dn]
-CN = pywrkr test only
-[v3_ca]
-basicConstraints = critical, CA:TRUE
-keyUsage = critical, keyCertSign, cRLSign
-subjectKeyIdentifier = hash
-[v3_leaf]
-basicConstraints = critical, CA:FALSE
-keyUsage = critical, digitalSignature, keyEncipherment
-extendedKeyUsage = serverAuth
-subjectAltName = IP:127.0.0.1
-subjectKeyIdentifier = hash
-authorityKeyIdentifier = keyid
-"""
-
-
-def _openssl(*args: str, cwd: Path) -> None:
-    if OPENSSL is None:
-        raise RuntimeError("the openssl command is not available")
-    try:
-        subprocess.run([OPENSSL, *args], cwd=cwd, check=True, capture_output=True)  # nosec B603
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f"openssl {' '.join(args[:2])} failed: {exc.stderr.decode(errors='replace')}"
-        ) from exc
-
-
-def make_test_ca(directory: Path, name: str = "ca") -> Path:
-    """A throwaway self-signed CA certificate (and key) in *directory*."""
-    (directory / "openssl.cnf").write_text(_OPENSSL_CONFIG)
-    _openssl(
-        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-        "-keyout", f"{name}.key", "-out", f"{name}.pem",
-        "-subj", "/CN=pywrkr test CA - test only", "-config", "openssl.cnf",
-        "-extensions", "v3_ca",
-        cwd=directory,
-    )  # fmt: skip
-    return directory / f"{name}.pem"
-
-
-def make_test_pki(directory: Path) -> tuple[Path, Path, Path]:
-    """A throwaway CA and a 127.0.0.1 server certificate it signs.
-
-    Returns:
-        ``(ca_pem, server_pem, server_key)``.
-    """
-    make_test_ca(directory)
-    cfg = "openssl.cnf"
-    _openssl(
-        "req", "-new", "-newkey", "rsa:2048", "-nodes",
-        "-keyout", "server.key", "-out", "server.csr",
-        "-subj", "/CN=127.0.0.1", "-config", cfg,
-        cwd=directory,
-    )  # fmt: skip
-    _openssl(
-        "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-        "-CAcreateserial", "-days", "2", "-out", "server.pem",
-        "-extfile", cfg, "-extensions", "v3_leaf",
-        cwd=directory,
-    )  # fmt: skip
-    return directory / "ca.pem", directory / "server.pem", directory / "server.key"
+from tests.helpers import OPENSSL, make_test_ca, make_test_pki
 
 
 @unittest.skipIf(OPENSSL is None, "the openssl command is needed to make a test certificate")

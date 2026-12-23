@@ -23,7 +23,7 @@ from pywrkr.distributed import (
     _serialize_stats,
     run_master,
 )
-from tests.test_audit_distributed import _bound_port, _frame
+from tests.helpers import _bound_port, _frame
 
 BIG = 10**400
 

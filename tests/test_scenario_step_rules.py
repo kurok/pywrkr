@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import socket
 import time
 
 import pytest
@@ -15,6 +14,7 @@ from pywrkr.har_import import HarEntry, HarImportConfig, har_to_scenario
 from pywrkr.openapi_import import OpenApiImportConfig, openapi_to_scenario
 from pywrkr.templating import apply_extractors, compile_extractor
 from pywrkr.workers import _prepare_step_body, run_benchmark
+from tests.helpers import free_port
 
 
 def _run(steps, *, num_requests, think_time=0.0, http2=False, scenario_think=None):
@@ -57,9 +57,7 @@ def _run(steps, *, num_requests, think_time=0.0, http2=False, scenario_think=Non
         from hypercorn.asyncio import serve
         from hypercorn.config import Config
 
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = free_port()
         server_config = Config()
         server_config.bind = [f"127.0.0.1:{port}"]
         server_config.errorlog = None

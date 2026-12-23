@@ -13,8 +13,6 @@ import asyncio
 import contextlib
 import io
 import logging
-import os
-import socket
 import sys
 import threading
 import unittest
@@ -24,32 +22,13 @@ from aiohttp import web
 
 from pywrkr.config import BenchmarkConfig
 from pywrkr.distributed import run_master, run_worker_node
-from pywrkr.main import main
 from pywrkr.workers import (
     REQUESTS_LOGGER_NAME,
     _CurrentStderrHandler,
     apply_verbosity_logging,
     request_logger,
 )
-
-# Each xdist worker scans its own range, so parallel workers do not collide.
-_worker_number = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:] or 0)
-_next_port = [18200 + 300 * _worker_number]
-
-
-def _free_port() -> int:
-    """A free port above 18000; each call hands out a new one."""
-    for _ in range(250):
-        port = _next_port[0]
-        _next_port[0] += 1
-        with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    raise RuntimeError("no free port")
+from tests.helpers import free_port, run_main
 
 
 @pytest.fixture(autouse=True)
@@ -60,8 +39,8 @@ def _reset_request_logger():
 
 @pytest.fixture
 def server():
-    """An aiohttp server on a free port above 18000, in its own thread."""
-    port = _free_port()
+    """An aiohttp server on a free port, in its own thread."""
+    port = free_port()
     ready = threading.Event()
     stop: dict = {}
 
@@ -96,42 +75,36 @@ def server():
     thread.join(10)
 
 
-def _run_main(monkeypatch, url: str, *flags: str) -> None:
-    monkeypatch.setattr(sys, "argv", ["pywrkr", "-n", "3", "-c", "1", *flags, url])
-    with contextlib.suppress(SystemExit):
-        main()
+def _run_main(url: str, *flags: str) -> str:
+    return run_main("-n", "3", "-c", "1", *flags, url).stderr
 
 
-def test_main_v3_prints_one_status_line_per_request(monkeypatch, capsys, server):
-    _run_main(monkeypatch, server, "-v", "3")
-    err = capsys.readouterr().err
+def test_main_v3_prints_one_status_line_per_request(server):
+    err = _run_main(server, "-v", "3")
     assert err.count("[v3]") == 3
     assert "[v4]" not in err
     # Only the per-request lines: no banner, worker or merge lines from pywrkr.
     assert [ln for ln in err.splitlines() if ln.strip() and "[v3]" not in ln] == []
 
 
-def test_main_v0_prints_no_request_lines(monkeypatch, capsys, server):
-    _run_main(monkeypatch, server, "-v", "0")
-    err = capsys.readouterr().err
+def test_main_v0_prints_no_request_lines(server):
+    err = _run_main(server, "-v", "0")
     assert "[v3]" not in err and "[v4]" not in err
 
 
-def test_main_v4_prints_method_url_status_size_latency(monkeypatch, capsys, server):
-    _run_main(monkeypatch, server, "-v", "4")
-    lines = [ln for ln in capsys.readouterr().err.splitlines() if "[v4]" in ln]
+def test_main_v4_prints_method_url_status_size_latency(server):
+    err = _run_main(server, "-v", "4")
+    lines = [ln for ln in err.splitlines() if "[v4]" in ln]
     assert len(lines) == 3
     assert f"GET {server} -> 200 (2B," in lines[0]
     assert lines[0].startswith("DEBUG [pywrkr.requests] [v4]")
 
 
-def test_second_main_call_resets_the_level(monkeypatch, capsys, server):
-    _run_main(monkeypatch, server, "-v", "4")
+def test_second_main_call_resets_the_level(server):
+    _run_main(server, "-v", "4")
     assert request_logger.level == logging.DEBUG
-    capsys.readouterr()
-    _run_main(monkeypatch, server, "-v", "0")
+    err = _run_main(server, "-v", "0")
     assert request_logger.level == logging.NOTSET
-    err = capsys.readouterr().err
     assert "[v3]" not in err and "[v4]" not in err
 
 
@@ -198,7 +171,7 @@ class TestWorkerNodeAppliesMasterVerbosity(unittest.IsolatedAsyncioTestCase):
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         target = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/"
-        port = _free_port()
+        port = free_port()
         config = BenchmarkConfig(
             url=target, num_requests=4, connections=1, duration=None, verbosity=3, _quiet=True
         )

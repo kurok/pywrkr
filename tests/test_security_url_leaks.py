@@ -10,17 +10,11 @@ import pytest
 
 from pytest_pywrkr import resolve_target
 from pywrkr import arun, workers
-from pywrkr import main as main_mod
 from pywrkr.config import default_step_name
 from pywrkr.multi_url import load_url_file
+from tests.helpers import run_main
 
 _LINE = "PSOT https://svc:PW@h/x?token=SECRET\n"
-
-
-def _run_cli(argv, capsys):
-    with mock.patch("sys.argv", ["pywrkr", *argv]), pytest.raises(SystemExit) as exc:
-        main_mod.main()
-    return exc.value.code, capsys.readouterr()
 
 
 def test_resolve_target_error_redacts_the_query():
@@ -91,16 +85,16 @@ def test_url_file_unknown_method_error_hides_the_line(tmp_path):
         assert secret not in text
 
 
-def test_url_file_error_is_clean_on_the_cli(tmp_path, capsys):
+def test_url_file_error_is_clean_on_the_cli(tmp_path):
     path = tmp_path / "urls.txt"
     path.write_text(_LINE)
-    code, out = _run_cli(["--url-file", str(path), "-n", "1"], capsys)
+    code, out, err = run_main("--url-file", str(path), "-n", "1")
     assert code == 64
     # argparse's usage text names `--worker-secret SECRET`, so look for the value
     # with its marker.
-    assert "token=SECRET" not in out.err
-    assert "PW@" not in out.err
-    assert "token=SECRET" not in out.out
+    assert "token=SECRET" not in err
+    assert "PW@" not in err
+    assert "token=SECRET" not in out
 
 
 @pytest.mark.parametrize(
@@ -111,12 +105,12 @@ def test_url_file_error_is_clean_on_the_cli(tmp_path, capsys):
         "my_scheme://svc:SECRETPW@h.example/x",
     ],
 )
-def test_cli_error_for_a_malformed_url_has_no_password(target, capsys):
+def test_cli_error_for_a_malformed_url_has_no_password(target):
     """Regression: fixed by #495; kept here with the rest of the leak gate."""
-    code, out = _run_cli([target, "-n", "1"], capsys)
+    code, out, err = run_main(target, "-n", "1")
     assert code == 64
-    assert "SECRETPW" not in out.err
-    assert "SECRETPW" not in out.out
+    assert "SECRETPW" not in err
+    assert "SECRETPW" not in out
 
 
 def test_step_name_for_a_templated_url_has_no_password():

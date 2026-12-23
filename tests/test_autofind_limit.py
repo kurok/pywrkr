@@ -10,7 +10,7 @@ from pywrkr.ci import load_results, render_markdown
 from pywrkr.config import AutofindConfig, StepResult
 from pywrkr.reporting import print_autofind_summary
 from pywrkr.workers import _write_autofind_json
-from tests.test_usage_exit_code import cli, server  # noqa: F401 -- a fixture
+from tests.helpers import cli, server  # noqa: F401 -- a fixture
 
 
 def _step(users: int, passed: bool = True, **more) -> StepResult:

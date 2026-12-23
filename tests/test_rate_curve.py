@@ -32,6 +32,7 @@ from pywrkr.traffic_profiles import (
     TrafficProfile,
     parse_traffic_profile,
 )
+from tests.helpers import guard
 
 CONNECTIONS = (1, 10, 50)
 
@@ -89,21 +90,6 @@ class Sim:
 
     def elapsed(self) -> "list[float]":
         return [s - self.start for s in self.stamps]
-
-
-def guard(limiter: RateLimiter, limit: int = 200_000) -> None:
-    """Make a runaway slot search raise instead of hanging the test."""
-    real = limiter._current_rate
-    calls = [0]
-
-    def counted(now: float) -> float:
-        calls[0] += 1
-        if calls[0] > limit:
-            raise RuntimeError(f"the slot search did not stop after {limit} rate lookups")
-        return real(now)
-
-    limiter._current_rate = counted  # type: ignore[method-assign]
-    limiter._guard_calls = calls  # type: ignore[attr-defined]
 
 
 def run_sim(

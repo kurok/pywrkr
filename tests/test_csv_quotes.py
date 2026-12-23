@@ -7,7 +7,7 @@ import pytest
 
 from pywrkr.feeders import load_feeder
 from pywrkr.traffic_profiles import CsvProfile
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 ROWS = [f"{i},user{i}" for i in range(1, 1001)]
 

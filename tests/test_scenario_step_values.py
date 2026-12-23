@@ -16,7 +16,7 @@ from pywrkr.config import (
     check_scenario_steps,
     load_scenario,
 )
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 pytest.importorskip("yaml")
 

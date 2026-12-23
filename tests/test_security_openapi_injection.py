@@ -10,8 +10,6 @@ from __future__ import annotations
 import http.server
 import io
 import json
-import subprocess
-import sys
 import threading
 from unittest.mock import patch
 
@@ -27,6 +25,7 @@ from pywrkr.openapi_import import (
     openapi_to_url_file,
 )
 from pywrkr.templating import validate_function_call
+from tests.helpers import cli
 
 BASE = "http://127.0.0.1:8001"
 PINNED = OpenApiImportConfig(base_url=BASE)
@@ -264,12 +263,7 @@ def test_invalid_operator_base_url_is_a_spec_error():
 def test_cli_invalid_base_url_exits_64(tmp_path):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps(_spec({})))
-    proc = subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "pywrkr", "openapi-import", str(spec), "--base-url", "http://h/a b"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    proc = cli("openapi-import", str(spec), "--base-url", "http://h/a b")
     assert proc.returncode == 64, proc.stderr
     assert "--base-url" in proc.stderr
 
@@ -392,12 +386,7 @@ def test_cli_url_file_for_injection_spec_has_one_line_and_hits_only_the_base(tmp
         lines = out.read_text().splitlines()
         assert len(lines) == 1
         assert lines[0].startswith(f"{base}/pets/%24%7Ba%0ADELETE")
-        proc = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "pywrkr", "--url-file", str(out), "-n", "3", "-c", "1"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        proc = cli("--url-file", str(out), "-n", "3", "-c", "1")
         assert proc.returncode == 0, proc.stderr
     finally:
         for s in (first, second):

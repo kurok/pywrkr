@@ -3,7 +3,6 @@
 
 import asyncio
 import collections
-import gzip
 import json
 import os
 import tempfile
@@ -25,16 +24,12 @@ from pywrkr.backends import (
     build_ssl_context,
     create_backend,
     create_cookie_jar,
-    http2_available,
     normalize_http_version,
     target_is_ip_literal,
 )
 from pywrkr.config import LATENCY_PHASES, LatencyBreakdown
 from pywrkr.main import _build_parser, _parse_and_validate_args
-
-HTTP2_READY = http2_available()
-requires_http2 = unittest.skipUnless(HTTP2_READY, "requires pywrkr[http2]")
-
+from tests.helpers import GZIP_BODY, _H2Server, requires_http2
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -388,143 +383,6 @@ class TestStatsPlumbing(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Integration against a real HTTP/2 server
 # ---------------------------------------------------------------------------
-
-
-GZIP_BODY = gzip.compress(b"z" * 5000)
-
-
-class _H2Server:
-    """A hypercorn server speaking cleartext HTTP/2 (h2c) on an ephemeral port.
-
-    Cleartext keeps the fixture cert-free: there is no ALPN handshake, so the
-    client reaches HTTP/2 by prior knowledge, which is exactly the path
-    ``--http2`` takes against an ``http://`` target.
-    """
-
-    def __init__(self) -> None:
-        self.port = 0
-        self._shutdown = asyncio.Event()
-        self._task: "asyncio.Task | None" = None
-        self.protocols: list[str] = []
-
-    async def _app(self, scope, receive, send):
-        if scope["type"] != "http":
-            return
-        self.protocols.append(scope.get("http_version", "?"))
-        # Drain the request body. Leaving it unread makes hypercorn's h2 stream
-        # bookkeeping blow up on requests that actually carry one.
-        while True:
-            message = await receive()
-            if message["type"] != "http.request" or not message.get("more_body"):
-                break
-        if scope.get("path") == "/trickle":
-            await self._trickle(send)
-            return
-        if scope.get("path") == "/hang":
-            # Never answers; ends on shutdown.
-            await self._shutdown.wait()
-            return
-        body = b'{"ok": true}'
-        extra: list[tuple[bytes, bytes]] = []
-        if scope.get("path") == "/gzip":
-            body = GZIP_BODY
-            extra = [(b"content-encoding", b"gzip")]
-        if scope.get("path") == "/vary":
-            # Declared lengths alternate between 100 and 101.
-            body = b"v" * (100 + self.protocols.count("2") % 2)
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode()),
-                    *extra,
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
-
-    async def _trickle(self, send) -> None:
-        """Send 1 byte every 0.3 s for about 30 s, stopping early on shutdown.
-
-        The gaps are far below any per-phase read timeout, so only a cap on the
-        whole request can end it.
-        """
-        count = 100
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [(b"content-length", str(count).encode())],
-            }
-        )
-        try:
-            for i in range(count):
-                await send({"type": "http.response.body", "body": b"x", "more_body": i < count - 1})
-                with __import__("contextlib").suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self._shutdown.wait(), timeout=0.3)
-                if self._shutdown.is_set():
-                    return
-        except Exception:  # client went away mid-body; nothing to clean up
-            return
-
-    async def start(self) -> None:
-        import socket
-
-        from hypercorn.asyncio import serve
-        from hypercorn.config import Config
-
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        self.port = sock.getsockname()[1]
-        sock.close()
-
-        config = Config()
-        config.bind = [f"127.0.0.1:{self.port}"]
-        config.accesslog = None
-        config.errorlog = None
-        self._task = asyncio.create_task(
-            serve(self._app, config, shutdown_trigger=self._shutdown.wait)
-        )
-        await self._wait_ready()
-
-    async def _wait_ready(self) -> None:
-        for _ in range(100):
-            try:
-                _, writer = await asyncio.open_connection("127.0.0.1", self.port)
-                writer.close()
-                await writer.wait_closed()
-                return
-            except OSError:
-                await asyncio.sleep(0.05)
-        raise RuntimeError("h2 test server did not come up")
-
-    async def stop(self) -> None:
-        self._shutdown.set()
-        if self._task is not None:
-            with __import__("contextlib").suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._task, timeout=5)
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/"
-
-    @property
-    def gzip_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/gzip"
-
-    @property
-    def vary_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/vary"
-
-    @property
-    def hang_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/hang"
-
-    @property
-    def trickle_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/trickle"
 
 
 @requires_http2

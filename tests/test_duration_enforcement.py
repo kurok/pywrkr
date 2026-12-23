@@ -19,7 +19,7 @@ from aiohttp.test_utils import TestServer
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep
 from pywrkr.traffic_profiles import RateLimiter, StepProfile, parse_traffic_profile
 from pywrkr.workers import _calc_effective_timeout, run_benchmark, run_user_simulation
-from tests.test_rate_curve import guard
+from tests.helpers import cli, guard
 
 
 class TestAcquireDeadline(unittest.IsolatedAsyncioTestCase):
@@ -207,31 +207,11 @@ class TestDurationWithHungServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.exit_code, 1)
 
     async def test_cli_exits_1_against_hung_target(self):
-        import sys
-
         async with TestServer(_hung_app()) as server:
             url = f"http://127.0.0.1:{server.port}/"
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "pywrkr",
-                "-c",
-                "3",
-                "-d",
-                "1",
-                "--rate",
-                "20",
-                url,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            try:
-                code = await asyncio.wait_for(proc.wait(), timeout=20)
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-        self.assertEqual(code, 1)
+            argv = ("-c", "3", "-d", "1", "--rate", "20", url)
+            done = await asyncio.to_thread(cli, *argv, timeout=20)
+        self.assertEqual(done.returncode, 1)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from pywrkr.reporting import (
     rate_shortfall,
     rate_verdict,
 )
+from tests.helpers import _result_msg, free_port
 
 
 def _stats(total: int = 100) -> WorkerStats:
@@ -387,7 +388,6 @@ class TestDistributedFloor(unittest.IsolatedAsyncioTestCase):
 
     async def _run(self, *, rate, fail_on_rate, slow_s, **config_kw):
         import asyncio
-        import socket
 
         from aiohttp import web
         from aiohttp.test_utils import TestServer
@@ -403,9 +403,7 @@ class TestDistributedFloor(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/", handler)
         async with TestServer(app) as server:
             url = f"http://127.0.0.1:{server.port}/"
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
+            port = free_port()
             config = BenchmarkConfig(
                 url=url,
                 connections=1,
@@ -637,12 +635,11 @@ class TestInterruptedRunDoesNotFail(unittest.IsolatedAsyncioTestCase):
         import asyncio
         import tempfile
 
-        from pywrkr.distributed import run_master
-        from tests.test_distributed import _free_port, _recv_msg, _result_msg, _send_msg
+        from pywrkr.distributed import _recv_msg, _send_msg, run_master
 
         with tempfile.TemporaryDirectory() as tmp:
             out_json = f"{tmp}/m.json"
-            port = _free_port()
+            port = free_port()
             ready = asyncio.Event()
             config = BenchmarkConfig(
                 url="http://127.0.0.1:9/",
@@ -860,7 +857,7 @@ class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_json = f"{tmp}/m.json"
             async with TestServer(app) as server:
-                port = _free_port()
+                port = free_port()
                 config = BenchmarkConfig(
                     url=f"http://127.0.0.1:{server.port}/",
                     json_output=out_json,
@@ -946,11 +943,3 @@ class TestClusterShapedTargets(unittest.IsolatedAsyncioTestCase):
         verdict = data["rate_verdict"]
         self.assertAlmostEqual(verdict["window_sec"], 0.4, delta=0.2)
         self.assertEqual(code, 0, verdict)
-
-
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]

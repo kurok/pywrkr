@@ -11,8 +11,6 @@ import http.server
 import io
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import threading
 from unittest.mock import patch
@@ -29,6 +27,7 @@ from pywrkr.openapi_import import (
     openapi_to_url_file,
     select_operations,
 )
+from tests.helpers import cli
 
 BASE = "http://127.0.0.1:2001"
 
@@ -112,13 +111,7 @@ def test_cli_generated_scenario_does_not_reach_another_server(tmp_path):
         )
         with patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", io.StringIO()):
             _run_openapi_import(args)
-        proc = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "pywrkr", "--scenario", str(out), "-C", "sid=1"]
-            + ["-u", "1", "-d", "3"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        proc = cli("--scenario", str(out), "-C", "sid=1", "-u", "1", "-d", "3")
         assert proc.returncode == 0, proc.stderr
     finally:
         for s in (first, second):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,35 +16,16 @@ from pywrkr.config import (
     load_scenario,
 )
 from pywrkr.distributed import check_worker_target
-from pywrkr.main import main
 from pywrkr.multi_url import load_url_file
+from tests.helpers import run_main
 
 BASE = "http://127.0.0.1:9/"
 
 
-def cli(argv, capsys):
-    with patch.object(sys, "argv", ["pywrkr", *argv]):
-        with pytest.raises(SystemExit) as exc:
-            main()
-    out, err = capsys.readouterr()
-    assert "Traceback" not in err
-    return exc.value.code, out, err
-
-
-def cli_accepts(argv, capsys) -> bool:
+def cli_accepts(*argv) -> bool:
     """True when the argument validation passes (the run itself is stubbed)."""
-    with (
-        patch.object(sys, "argv", ["pywrkr", *argv]),
-        patch("pywrkr.main.run_benchmark", new_callable=AsyncMock) as run,
-    ):
-        run.return_value = (None, 0)
-        try:
-            main()
-        except SystemExit as exc:
-            return exc.code != 2
-        finally:
-            capsys.readouterr()
-    return True
+    with patch("pywrkr.main.run_benchmark", AsyncMock(return_value=(None, 0))):
+        return run_main(*argv).returncode == 0
 
 
 # --- helpers -----------------------------------------------------------------
@@ -90,43 +70,43 @@ def test_url_chars_accepts_encoded():
 # --- CLI ---------------------------------------------------------------------
 
 
-def test_cli_basic_auth_without_colon_exits_64(capsys):
-    code, _, err = cli([BASE, "-A", "useronly"], capsys)
+def test_cli_basic_auth_without_colon_exits_64():
+    code, _, err = run_main(BASE, "-A", "useronly")
     assert code == 64
     assert "--basic-auth (-A) expects user:pass" in err
     assert "useronly" not in err.replace("--basic-auth", "")
 
 
 @pytest.mark.parametrize("value", ["user:", ":p", "u:p:q"])
-def test_cli_basic_auth_accepted(value, capsys):
-    assert cli_accepts([BASE, "-A", value, "-n", "1"], capsys)
+def test_cli_basic_auth_accepted(value):
+    assert cli_accepts(BASE, "-A", value, "-n", "1")
 
 
 @pytest.mark.parametrize("value", ["-1", "5", "99"])
-def test_cli_verbosity_out_of_range_exits_64(value, capsys):
-    code, _, err = cli([BASE, f"-v={value}"], capsys)
+def test_cli_verbosity_out_of_range_exits_64(value):
+    code, _, err = run_main(BASE, f"-v={value}")
     assert code == 64
     assert "--verbosity (-v) must be between 0 and 4" in err
 
 
 @pytest.mark.parametrize("value", ["0", "1"])
-def test_cli_verbosity_accepted(value, capsys):
-    assert cli_accepts([BASE, "-v", value, "-n", "1"], capsys)
+def test_cli_verbosity_accepted(value):
+    assert cli_accepts(BASE, "-v", value, "-n", "1")
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_positional_url_whitespace_exits_64(bad, capsys):
-    code, _, err = cli([f"http://h.invalid/a{bad}b"], capsys)
+def test_cli_positional_url_whitespace_exits_64(bad):
+    code, _, err = run_main(f"http://h.invalid/a{bad}b")
     assert code == 64
     assert "whitespace or a control character at position 18" in err
     assert "h.invalid" not in err
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_url_file_whitespace_exits_64(bad, tmp_path, capsys):
+def test_cli_url_file_whitespace_exits_64(bad, tmp_path):
     f = tmp_path / "urls.txt"
     f.write_bytes(f"http://h.invalid/a{bad}b\n".encode())
-    code, _, err = cli(["--url-file", str(f)], capsys)
+    code, _, err = run_main("--url-file", str(f))
     assert code == 64
     assert "h.invalid" not in err
 
@@ -138,9 +118,9 @@ def _scenario(tmp_path, path):
 
 
 @pytest.mark.parametrize("bad", [" ", "\t", "\n"])
-def test_cli_scenario_path_whitespace_exits_64(bad, tmp_path, capsys):
+def test_cli_scenario_path_whitespace_exits_64(bad, tmp_path):
     f = _scenario(tmp_path, f"/a{bad}b")
-    code, _, err = cli([BASE, "--scenario", str(f)], capsys)
+    code, _, err = run_main(BASE, "--scenario", str(f))
     assert code == 64
     assert "scenario step 1 path contains whitespace" in err
     assert "/a" not in err.split("position")[0].split("step 0")[0]
@@ -155,8 +135,8 @@ def test_scenario_encoded_path_accepted(tmp_path):
     assert load_scenario(str(_scenario(tmp_path, "/a%20b"))).steps[0].path == "/a%20b"
 
 
-def test_cli_percent_encoded_url_accepted(capsys):
-    assert cli_accepts(["http://127.0.0.1:9/a%20b", "-n", "1"], capsys)
+def test_cli_percent_encoded_url_accepted():
+    assert cli_accepts("http://127.0.0.1:9/a%20b", "-n", "1")
 
 
 # --- url-file ----------------------------------------------------------------
@@ -291,7 +271,7 @@ def test_scenario_step_numbers_are_one_based(tmp_path):
         load_scenario(str(f))
 
 
-def test_autofind_basic_auth_reports_autofind_first(capsys):
-    code, _, err = cli([BASE, "--autofind", "-A", "useronly"], capsys)
+def test_autofind_basic_auth_reports_autofind_first():
+    code, _, err = run_main(BASE, "--autofind", "-A", "useronly")
     assert code == 64
     assert "not supported in autofind" in err

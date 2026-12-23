@@ -8,7 +8,7 @@ from pywrkr.config import load_scenario, validate_scenario_templates
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.multi_url import load_url_file
 from pywrkr.openapi_import import OpenApiImportConfig, SpecError, convert_openapi
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 URL = "http://h.test/ok"
 

@@ -3,7 +3,7 @@ import unittest
 
 import pywrkr
 from pywrkr.backends import create_backend
-from tests.test_backends import _H2Server, requires_http2
+from tests.helpers import _H2Server, requires_http2
 
 
 class CountingServer(_H2Server):

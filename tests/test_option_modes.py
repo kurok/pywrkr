@@ -11,8 +11,8 @@ from aiohttp.test_utils import TestServer as Server
 from pywrkr.config import AutofindConfig
 from pywrkr.main import _OPTION_MODES, _build_parser, _Mode, _validate_url_and_mode
 from pywrkr.workers import run_autofind
+from tests.helpers import cli
 from tests.test_cli_option_contract import _MAIN
-from tests.test_usage_exit_code import cli
 
 URL = "http://127.0.0.1:9/"
 MODES = {

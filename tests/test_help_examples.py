@@ -8,7 +8,7 @@ import pytest
 
 from pywrkr.compare import parse_fail_on
 from pywrkr.reporting import parse_threshold
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 RULE = re.compile(r"--(fail-on|threshold)\s+'([^']+)'")
 

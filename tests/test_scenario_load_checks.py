@@ -13,7 +13,7 @@ from pywrkr.config import (
     load_scenario,
 )
 from pywrkr.feeders import Feeder, validate_unique_capacity
-from pywrkr.main import _build_parser, _parse_and_validate_args
+from tests.helpers import check_scenario_args, refused
 
 URL = "http://127.0.0.1:1"
 WS = "ws://127.0.0.1:1/feed"
@@ -32,19 +32,6 @@ def unique_scenario(tmp_path, rows, steps=1):
         [{"path": "/${d.id}"}] * steps,
         data={"d": {"file": "rows.csv", "strategy": "unique"}},
     )
-
-
-def cli(path, *args):
-    parser = _build_parser()
-    namespace = parser.parse_args(["--scenario", path, *args, URL])
-    return _parse_and_validate_args(parser, namespace)
-
-
-def refused(capsys, path, *args):
-    with pytest.raises(SystemExit) as exc:
-        cli(path, *args)
-    assert exc.value.code == 64
-    return capsys.readouterr().err
 
 
 @pytest.mark.parametrize("suffix", ["json", "yaml"])
@@ -157,7 +144,7 @@ def test_undeclared_data_set_is_refused_without_data_flags(tmp_path, capsys, ste
 def test_data_flag_can_still_supply_the_set(tmp_path):
     (tmp_path / "rows.csv").write_text("col\n1\n")
     path = write(tmp_path, [{"path": "/${nope.col}"}])
-    cli(path, "--data", f"nope={tmp_path / 'rows.csv'}")
+    check_scenario_args(path, "--data", f"nope={tmp_path / 'rows.csv'}")
 
 
 def test_unknown_column_in_ws_send_is_refused(tmp_path):
@@ -168,8 +155,12 @@ def test_unknown_column_in_ws_send_is_refused(tmp_path):
 
 
 def test_keep_literal_and_extracted_variables_are_accepted(tmp_path):
-    cli(write(tmp_path, [{"path": "/${nope.col}"}], on_template_error="keep_literal"))
-    cli(write(tmp_path, [{"path": "/a", "extract": {"t": {"json": "$.t"}}}, {"path": "/${t}"}]))
+    check_scenario_args(
+        write(tmp_path, [{"path": "/${nope.col}"}], on_template_error="keep_literal")
+    )
+    check_scenario_args(
+        write(tmp_path, [{"path": "/a", "extract": {"t": {"json": "$.t"}}}, {"path": "/${t}"}])
+    )
 
 
 def test_library_run_refuses_an_undeclared_data_set(tmp_path):
@@ -209,7 +200,7 @@ def test_connections_count_as_users(tmp_path, capsys, args):
     ],
 )
 def test_enough_rows_are_accepted(tmp_path, rows, args):
-    cli(unique_scenario(tmp_path, rows), *args)
+    check_scenario_args(unique_scenario(tmp_path, rows), *args)
 
 
 def test_distributed_counts_connections_per_node(tmp_path, capsys):

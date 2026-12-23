@@ -11,7 +11,7 @@ import pytest
 from pywrkr import distributed
 from pywrkr.config import BenchmarkConfig, WorkerStats
 from pywrkr.distributed import _serialize_stats, run_master
-from tests.test_audit_distributed import _frame
+from tests.helpers import _frame
 
 
 def _run(options: dict, seconds: float, answers: bool = True):

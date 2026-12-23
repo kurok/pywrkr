@@ -24,7 +24,7 @@ from pywrkr.backends import HttpxBackend, UnsendableRequestError
 from pywrkr.config import BenchmarkConfig, WorkerStats, WsStats
 from pywrkr.templating import TemplateError, apply_extractors, compile_extractor
 from pywrkr.workers import _prepare_step_body
-from tests.test_backends import _H2Server, requires_http2
+from tests.helpers import _H2Server, requires_http2
 
 SURROGATE_JSON = '{"token":"\\ud800"}'
 

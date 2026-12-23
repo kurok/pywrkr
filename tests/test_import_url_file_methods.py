@@ -10,7 +10,7 @@ from pywrkr.har_import import convert_har
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.multi_url import load_url_file
 from pywrkr.openapi_import import OpenApiImportConfig, SpecError, convert_openapi
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 BASE = "http://127.0.0.1:1"
 ALL_OPENAPI = ("GET", "HEAD", "OPTIONS", "TRACE", "POST", "PUT", "PATCH", "DELETE")

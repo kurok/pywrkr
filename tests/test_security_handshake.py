@@ -10,7 +10,6 @@ import contextlib
 import hashlib
 import hmac
 import os
-import socket
 import unittest
 
 from pywrkr.config import BenchmarkConfig
@@ -21,6 +20,7 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from tests.helpers import free_port
 
 SECRET = "s3cret-not-known-to-attacker"
 
@@ -32,12 +32,6 @@ def _ref_mac(secret: str, role: bytes, master_nonce: bytes, worker_nonce: bytes)
 
 def _v1_hmac(secret: str, nonce: bytes) -> str:
     return hmac.new(secret.encode(), nonce, digestmod=hashlib.sha256).hexdigest()
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class _Target:
@@ -120,7 +114,7 @@ async def _open(port: int):
 
 async def _start_master(secret: str, expect_workers: int = 1, url: str = "http://127.0.0.1:1"):
     config = BenchmarkConfig(url=url, duration=1, connections=1, _quiet=True)
-    port = _free_port()
+    port = free_port()
     ready = asyncio.Event()
     task = asyncio.create_task(
         run_master(

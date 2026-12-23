@@ -6,7 +6,7 @@ import re
 import pytest
 
 from pywrkr.compare import average_results, config_differences
-from tests.test_usage_exit_code import cli, server
+from tests.helpers import cli, server
 
 __all__ = ["server"]  # the fixture
 

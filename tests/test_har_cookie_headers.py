@@ -8,15 +8,11 @@ scenario that replayed unauthenticated — silently.
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import logging
 import pathlib
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -24,6 +20,7 @@ from aiohttp.test_utils import TestServer
 from pywrkr.config import BenchmarkConfig, load_scenario
 from pywrkr.har_import import HarImportConfig, convert_har, parse_har
 from pywrkr.workers import run_user_simulation
+from tests.helpers import run_main
 
 BROWSER_HEADERS = [
     {"name": "Accept", "value": "application/json"},
@@ -223,20 +220,13 @@ def _cli(argv: list[str]) -> tuple[str, str]:
     root = logging.getLogger()
     saved_handlers, saved_level = root.handlers[:], root.level
     root.handlers = []
-    out, err = io.StringIO(), io.StringIO()
     try:
-        with (
-            patch.object(sys, "argv", ["pywrkr", "har-import", *argv]),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            from pywrkr.main import main
-
-            main()
+        done = run_main("har-import", *argv)
+        assert done.returncode is None, done.stderr
     finally:
         root.handlers = saved_handlers
         root.setLevel(saved_level)
-    return out.getvalue(), err.getvalue()
+    return done.stdout, done.stderr
 
 
 class TestCredentialWarningForCookie(unittest.TestCase):

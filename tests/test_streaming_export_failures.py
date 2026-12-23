@@ -15,7 +15,6 @@ import asyncio
 import json
 import os
 import re
-import socket
 import tempfile
 import threading
 import unittest
@@ -31,15 +30,10 @@ from pywrkr.reporting import parse_threshold
 from pywrkr.streaming import PushFailureLog, StreamingExporter
 from pywrkr.workers import run_benchmark
 from tests.collector_fixture import CollectorReceiver
+from tests.helpers import free_port
 
 SECRET = "hunter2"
 PUSH_FAILURES = re.compile(r"^\d+ of \d+ streaming pushes failed \(last: .+\)$")
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def dead_collector() -> str:

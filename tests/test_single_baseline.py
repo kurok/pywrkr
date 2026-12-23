@@ -20,8 +20,6 @@ import io
 import json
 import os
 import signal
-import socket
-import subprocess
 import sys
 import threading
 import time
@@ -57,6 +55,7 @@ from pywrkr.reporting import (
 )
 from pywrkr.websockets import run_websocket_benchmark
 from pywrkr.workers import run_benchmark, run_user_simulation
+from tests.helpers import cli, closed_port_url, finish_cli, free_port, spawn_cli
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -156,23 +155,6 @@ def target() -> Iterator[Target]:
 def failing() -> Iterator[Target]:
     with Target(status=500) as t:
         yield t
-
-
-def closed_port_url() -> str:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return f"http://127.0.0.1:{s.getsockname()[1]}/"
-
-
-def cli(*argv: str, cwd: "Path | None" = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-m", "pywrkr", *argv],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-        cwd=cwd,
-    )
 
 
 def good_file(tmp_path: Path, name: str = "b.json") -> Path:
@@ -331,17 +313,11 @@ def test_websocket_that_refuses_every_handshake_keeps_the_file(failing, tmp_path
 @posix_only
 def test_sigint_keeps_the_file_and_exits_130(target, tmp_path):
     path = good_file(tmp_path)
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "pywrkr", "-d", "20", "-c", "2", target.base + "/"]
-        + ["--save-baseline", str(path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    proc = spawn_cli("-d", "20", "-c", "2", target.base + "/", "--save-baseline", str(path))
     try:
         target.wait_for_request()
         proc.send_signal(signal.SIGINT)
-        _, err = proc.communicate(timeout=30)
+        _, err = finish_cli(proc)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -480,12 +456,6 @@ def test_failed_run_reason_is_shared_with_url_file():
 
 
 # --- master -----------------------------------------------------------------------------
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def _fake_worker(port: int, behaviour: str, requests: int = 10, errors: int = 0) -> None:

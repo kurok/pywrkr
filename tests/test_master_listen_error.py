@@ -12,7 +12,7 @@ import pytest
 
 from pywrkr.config import BenchmarkConfig
 from pywrkr.distributed import MasterListenError, run_master
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 URL = "http://127.0.0.1:1/"
 

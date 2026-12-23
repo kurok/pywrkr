@@ -18,7 +18,7 @@ from pywrkr.config import BenchmarkConfig, Interrupt, Scenario, ScenarioStep, SS
 from pywrkr.exit_codes import EXIT_INTERRUPTED
 from pywrkr.reporting import parse_threshold
 from pywrkr.workers import run_benchmark, run_user_simulation
-from tests.test_tls import OPENSSL, make_test_pki
+from tests.helpers import OPENSSL, make_test_pki
 
 #: Fails a hung run instead of the whole test session. Never reached by a run that works.
 HANG_LIMIT = 20

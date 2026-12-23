@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
-import socket
 
 import pytest
 from aiohttp import web
@@ -21,6 +20,7 @@ from pywrkr.config import (
     merge_stats,
 )
 from pywrkr.distributed import _deserialize_stats, _serialize_stats, run_master, run_worker_node
+from tests.helpers import free_port
 
 
 def _cluster(bodies, tmp_path, *, workers=2, **options) -> dict:
@@ -36,9 +36,7 @@ def _cluster(bodies, tmp_path, *, workers=2, **options) -> dict:
         app = web.Application()
         app.router.add_get("/{path:.*}", handle)
         async with Server(app) as server:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
+            port = free_port()
             config = BenchmarkConfig(
                 url=str(server.make_url("/")),
                 connections=1,

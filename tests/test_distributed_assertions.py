@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import io
 import json
-import socket
 
 import pytest
 from aiohttp import web
@@ -21,6 +20,7 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from tests.helpers import free_port
 
 RULES = {
     "assert_json": {"$.status": "ok"},
@@ -28,12 +28,6 @@ RULES = {
     "assert_body_regex": "healthy",
     "assert_max_latency": "1us",
 }
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _load(tmp_path, step: dict):
@@ -63,7 +57,7 @@ def _run(scenario, worker):
         config = BenchmarkConfig(
             url=url, connections=1, duration=None, num_requests=5, scenario=scenario, think_time=0
         )
-        port, ready = _free_port(), asyncio.Event()
+        port, ready = free_port(), asyncio.Event()
         try:
             master = asyncio.create_task(
                 run_master(config, "127.0.0.1", port, expect_workers=1, ready=ready)

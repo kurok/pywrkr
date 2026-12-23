@@ -9,7 +9,7 @@ import pytest
 
 from pywrkr.har_import import HarImportConfig, convert_har
 from pywrkr.openapi_import import OpenApiImportConfig, SpecError, convert_openapi
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 METHODS = ("GET", "POST", "TRACE")
 HEAD = "openapi: 3.0.0\nservers: [{url: 'http://h.test'}]\n"

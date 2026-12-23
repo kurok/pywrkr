@@ -7,7 +7,7 @@ import json
 import pytest
 
 from pywrkr.ci import load_results
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 GOOD_STEP = {"users": 2, "total_requests": 3, "passed": True}
 NAN, INFINITY = float("nan"), float("inf")
