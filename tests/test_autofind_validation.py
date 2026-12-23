@@ -91,6 +91,7 @@ def test_malformed_step_values(tmp_path, key, values):
     [
         ("config", ["x"]),
         ("interrupted", "yes"),
+        ("limit_found", "yes"),
         ("interrupted", True),  # with a result, which an interrupted ramp never has
         ("step_duration", 10**400),
         ("export_errors", ["x"]),
@@ -121,7 +122,7 @@ def test_malformed_keys_around_the_steps(tmp_path, key, value):
             2,
             {},
             0,
-            "**Max sustainable users:** 2",
+            "**Max sustainable users:** at least 2 (no step failed)\n",
         ),
         ([{**GOOD_STEP, "passed": False}], None, {}, 2, "none found"),
         ([], None, {"interrupted": True}, 0, "interrupted"),
@@ -132,7 +133,13 @@ def test_malformed_keys_around_the_steps(tmp_path, key, value):
             0,
             "interrupted",
         ),
-        ([{**GOOD_STEP, "p95": None}], 2, {"config": None, "export_errors": None}, 0, "** 2"),
+        (
+            [{**GOOD_STEP, "p95": None}],
+            2,
+            {"config": None, "export_errors": None},
+            0,
+            "** at least 2",
+        ),
     ],
 )
 def test_valid_ramps_are_still_reported(tmp_path, steps, maximum, more, code, text):

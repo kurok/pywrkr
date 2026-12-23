@@ -126,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** a method or a header name that HTTP cannot send (`-m 'GE T'`, `-H 'a b: x'`, `PYWRKR_HEADERS`, scenario steps, the Python API) and a negative `--ws-reconnect-delay` are refused before the run with exit code 64, instead of failing request by request. `-m get` is now the same as `-m GET` with `--autofind` and a `ws://` target. (#729)
 - **Behaviour change:** A file from `--save-baseline` lists failed metric exports in `export_errors`, like the `--json` file, so `pywrkr summary` reports them for that file too and exits 4. (#744)
 - **Behaviour change:** the Python API refuses `timeout_sec=None` with a `ValueError` before the run, also in `run_autofind`; every worker of a timed run crashed on it and no request was sent. `None` for `connections`, `threads`, `ramp_up`, `think_time` and `think_time_jitter` gets the same clear error. (#734)
+- When no `--autofind` step fails, the terminal and `pywrkr summary` report `at least N` users instead of a maximum, because the ramp ended before it found a limit. The JSON file has the new key `limit_found` for this case. (#728)
 
 ### Security
 

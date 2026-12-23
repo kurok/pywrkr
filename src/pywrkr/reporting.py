@@ -3952,8 +3952,22 @@ STALLED_LEGEND = (
 )
 
 
-def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> None:
-    """Print the autofind summary table."""
+def autofind_limit_found(steps: list[StepResult]) -> bool:
+    """Whether a step failed, so that the ramp found where the target stops.
+
+    Without one the largest passing count is only a lower bound. An interrupted
+    ramp has no verdict.
+    """
+    return any(not s.passed for s in steps) and not any(s.interrupted for s in steps)
+
+
+def print_autofind_summary(
+    steps: list[StepResult], max_users: int | None, ramp_limit: int | None = None
+) -> None:
+    """Print the autofind summary table.
+
+    *max_users* is the largest passing count, *ramp_limit* the ``--max-users`` option.
+    """
     print()
     print("=" * 60)
     print("  AUTOFIND RESULTS")
@@ -3961,7 +3975,11 @@ def print_autofind_summary(steps: list[StepResult], max_users: int | None) -> No
     if any(s.interrupted for s in steps):
         print("  Interrupted: result inconclusive")
     elif max_users is not None and max_users > 0:
-        print(f"  Maximum sustainable load: {max_users} users")
+        if autofind_limit_found(steps):
+            print(f"  Maximum sustainable load: {max_users} users")
+        else:
+            limit = "" if ramp_limit is None else f" up to --max-users {ramp_limit}"
+            print(f"  Sustainable load: at least {max_users} users (no step failed{limit})")
     else:
         print("  Maximum sustainable load: could not be determined")
     print()

@@ -112,7 +112,7 @@ outputs:
     description: Total requests completed. With --autofind, the sum over the steps.
     value: ${{ steps.summary.outputs.total_requests }}
   max-sustainable-users:
-    description: The user count an --autofind run found. Empty for every other run, when none was found, and when the ramp was interrupted.
+    description: The user count an --autofind run found; only a lower bound when no step failed. Empty for every other run, when none was found, and when the ramp was interrupted.
     value: ${{ steps.summary.outputs.max_sustainable_users }}
   results-file:
     description: Path to the JSON results file.

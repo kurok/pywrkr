@@ -3400,7 +3400,7 @@ class TestAutofindIntegration(AioHTTPTestCase):
             await pywrkr.run_autofind(config)
         text = output.getvalue()
         self.assertIn("AUTOFIND RESULTS", text)
-        self.assertIn("Maximum sustainable load:", text)
+        self.assertIn("Sustainable load: at least 4 users", text)
         self.assertIn("Step Results:", text)
         self.assertIn("Users", text)
         self.assertIn("RPS", text)

@@ -448,6 +448,7 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 | `config` | `mode` (`"autofind"`), `url`, `url_host`, `connections`, `threads` (`null`), `keep_alive`, `timeout_sec`, `read_body`, `start_users`, `max_users`, `step_multiplier`, `step_duration`, `max_error_rate`, `max_p95` |
 | `max_error_rate`, `max_p95`, `step_duration` | Also at the top level |
 | `max_sustainable_users` | The result; `null` if none was found or the ramp was interrupted |
+| `limit_found` | `true` when a step failed, so the ramp found where the target stops. `false` when none did, and `max_sustainable_users` is then only a lower bound. Also `false` after an interrupt. Missing in files from 6.0.0 and older |
 | `interrupted` | `true` when the ramp was cut short |
 | `steps` | One entry per step, in run order |
 | `export_errors` | One entry per exporter, endpoint and phase, with `steps` (count) and `users` (list) |
