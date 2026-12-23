@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import ipaddress
 import json
 import logging
@@ -279,6 +280,10 @@ def _record_extract_failures(
 # ---------------------------------------------------------------------------
 
 
+#: Latencies that a refresh of the dashboard looks at, whatever the length of the run.
+_LIVE_SAMPLES = 5_000
+
+
 class LiveDashboard:
     """Real-time terminal dashboard using rich library."""
 
@@ -298,15 +303,28 @@ class LiveDashboard:
         # it conveys relative load instead of always rendering full.
         self._peak_rps = 0.0
 
+    @classmethod
+    def warm_up(cls, config: BenchmarkConfig) -> None:
+        """Import rich and draw one panel, so that the first refresh does not stop the load.
+
+        Call it before the clock of the run starts.
+        """
+        if not config.live_dashboard or not RICH_AVAILABLE or config._quiet:
+            return
+        from rich.console import Console
+        from rich.live import Live  # noqa: F401 -- loaded here for run()
+
+        panel = cls([WorkerStats()], config, time.monotonic())._build_display()
+        Console(file=io.StringIO()).print(panel)
+
     def _build_display(
         self,
         pct_pairs: "list[tuple[int, float]] | None" = None,
     ) -> "Panel":  # noqa: F821
         """Build the rich Panel for the current dashboard state.
 
-        ``pct_pairs`` is a pre-computed list of (percentile, value) tuples
-        produced by ``compute_percentiles``.  Callers that run the sort in an
-        executor pass the result here; passing ``None`` renders a placeholder.
+        ``pct_pairs`` is a list of (percentile, value) tuples produced by
+        ``compute_percentiles``; ``None`` renders a placeholder.
         """
         from rich.markup import escape
         from rich.panel import Panel
@@ -391,15 +409,24 @@ class LiveDashboard:
         return Panel(table, title="pywrkr Live Dashboard", border_style="green")
 
     def _sample_percentiles(self) -> "list[tuple[int, float]] | None":
-        """Gather all latency samples and compute percentiles.
+        """Percentiles of the latencies so far, from a bounded random sample.
 
-        Intentionally a plain (non-async) method so it can be dispatched to a
-        thread-pool executor, keeping the sort off the asyncio event loop.
+        Sorting every latency of the run would stop the load, from a thread too:
+        ``list.sort()`` holds the interpreter lock until it is done (#712). Each
+        connection gives a share in proportion to its requests. The final report
+        does not use this sample.
         """
-        all_latencies: list[float] = []
+        total = sum(ws.latencies.total_seen for ws in self.all_stats)
+        sample: list[float] = []
         for ws in self.all_stats:
-            all_latencies.extend(ws.latencies)
-        return compute_percentiles(all_latencies) if all_latencies else None
+            if total <= _LIVE_SAMPLES:
+                sample += ws.latencies
+            elif ws.latencies:
+                # Rounded up or down at random, so that connections with less
+                # than one value to give are still represented.
+                share = int(_LIVE_SAMPLES * ws.latencies.total_seen / total + random.random())
+                sample += random.choices(ws.latencies, k=share)
+        return compute_percentiles(sample) if sample else None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """Update the dashboard every 0.5s until stop_event is set."""
@@ -411,7 +438,7 @@ class LiveDashboard:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop_event.wait(), timeout=0.5)
                     break
-                pct_pairs = await asyncio.to_thread(self._sample_percentiles)
+                pct_pairs = self._sample_percentiles()
                 live.update(self._build_display(pct_pairs))
 
 
@@ -2138,6 +2165,7 @@ async def run_benchmark(
 
     all_stats: list[WorkerStats] = []
     tasks = []
+    LiveDashboard.warm_up(config)
     start_time = time.monotonic()
     started_at = started_at_now()
     deadline = _run_deadline(config, start_time)
@@ -2353,6 +2381,7 @@ async def run_user_simulation(
     all_stats: list[WorkerStats] = []
     tasks = []
     active_users = ActiveUsers()
+    LiveDashboard.warm_up(config)
     start_time = time.monotonic()
     started_at = started_at_now()
     deadline = start_time + duration
