@@ -216,8 +216,9 @@ the workers.
 - With `--export-interval`, the master asks the workers for progress and streams a cluster-wide
   snapshot on its own clock. The workers need no extra option.
 - Totals are the sum of each worker's latest report, so they never go down.
-- Percentiles come from the pooled samples of the workers (at most 1,000 per worker per report),
-  not from averaged percentiles.
+- Percentiles, mean, median and standard deviation come from the pooled samples of the workers (at
+  most 1,000 per worker per report), not from averaged percentiles. Each worker counts by its number
+  of requests in the interval, as in the final report. Minimum and maximum are exact.
 - A worker with no report for three intervals is left out of the current window, with a warning.
   Its earlier requests stay in the totals.
 - `workers_reporting` is a label, so a change in its value starts a new series.

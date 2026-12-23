@@ -1471,7 +1471,8 @@ def _serialize_snapshot(snapshot: "Snapshot", seq: int) -> dict:
     Counters are cumulative for the sending worker, so the master must use each
     worker's *latest* message rather than summing every message it has received.
     Raw ``window_samples`` travel because percentiles cannot be merged across
-    nodes by averaging: the master pools the samples and computes its own.
+    nodes by averaging: the master pools the samples and computes its own. They
+    are capped, so the number of latencies and their extremes travel as well.
     """
     return {
         "type": MSG_PROGRESS,
@@ -1484,6 +1485,9 @@ def _serialize_snapshot(snapshot: "Snapshot", seq: int) -> dict:
         "window_requests": snapshot.window_requests,
         "window_errors": snapshot.window_errors,
         "window_samples": [round(x, 6) for x in snapshot.window_samples],
+        "window_sample_count": snapshot.window_sample_count,
+        "window_min": snapshot.window_latency.get("min"),
+        "window_max": snapshot.window_latency.get("max"),
         "active_users": snapshot.active_users,
         "final": snapshot.final,
     }
@@ -1502,6 +1506,10 @@ class WorkerProgress:
     window_requests: int
     window_errors: int
     window_samples: list[float] = field(default_factory=list)
+    #: Latencies of the interval, of which ``window_samples`` is a selection.
+    window_sample_count: int = 0
+    window_min: "float | None" = None
+    window_max: "float | None" = None
     active_users: "int | None" = None
     received_at: float = 0.0
 
@@ -1536,6 +1544,7 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
                 and math.isfinite(x)
             ):
                 samples.append(float(x))
+    low, high = _num("window_min", None), _num("window_max", None)
     users = data.get("active_users")
     if not isinstance(users, int) or isinstance(users, bool) or not 0 <= users <= _MAX_WIRE_NUMBER:
         users = None
@@ -1549,6 +1558,9 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
         window_requests=int(_num("window_requests")),
         window_errors=int(_num("window_errors")),
         window_samples=samples,
+        window_sample_count=int(_num("window_sample_count")),
+        window_min=low if low is None or low >= 0 else None,
+        window_max=high if high is None or high >= 0 else None,
         active_users=users,
         received_at=received_at,
     )
@@ -1600,7 +1612,7 @@ class ProgressAggregator:
 
     def build(self, now: float, elapsed: float, final: bool = False) -> "Snapshot | None":
         """One cluster snapshot, or None when no worker has reported yet."""
-        from pywrkr.streaming import Snapshot, window_percentiles
+        from pywrkr.streaming import Snapshot, pooled_window
 
         if not self._latest:
             return None
@@ -1610,7 +1622,7 @@ class ProgressAggregator:
         total_errors = sum(p.total_errors for p in self._latest.values())
         total_bytes = sum(p.total_bytes for p in self._latest.values())
 
-        samples: list[float] = []
+        current: list[WorkerProgress] = []
         window_requests = 0
         window_errors = 0
         window_seconds = 0.0
@@ -1621,10 +1633,21 @@ class ProgressAggregator:
                 # traffic that did not happen in this interval.
                 continue
             self._consumed_seq[index] = progress.seq
-            samples.extend(progress.window_samples)
+            current.append(progress)
             window_requests += progress.window_requests
             window_errors += progress.window_errors
             window_seconds = max(window_seconds, progress.window_seconds)
+
+        percentiles, latency = pooled_window(
+            # A worker of an older version sends no count of its latencies.
+            [(p.window_samples, p.window_sample_count or p.window_requests) for p in current]
+        )
+        if latency:
+            # The capped samples can miss a worker's fastest or slowest request.
+            lows = [p.window_min for p in current if p.window_min is not None]
+            highs = [p.window_max for p in current if p.window_max is not None]
+            latency["min"] = min([latency["min"], *lows])
+            latency["max"] = max([latency["max"], *highs])
 
         return Snapshot(
             elapsed=elapsed,
@@ -1634,17 +1657,11 @@ class ProgressAggregator:
             window_seconds=window_seconds or self.interval,
             window_requests=window_requests,
             window_errors=window_errors,
-            window_percentiles=window_percentiles(samples),
-            window_latency=_window_latency_of(samples),
+            window_percentiles=percentiles,
+            window_latency=latency,
             active_users=_sum_active_users(self._latest, stale),
             final=final,
         )
-
-
-def _window_latency_of(samples: list[float]) -> dict[str, float]:
-    from pywrkr.streaming import _window_latency
-
-    return _window_latency(samples)
 
 
 def _sum_active_users(latest: dict[int, WorkerProgress], stale: "set[int]") -> "int | None":

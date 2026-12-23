@@ -101,6 +101,9 @@ class Snapshot:
     #: own. Off by default -- a single-node run would pay for a copy it never
     #: reads.
     window_samples: tuple[float, ...] = ()
+    #: How many latencies the interval had. ``window_samples`` is capped, so a
+    #: master needs this to know how many of them each sample stands for.
+    window_sample_count: int = 0
 
     @property
     def requests_per_sec(self) -> float:
@@ -338,6 +341,7 @@ class StreamingExporter:
             window_percentiles=window_percentiles(samples),
             window_latency=_window_latency(samples),
             window_samples=self._wire_samples(samples),
+            window_sample_count=len(samples),
             active_users=self._active_users.count if self._active_users is not None else None,
             target_rate=_current_target_rate(self._rate_limiter),
             final=final,
@@ -513,6 +517,51 @@ def _window_latency(samples: Sequence[float]) -> dict[str, float]:
         "mean": statistics.mean(finite),
         "median": statistics.median(finite),
         "stdev": stdev,
+    }
+
+
+def pooled_window(
+    parts: "Sequence[tuple[Sequence[float], int]]",
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Percentiles and latency summary of several capped samples together.
+
+    Args:
+        parts: For each source, its samples and the number of latencies that
+            they stand for. A source has the weight of that number: a busy
+            worker sends no more samples than a quiet one, so counting every
+            sample the same let the quiet one set the percentiles.
+
+    Returns:
+        The values of :func:`window_percentiles` and :func:`_window_latency`.
+    """
+    weighted: list[tuple[float, float]] = []
+    for samples, count in parts:
+        finite = [x for x in samples if math.isfinite(x)]
+        if finite:
+            weight = max(count, len(finite)) / len(finite)
+            weighted.extend((x, weight) for x in finite)
+    values = [x for x, _ in weighted]
+    if len({weight for _, weight in weighted}) <= 1:
+        return window_percentiles(values), _window_latency(values)
+
+    weighted.sort()
+    total = math.fsum(weight for _, weight in weighted)
+    percentiles: dict[str, float] = {}
+    seen = 0.0
+    wanted = list(_WINDOW_PERCENTILES)
+    for value, weight in weighted:
+        seen += weight
+        # The tolerance absorbs the rounding of the running sum.
+        while wanted and seen >= wanted[0] / 100 * total * (1 - 1e-9):
+            percentiles[f"p{wanted.pop(0)}"] = value
+    mean = math.fsum(value * weight for value, weight in weighted) / total
+    variance = math.fsum(weight * (value - mean) ** 2 for value, weight in weighted) / total
+    return percentiles, {
+        "min": weighted[0][0],
+        "max": weighted[-1][0],
+        "mean": mean,
+        "median": percentiles["p50"],
+        "stdev": math.sqrt(variance),
     }
 
 
