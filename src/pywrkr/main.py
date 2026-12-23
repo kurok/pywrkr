@@ -1029,14 +1029,14 @@ def _run_compare(args: argparse.Namespace) -> None:
         try:
             rules.append(parse_fail_on(expr))
         except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
 
     try:
         baseline, sources = load_baseline(args.baseline)
         current = load_results(args.current)
     except ResultsError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     report = compare_results(baseline, current, rules, sources, strict_config=args.strict_config)
@@ -1121,14 +1121,14 @@ def _run_summary(args: argparse.Namespace) -> None:
     try:
         results = ci.load_results(args.results)
     except (OSError, ValueError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     try:
         thresholds = [parse_threshold(expr) for expr in args.thresholds]
         rules = [parse_fail_on(expr) for expr in args.fail_on]
     except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     if rules and not args.baseline:
@@ -1137,7 +1137,8 @@ def _run_summary(args: argparse.Namespace) -> None:
 
     if is_autofind_result(results) and (thresholds or args.baseline):
         print(
-            f"Error: {args.results}: is an --autofind result; --threshold, --baseline and "
+            f"Error: {safe_text(args.results)}: "
+            "is an --autofind result; --threshold, --baseline and "
             "--fail-on take a single-run file. Save a normal run at the user count you chose "
             "(-u N, without --autofind) instead.",
             file=sys.stderr,
@@ -1149,7 +1150,8 @@ def _run_summary(args: argparse.Namespace) -> None:
         count = len(endpoints) if isinstance(endpoints, list) else results.get("endpoint_count")
         noun = "endpoint" if count == 1 else "endpoints"
         print(
-            f"Error: {args.results}: is a --url-file result ({count} {noun}); --baseline and "
+            f"Error: {safe_text(args.results)}: "
+            f"is a --url-file result ({count} {noun}); --baseline and "
             "--fail-on take a single-run file. Extract one endpoint, e.g. "
             f"jq '.endpoints[0]' {args.results}",
             file=sys.stderr,
@@ -1161,7 +1163,7 @@ def _run_summary(args: argparse.Namespace) -> None:
         try:
             baseline, sources = load_baseline(args.baseline)
         except ResultsError as e:
-            print(f"Error: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
         comparison = compare_results(baseline, results, rules, sources)
 
@@ -1174,7 +1176,7 @@ def _run_summary(args: argparse.Namespace) -> None:
         try:
             endpoint_rows = ci.endpoint_outcomes(results, thresholds)
         except ValueError as e:
-            print(f"Error: {args.results}: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(args.results)}: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
         if endpoint_rows:
             outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
@@ -2372,7 +2374,7 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
             else:
                 load_results(path)
         except ResultsError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"Error: {safe_text(exc)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
 
 

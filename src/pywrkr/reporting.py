@@ -3034,7 +3034,7 @@ def _compare_with_baseline(
     if preloaded is None:
         preloaded = _read_baseline(config.baseline)
     if preloaded.error is not None:
-        print(f"\n  ERROR: {preloaded.error}", file=sys.stderr)
+        print(f"\n  ERROR: {safe_text(preloaded.error)}", file=sys.stderr)
         return EXIT_FAILED
     baseline, sources = preloaded.baseline, preloaded.sources
 

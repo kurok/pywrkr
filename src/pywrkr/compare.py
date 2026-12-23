@@ -29,6 +29,7 @@ from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
 from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
+from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
 
@@ -1201,40 +1202,43 @@ def _rows(report: ComparisonReport) -> list[tuple[str, str, str, str, str]]:
 
 def _render_table(report: ComparisonReport, file: TextIO) -> None:
     headers = ("Metric", "Baseline", "Current", "Delta", "Change")
-    rows = _rows(report)
+    # Step names, paths and rules can come from a file or another machine. Escaped
+    # before the columns are measured, and again as whole lines below.
+    rows = [[safe_text(cell) for cell in row] for row in _rows(report)]
     widths = [
         max(len(headers[i]), max((len(r[i]) for r in rows), default=0)) for i in range(len(headers))
     ]
 
-    print(f"\n{'=' * 70}", file=file)
-    print(
-        f"  BASELINE COMPARISON: {report.label}" if report.label else "  BASELINE COMPARISON",
-        file=file,
-    )
-    print(f"{'=' * 70}", file=file)
+    def line(text: str = "") -> None:
+        print(safe_text(text), file=file)
+
+    line()
+    line("=" * 70)
+    line(f"  BASELINE COMPARISON: {report.label}" if report.label else "  BASELINE COMPARISON")
+    line("=" * 70)
     if report.baseline_sources:
         label = ", ".join(report.baseline_sources)
         if report.baseline_runs > 1:
             label = f"{label} (mean of {report.baseline_runs} runs)"
-        print(f"  Baseline: {label}", file=file)
+        line(f"  Baseline: {label}")
     for warning in report.config_warnings:
-        print(f"  WARNING: config differs -- {warning}", file=file)
+        line(f"  WARNING: config differs -- {warning}")
     for note in report.baseline_notes:
-        print(f"  NOTE: {note}", file=file)
-    print(file=file)
+        line(f"  NOTE: {note}")
+    line()
 
     header_line = "  " + "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
-    print(header_line, file=file)
-    print("  " + "  ".join("-" * w for w in widths), file=file)
+    line(header_line)
+    line("  " + "  ".join("-" * w for w in widths))
     for row in rows:
-        print("  " + "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)), file=file)
+        line("  " + "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)))
 
     if report.verdicts:
-        print(file=file)
+        line()
         for verdict in report.verdicts:
             mark = "UNKNOWN" if not verdict.evaluated else ("FAIL" if verdict.regressed else "PASS")
-            print(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}", file=file)
-        print(file=file)
+            line(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}")
+        line()
         if report.regressed:
             total = len(report.verdicts)
             unknown = report.unevaluated
@@ -1245,9 +1249,9 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
                     summary += f", {unknown} could not be evaluated"
             else:
                 summary = f"{unknown} of {total} rule(s) could not be evaluated"
-            print(f"  REGRESSION: {summary}", file=file)
+            line(f"  REGRESSION: {summary}")
         else:
-            print(f"  OK: all {len(report.verdicts)} rule(s) passed", file=file)
+            line(f"  OK: all {len(report.verdicts)} rule(s) passed")
 
 
 def _render_markdown(report: ComparisonReport, file: TextIO) -> None:

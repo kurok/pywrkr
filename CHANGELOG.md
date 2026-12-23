@@ -110,6 +110,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `config` block of the results records `rate_ramp`, `traffic_profile`, `ramp_up`, `think_time`, `think_time_jitter`, `message_interval` and `http2`, and `pywrkr compare` and `--baseline` warn when they differ. With `--strict-config` such a comparison now exits 1. (#722)
 - The statistics of a finished run are computed once and shared by the exports, the gates and all reports, so a run with several outputs ends sooner. `pywrkr compare` and `pywrkr summary` treat `rps` and `transfer_rate` of a run with no duration as not measured, as the live gate does. (#723)
 
+### Security
+
+- The table of `pywrkr compare` and `--baseline` escapes control characters and line breaks in step names, paths, warnings and notes. The error messages of `compare` and `summary` do the same. (#724)
+
 ## [6.0.0] - 2026-12-22
 
 A correctness release: settings that were silently ignored now work or are refused, distributed runs evaluate every scenario assertion, scenario steps run as the file describes them, the Terraform stacks and Jenkins pipelines start valid runs and report the real verdict, and the documentation is rewritten.
