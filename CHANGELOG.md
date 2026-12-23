@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** the Python API refuses `timeout_sec=None` with a `ValueError` before the run, also in `run_autofind`; every worker of a timed run crashed on it and no request was sent. `None` for `connections`, `threads`, `ramp_up`, `think_time` and `think_time_jitter` gets the same clear error. (#734)
 - When no `--autofind` step fails, the terminal and `pywrkr summary` report `at least N` users instead of a maximum, because the ramp ended before it found a limit. The JSON file has the new key `limit_found` for this case. (#728)
 - The `openapi-import` report now fits the file that was written: it no longer says that `--data` can set a plain `${name}`, it lists required cookie parameters under Skipped and query and cookie API keys as not written, and for a URL file it gives the number of URLs, names only placeholders that are in the file, and says when request bodies or header parameters are lost. (#739)
+- A scenario step with an `assert_max_latency` that has no time unit, such as `500`, now logs a warning that names the step when the file loads, as `--threshold` does. The number still means seconds. (#736)
 
 ### Security
 

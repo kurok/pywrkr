@@ -74,8 +74,8 @@ _DURATION_PATTERN = re.compile(r"\A\s*([0-9]*\.?[0-9]+)\s*(ms|us|s)?\s*\Z")
 def parse_duration(raw: object, where: str) -> float:
     """Parse ``500ms`` / ``1.5s`` / ``250us`` into seconds.
 
-    A bare number is read as seconds, matching ``--threshold``, but warns
-    through the caller's error message if it looks like a mistake is likely.
+    A bare number is read as seconds, matching ``--threshold``. A caller for which
+    that is a likely mistake warns about it, see :func:`warn_without_time_unit`.
 
     Raises:
         ValueError: The value is not a positive duration.
@@ -103,6 +103,21 @@ def parse_duration(raw: object, where: str) -> float:
     if unit == "us":
         return value / 1_000_000.0
     return value
+
+
+def warn_without_time_unit(raw: object, where: str) -> None:
+    """Warn when *raw*, which :func:`parse_duration` accepts, has no time unit.
+
+    ``500`` nearly always means 500 ms, and a check of 500 seconds never fails.
+    """
+    if raw is None or (isinstance(raw, str) and raw.rstrip().endswith("s")):
+        return
+    logger.warning(
+        "%s: %r has no time unit; interpreting it as seconds. "
+        "Add an explicit unit (e.g. '500ms') to avoid silently checking in seconds.",
+        where,
+        raw,
+    )
 
 
 @dataclass(frozen=True)
