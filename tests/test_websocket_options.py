@@ -248,8 +248,17 @@ class TestFollowRedirects(_ServerCase):
         self.seen: list = []
 
         async def target(request):
+            """End the run when both sockets are open, however long that takes.
+
+            A client sends its message only after it counted the socket as open.
+            """
             self.seen.append(request.headers.copy())
-            return await _echo(request)
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.receive()
+            await self.both_open.wait()
+            await ws.close()
+            return ws
 
         async def redirect(request):
             raise web.HTTPFound(request.query["to"])
@@ -258,9 +267,11 @@ class TestFollowRedirects(_ServerCase):
         self.netloc = await self.serve({"/ws": target, "/moved": redirect})
 
     async def run_to(self, to: str, follow: bool):
+        self.both_open = asyncio.Barrier(2)
         config = _config(
             f"ws://{self.netloc}/moved?to={to}",
-            duration=0.3,
+            duration=30,  # only a limit: every socket ends by itself
+            messages=["x"],
             follow=follow,
             headers={"X-Api-Key": "secret", "User-Agent": "mine"},
             auth="user:pass",
