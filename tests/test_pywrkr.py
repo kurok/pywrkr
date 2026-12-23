@@ -6289,7 +6289,8 @@ class TestDistributedHelpers(unittest.TestCase):
         asyncio.run(_run())
 
     def test_merge_worker_stats_step_latency_cap(self):
-        from pywrkr.workers import _MAX_STEP_NAMES, merge_stats
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import merge_stats
 
         stats1 = pywrkr.WorkerStats()
         # Fill up to the cap
@@ -6313,7 +6314,8 @@ class TestRecordStepLatencyOverflow(unittest.TestCase):
     """Cover the overflow bucket in _record_step_latency."""
 
     def test_overflow_to_other_steps(self):
-        from pywrkr.workers import _MAX_STEP_NAMES, _record_step_latency
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import _record_step_latency
 
         stats = pywrkr.WorkerStats()
         # Fill up to max
@@ -6326,7 +6328,8 @@ class TestRecordStepLatencyOverflow(unittest.TestCase):
         self.assertEqual(stats.step_latencies["[other steps]"], [0.05])
 
     def test_existing_step_no_overflow(self):
-        from pywrkr.workers import _MAX_STEP_NAMES, _record_step_latency
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import _record_step_latency
 
         stats = pywrkr.WorkerStats()
         for i in range(_MAX_STEP_NAMES):
@@ -6344,7 +6347,8 @@ class TestRecordStepLatencyOverflow(unittest.TestCase):
         fix routes the error path through `_record_step_latency` too — this
         test pins the cap behaviour for a step name that arrives only via
         the error branch."""
-        from pywrkr.workers import _MAX_STEP_NAMES, _record_step_latency
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import _record_step_latency
 
         stats = pywrkr.WorkerStats()
         for i in range(_MAX_STEP_NAMES):
@@ -6717,7 +6721,8 @@ class TestWorkerStepLatencyMergeCap(unittest.TestCase):
     """Cover _merge_all_stats step_latencies cap when merging overflow."""
 
     def test_merge_overflow_step_names(self):
-        from pywrkr.workers import _MAX_STEP_NAMES, merge_stats
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import merge_stats
 
         # One stats fills up to cap, another has a new key
         stats1 = pywrkr.WorkerStats()

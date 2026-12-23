@@ -615,16 +615,6 @@ _STEP_THRESHOLD_PATTERN = re.compile(
     r"(?P<value>[0-9]*\.?[0-9]+)\s*(?P<unit>ms|s|us|%)?\s*$"
 )
 
-_PERCENTILE_MAP = {
-    "p50": 50,
-    "p75": 75,
-    "p90": 90,
-    "p95": 95,
-    "p99": 99,
-    "p99.9": 99.9,
-    "p99.99": 99.99,
-}
-
 #: ``==`` is exact, which only means something for integers and a rate that is
 #: derived from them; on a measured latency it would never hold.
 _EQUALITY_METRICS = frozenset({"total_requests", "total_errors", "total_bytes", "error_rate"})
