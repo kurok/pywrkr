@@ -73,26 +73,38 @@ _COUNT = "count"
 _BYTES = "bytes"
 
 
-class _Mean(float):
-    """The mean of several runs, with its exact value.
+class _ExactFloat(float):
+    """A computed number, such as a mean or a rate, with its exact value.
 
-    A mean of three runs often has no float, and rounding it moves a rule's exact
-    limit (#671). It is an ordinary float everywhere else, JSON output included.
+    Many of them have no float: 2 errors in 300 requests, or the mean of three
+    runs. Rounding moves the exact limit of a rule (#671). It is an ordinary
+    float everywhere else, JSON output included.
     """
 
     exact: Fraction
 
     @classmethod
-    def of(cls, numbers: Sequence[float]) -> "_Mean":
-        exact = sum(map(_exact, numbers), Fraction(0)) / len(numbers)
-        mean = cls(exact)
-        mean.exact = exact
-        return mean
+    def of(cls, exact: Fraction) -> "_ExactFloat":
+        number = cls(exact)
+        number.exact = exact
+        return number
 
 
 def _exact(number: float) -> Fraction:
     """*number* as a results file spells it: 0.1 is one tenth, not the nearest binary value."""
-    return number.exact if isinstance(number, _Mean) else Fraction(Decimal(str(number)))
+    return number.exact if isinstance(number, _ExactFloat) else Fraction(Decimal(str(number)))
+
+
+def _mean(numbers: Sequence[float]) -> float:
+    return _ExactFloat.of(sum(map(_exact, numbers), Fraction(0)) / len(numbers))
+
+
+def _percentage(part: float, whole: float) -> "float | None":
+    """*part* of *whole* in percent; None when it is too large for a float."""
+    try:
+        return _ExactFloat.of(_exact(part) * 100 / _exact(whole))
+    except OverflowError:
+        return None
 
 
 def _num(value: Any) -> "float | None":
@@ -104,7 +116,7 @@ def _num(value: Any) -> "float | None":
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, _Mean):
+    if isinstance(value, _ExactFloat):
         return value
     try:
         number = float(value)
@@ -134,12 +146,15 @@ def _error_rate(results: dict) -> "float | None":
     None when no requests were made: a rate over nothing is undefined, not
     zero. Returning 0.0 there let ``error_rate < 1%`` pass on a run that never
     completed a request. See #213.
+
+    For an averaged baseline both counts are means over the same runs, so this is
+    the pooled rate: total errors over total requests, as for a step.
     """
     total = _dig(results, "total_requests")
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return _num(errors * 100 / total)
+    return _percentage(errors, total)
 
 
 #: metric name -> (accessor, unit, higher_is_better)
@@ -263,15 +278,15 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
                 return rate
             # 6.0.0 and earlier rounded the rate to 8 places. Against a full one,
             # an equal run would look like a change.
-            full = errors * 100 / count
-            return full if round(full, 8) == round(rate, 8) else rate
+            full = _percentage(errors, count)
+            return full if full is not None and round(full, 8) == round(rate, 8) else rate
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
         errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
-        return _num(errors * 100 / attempts) if attempts else None
+        return _percentage(errors, attempts) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -735,7 +750,7 @@ def _average_node(nodes: Sequence[Any]) -> Any:
         if any(_non_finite(n) for n in nodes):
             return None  # the mean of a run that was not measured is not measured
         numbers = [n for n in map(_num, nodes) if n is not None]
-        return _Mean.of(numbers)
+        return _mean(numbers)
     if isinstance(first, dict):
         dicts = [n for n in nodes if isinstance(n, dict)]
         keys = list(dict.fromkeys(key for node in dicts for key in node))
@@ -793,7 +808,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
             block["error_rate"] = None  # not measured: the pool would be wrong
         elif attempts > 0:
             errors = sum(_step_errors(b) for b in blocks)
-            block["error_rate"] = errors * 100 / attempts
+            block["error_rate"] = _percentage(errors, attempts)
         else:
             block.pop("error_rate", None)
         block["baseline_runs"] = len(blocks)

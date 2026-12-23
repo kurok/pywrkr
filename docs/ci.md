@@ -236,7 +236,9 @@ pywrkr compare 'baselines/*.json' current.json --fail-on "p95 > +10%"
 - The glob is read before the current run writes anything, so a run is never part of its own
   average.
 - Each value is a mean of the per-run values, percentiles included.
-- A step's `error_rate` is pooled: total errors over total attempts.
+- `error_rate` is pooled instead, for the run and for each step: total errors over total requests. A
+  run with 1 failed request of 1 and a run with 0 of 99 give 1%, not 50%. Runs without a request do
+  not change it.
 - A step or percentile that only some files have is averaged over those files. The output notes
   steps with fewer runs.
 - Files that disagree on a config field are reported, and fail under `--strict-config`.
