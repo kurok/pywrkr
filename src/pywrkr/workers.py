@@ -46,13 +46,6 @@ from pywrkr.config import (
     normalize_content_encoding,
     rps_slot_duration,
 )
-from pywrkr.exit_codes import (
-    EXIT_EXPORT_FAILED,
-    EXIT_FAILED,
-    EXIT_INTERRUPTED,
-    EXIT_THRESHOLD,
-    combine_exit_codes,
-)
 from pywrkr.feeders import DataRuntime
 from pywrkr.reporting import (
     RICH_AVAILABLE,
@@ -62,21 +55,18 @@ from pywrkr.reporting import (
     _redact_urls,
     _url_host,
     aggregate_breakdowns,
-    all_requests_failed,
     compute_percentiles,
-    describe_session_mode,
-    evaluate_thresholds,
     format_bytes,
     format_duration,
     output_write_message,
-    preload_baseline,
     print_autofind_summary,
-    print_results,
-    print_threshold_results,
-    rate_verdict,
-    run_baseline_gate,
-    run_observability_exports,
     started_at_now,
+)
+from pywrkr.run_lifecycle import (
+    finish_run,
+    log_run_settings,
+    report_crashes,
+    run_with_own_interrupt,
 )
 from pywrkr.status_keys import status_code_key, status_code_name, status_label
 from pywrkr.streaming import Snapshot, StreamingExporter
@@ -1976,10 +1966,7 @@ async def _finalize_run(
         # _execute_request only catches network errors; any other exception
         # escaping a worker would otherwise be discarded here, masking dropped
         # load as a clean, successful run.
-        for i, r in enumerate(results):
-            if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                crashed_workers += 1
-                logger.error("Worker %d crashed: %s: %s", i, type(r).__name__, _redact_urls(str(r)))
+        crashed_workers = report_crashes(results, "Worker", logger)
 
         # Signal all workers to stop before accessing shared stats to avoid
         # race conditions where a still-running worker mutates stats during merge.
@@ -2025,133 +2012,34 @@ async def _finalize_run(
         len(merged.breakdowns),
     )
 
-    # Observability exports run first so a failure can be shown in the report
-    # footer and recorded in --json. The report is still printed in full.
-    # Off the loop thread: these do synchronous HTTP with a 10s timeout each,
-    # and _finalize_run is a coroutine. Blocking here stalls the streaming
-    # exporter and, in distributed mode, the worker connections that the same
-    # loop is still servicing.
-    final_errors = await asyncio.to_thread(
-        run_observability_exports, merged, actual_duration, concurrency, config, rate_limiter
-    )
-    export_errors = streaming_errors + final_errors
-    # Library callers (api.arun) read this; the CLI reads the return value.
-    config._export_errors = export_errors  # type: ignore[attr-defined]
-
-    # Evaluated once: the verdicts the JSON records are the ones that gate the
-    # exit code, and the latency list is sorted only here.
-    th_results = (
-        evaluate_thresholds(config.thresholds, merged, actual_duration)
-        if config.thresholds
-        else None
-    )
-    # Read before print_results writes --json: a baseline glob must not match this run.
-    preloaded = preload_baseline(config)
-    outputs_ok = True
-    if not quiet:
-        outputs_ok = print_results(
-            merged,
-            actual_duration,
-            concurrency,
-            start_time,
-            config,
-            rate_limiter,
-            started_at=started_at,
-            export_errors=export_errors,
-            interrupted=interrupted,
-            threshold_results=th_results,
-        )
-        summary = streaming.summary() if streaming is not None else None
-        if summary:
+    def report_streaming() -> None:
+        if streaming is None:
+            return
+        summary = streaming.summary()
+        if summary and not quiet:
             print(f"\n  {summary}", file=sys.stdout)
-    if streaming is not None and not streaming.all_delivered:
-        logger.warning(
-            "Streaming export incomplete: %d failed, %d never delivered, %d dropped. "
-            "The collector was unreachable or could not keep up.",
-            streaming.failed,
-            streaming.undelivered,
-            streaming.dropped,
-        )
-
-    codes: list[int] = []
-    if th_results is not None:
-        if not quiet:
-            print_threshold_results(
-                th_results,
-                file=sys.stdout,
-                known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
-                target=f"{config.method} {loggable_url(config.url, keep_query_names=True)}",
+        if not streaming.all_delivered:
+            logger.warning(
+                "Streaming export incomplete: %d failed, %d never delivered, %d dropped. "
+                "The collector was unreachable or could not keep up.",
+                streaming.failed,
+                streaming.undelivered,
+                streaming.dropped,
             )
-        if any(not passed for _, _, passed in th_results):
-            codes.append(EXIT_THRESHOLD)
 
-    # Baseline gate. Precedence among the gates is decided once, in
-    # combine_exit_codes: threshold (2) > regression (3) > failed (1) > export (4).
-    codes.append(
-        run_baseline_gate(
-            merged,
-            actual_duration,
-            concurrency,
-            config,
-            rate_limiter,
-            started_at=started_at,
-            interrupted=interrupted,
-            failure=None if outputs_ok else "an output file could not be written",
-            preloaded=preloaded,
-        )
-    )
-
-    # No threshold needed: a run in which every request failed never reached
-    # the target, so a CI gate must not see it as a pass.
-    if all_requests_failed(merged):
-        logger.warning(
-            "Every request to %s failed (%d/%d); exiting non-zero.",
-            loggable_url(config.url),
-            merged.errors,
-            merged.total_requests,
-        )
-        codes.append(EXIT_FAILED)
-
-    # A crashed worker means load/data was silently dropped.
-    if merged.crashed_workers:
-        codes.append(EXIT_FAILED)
-
-    # --fail-on-rate: the run carried less load than asked for, so the numbers
-    # describe a load that was never applied. Off unless the caller opts in —
-    # combine_exit_codes puts a threshold breach (2) above it, so a specific SLO
-    # verdict still wins. The assessment is shared with the report and the JSON,
-    # so the number that fails the run is the number on screen (#451).
-    rate_check = rate_verdict(
-        config,
-        merged.total_requests,
+    exit_code = await finish_run(
+        merged,
         actual_duration,
+        concurrency,
+        config,
+        start_time=start_time,
+        started_at=started_at,
         interrupted=interrupted,
-        send_span=merged.rate_span,
+        quiet=quiet,
+        rate_limiter=rate_limiter,
+        export_errors=streaming_errors,
+        after_report=report_streaming,
     )
-    if rate_check is not None and rate_check.floor_failed:
-        logger.error(
-            "Achieved %.2f rps of the %.2f %starget, below the --fail-on-rate %s%% floor.",
-            rate_check.achieved_rps,
-            rate_check.target_rps,
-            "average " if rate_check.target_rps != config.rate else "",
-            f"{rate_check.fail_on_rate:g}",
-        )
-        codes.append(EXIT_FAILED)
-
-    # An unwritable --json/--csv/--html-report was reported by print_results;
-    # it fails the run only after the gates above have had their say.
-    if not outputs_ok:
-        codes.append(EXIT_FAILED)
-
-    # A dead collector is the weakest signal: it ranks below every verdict about
-    # the target, so it only decides the exit code of an otherwise clean run.
-    if export_errors:
-        codes.append(EXIT_EXPORT_FAILED)
-    # Outranks every verdict above: the numbers are partial, so a pass means
-    # nothing, and a caller must see that the run was cut short.
-    if interrupted:
-        codes.append(EXIT_INTERRUPTED)
-    exit_code = combine_exit_codes(*codes)
 
     if on_complete is not None:
         on_complete(merged, actual_duration, concurrency)
@@ -2202,22 +2090,18 @@ async def run_benchmark(
         False.
     """
     if interrupt is None:
-        # No shared state from a caller: this run owns its signal handlers (unless
-        # a library caller asked for none) and tears them down when it ends.
-        own_interrupt = Interrupt()
-        uninstall = own_interrupt.install() if install_signal_handlers else None
-        try:
-            return await run_benchmark(
+        # No shared state from a caller: this run owns its signal handlers.
+        return await run_with_own_interrupt(
+            lambda own: run_benchmark(
                 config,
                 on_tick=on_tick,
                 install_signal_handlers=False,
                 on_complete=on_complete,
                 on_snapshot=on_snapshot,
-                interrupt=own_interrupt,
-            )
-        finally:
-            if uninstall is not None:
-                uninstall()
+                interrupt=own,
+            ),
+            install_signal_handlers=install_signal_handlers,
+        )
     # Sub-runs (distributed workers, autofind steps) and library callers set
     # _quiet: they own the reporting, so this one stays silent.
     quiet = getattr(config, "_quiet", False)
@@ -2225,28 +2109,11 @@ async def run_benchmark(
     mode_str = (
         f"{config.num_requests} requests" if config.num_requests else f"{config.duration}s duration"
     )
-    logger.info("Running benchmark: %s", loggable_url(config.url))
-    logger.info(
-        "  %d worker groups, %d connections, %s", config.threads, config.connections, mode_str
+    log_run_settings(
+        config,
+        "Running benchmark",
+        [f"{config.threads} worker groups, {config.connections} connections, {mode_str}"],
     )
-    logger.info(
-        "  Method: %s, Timeout: %ss, Keep-Alive: %s",
-        config.method,
-        config.timeout_sec,
-        "yes" if config.keepalive else "no",
-    )
-    if config.rate is not None:
-        rate_str = f"{config.rate:,.0f} req/s"
-        if config.rate_ramp is not None:
-            rate_str += f" -> {config.rate_ramp:,.0f} req/s (ramp)"
-        logger.info("  Rate Limit: %s", rate_str)
-    if config.random_param:
-        logger.info("  Cache-Buster: random _cb= parameter per request")
-    if config.basic_auth:
-        logger.info("  Auth: Basic (user=%s)", config.basic_auth.split(":")[0])
-    if config.cookies:
-        logger.info("  Cookies: %d", len(config.cookies))
-    logger.info("")
 
     # Per run, because the run's own deadline sets stop_event too and that is not
     # an interrupt. The relay copies a signal onto them.
@@ -2424,56 +2291,33 @@ async def run_user_simulation(
         in :func:`run_benchmark`.
     """
     if interrupt is None:
-        # No shared state from a caller: this run owns its signal handlers (unless
-        # a library caller asked for none) and tears them down when it ends.
-        own_interrupt = Interrupt()
-        uninstall = own_interrupt.install() if install_signal_handlers else None
-        try:
-            return await run_user_simulation(
+        # No shared state from a caller: this run owns its signal handlers.
+        return await run_with_own_interrupt(
+            lambda own: run_user_simulation(
                 config,
                 on_tick=on_tick,
                 install_signal_handlers=False,
                 on_complete=on_complete,
                 on_snapshot=on_snapshot,
-                interrupt=own_interrupt,
+                interrupt=own,
                 tail=tail,
-            )
-        finally:
-            if uninstall is not None:
-                uninstall()
+            ),
+            install_signal_handlers=install_signal_handlers,
+        )
     num_users = config.users
     duration = config.duration or 60.0
     quiet = getattr(config, "_quiet", False)
 
-    if not quiet:
-        logger.info("Running user simulation: %s", loggable_url(config.url))
-        logger.info("  %d virtual users, %s duration", num_users, format_duration(duration))
-        logger.info(
-            "  Ramp-up: %s, Think time: %s (jitter: %s)",
-            format_duration(config.ramp_up),
-            format_duration(config.think_time),
-            f"{config.think_time_jitter:.0%}",
-        )
-        logger.info(
-            "  Method: %s, Timeout: %ss, Keep-Alive: %s",
-            config.method,
-            config.timeout_sec,
-            "yes" if config.keepalive else "no",
-        )
-        if config.rate is not None:
-            rate_str = f"{config.rate:,.0f} req/s"
-            if config.rate_ramp is not None:
-                rate_str += f" -> {config.rate_ramp:,.0f} req/s (ramp)"
-            logger.info("  Rate Limit: %s", rate_str)
-        if config.random_param:
-            logger.info("  Cache-Buster: random _cb= parameter per request")
-        logger.info("  Sessions: %s", describe_session_mode(config))
-        if config.scenario is not None and config.scenario.data:
-            for name, feeder in config.scenario.data.items():
-                logger.info(
-                    "  Data: %s -- %d rows, strategy=%s", name, len(feeder.rows), feeder.strategy
-                )
-        logger.info("")
+    log_run_settings(
+        config,
+        "Running user simulation",
+        [
+            f"{num_users} virtual users, {format_duration(duration)} duration",
+            f"Ramp-up: {format_duration(config.ramp_up)}, "
+            f"Think time: {format_duration(config.think_time)} "
+            f"(jitter: {config.think_time_jitter:.0%})",
+        ],
+    )
 
     # Per run, because the run's own deadline sets stop_event too and that is not
     # an interrupt. The relay copies a signal onto them.

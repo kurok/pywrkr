@@ -13,7 +13,6 @@ import os
 import random
 import re
 import socket
-import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -60,10 +59,7 @@ from pywrkr.config import (
     validate_target_url,
 )
 from pywrkr.exit_codes import (
-    EXIT_EXPORT_FAILED,
-    EXIT_FAILED,
     EXIT_INTERRUPTED,
-    combine_exit_codes,
 )
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
@@ -74,16 +70,10 @@ from pywrkr.feeders import (
 )
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.reporting import (
-    all_requests_failed,
-    evaluate_thresholds,
-    preload_baseline,
     print_results,
-    print_threshold_results,
-    rate_verdict,
-    run_baseline_gate,
-    run_observability_exports,
     started_at_now,
 )
+from pywrkr.run_lifecycle import finish_run
 from pywrkr.status_keys import OTHER_STATUS, normalize_status_key
 from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
@@ -2625,209 +2615,90 @@ async def run_master(
         merged.ws = None
 
     logger.info("Master: %s worker(s) reported. Merged results:", len(all_stats))
-    # Override _quiet for printing
-    report_config = BenchmarkConfig(
-        url=config.url,
-        connections=config.connections * len(all_stats),
-        duration=config.duration,
-        # The cluster's -n total, not a node's share.
-        num_requests=config.num_requests,
-        method=config.method,
-        keepalive=config.keepalive,
-        http2=config.http2,
-        read_body=config.read_body,
-        session_cookies=config.session_cookies,
-        scenario=config.scenario,
-        # Recorded in the merged JSON and baseline, so they must be the run's
-        # values, not the defaults.
-        threads=config.threads,
-        timeout_sec=config.timeout_sec,
-        # -u is per worker, like -c: the report covers the users of every node
-        # that reported.
-        users=None if config.users is None else config.users * len(all_stats),
-        ramp_up=config.ramp_up,
-        think_time=config.think_time,
-        think_time_jitter=config.think_time_jitter,
-        csv_output=config.csv_output,
-        json_output=config.json_output,
-        html_output=config.html_output,
-        html_report=config.html_report,
-        # How many nodes actually reported rides along with the numbers, so a
-        # partial run stays identifiable in JSON output and in whatever the
-        # metrics landed in -- not only in the exit code.
+    # The report covers every node that reported. -c and -u are per worker, while
+    # -n is the cluster's total. How many nodes reported rides along with the
+    # numbers, so a partial run stays identifiable in JSON output and in whatever
+    # the metrics landed in -- not only in the exit code.
+    reported = len(all_stats)
+    report_config = replace(
+        config,
+        connections=config.connections * reported,
+        users=None if config.users is None else config.users * reported,
+        rate_nodes=reported,
         tags={
             **config.tags,
-            "workers_reported": str(len(all_stats)),
+            "workers_reported": str(reported),
             "workers_expected": str(expect_workers),
         },
-        otel_endpoint=config.otel_endpoint,
-        prom_remote_write=config.prom_remote_write,
-        thresholds=config.thresholds,
-        rate=config.rate,
-        rate_ramp=config.rate_ramp,
-        # The profile decides the average the cluster was asked for; without it
-        # the master judged a shaped run against the flat --rate. Absolute
-        # levels run in full on every worker, so the node count scales them.
-        traffic_profile=config.traffic_profile,
-        rate_nodes=len(all_stats),
-        # The floor travels with the merged report so the master's verdict, its
-        # JSON and its console warning all describe the same gate (#451).
-        fail_on_rate=config.fail_on_rate,
-        # The gate belongs to the merged cluster result, not to any one worker
-        # (each of which saw only its own share of the load).
-        baseline=config.baseline,
-        save_baseline=config.save_baseline,
-        fail_on=config.fail_on,
-        strict_config=config.strict_config,
-        compare_format=config.compare_format,
+        _quiet=False,
     )
     # As in a single run: with -u the concurrency is the number of users, and the
     # connection pool is recorded on its own (``pool_size``).
     concurrency = report_config.connections if report_config.users is None else report_config.users
-    # Worker timelines are rebased to per-worker [0, duration) offsets in
-    # merge_worker_stats, so the master buckets them from start=0.0 rather than
-    # against its own (unrelated) monotonic clock.
-    # The workers no longer export (see run_worker_node), so the merged result
-    # is exported here -- with or without --export-interval -- before the report
-    # so a failure reaches the footer and the --json file. Off the loop thread:
-    # the HTTP is synchronous.
-    export_errors = master_exporter.export_errors() if master_exporter is not None else []
-    export_errors += await asyncio.to_thread(
-        run_observability_exports,
-        merged,
-        actual_duration,
-        concurrency,
-        report_config,
-        None,
-        extra_tags={"role": "master"},
-    )
-    # Read before print_results writes --json: a baseline glob must not match this run.
-    preloaded = preload_baseline(report_config)
-    outputs_ok = print_results(
-        merged,
-        actual_duration,
-        concurrency,
-        0.0,
-        report_config,
-        started_at=started_at,
-        export_errors=export_errors,
-        interrupted=interrupted,
-    )
-
-    exit_code = 0
-    failure = None if outputs_ok else "an output file could not be written"
 
     # A worker that refused the run, timed out, or sent something unusable was
     # only ever logged. As long as one node reported, the master merged the
     # partial set and exited 0 -- so a 4-node CI gate where 3 nodes failed
     # passed on a quarter of the intended load.
-    reported = len(all_stats)
-    if interrupted_workers:
-        logger.warning(
-            "Master: %s of %s workers were interrupted; the report covers the load they "
-            "applied before they stopped.",
-            len(interrupted_workers),
-            expect_workers,
-        )
-    if master_interrupted:
-        logger.warning(
-            "Master: interrupted; reporting the results of %s of %s workers.",
-            reported,
-            expect_workers,
-        )
-    elif reported < expect_workers:
-        if config.allow_partial:
+    missing = reported < expect_workers and not master_interrupted
+    failure = (
+        f"only {reported} of {expect_workers} workers returned results"
+        if missing and not config.allow_partial
+        else None
+    )
+
+    def report_workers() -> None:
+        if interrupted_workers:
             logger.warning(
-                "Master: %s of %s workers returned results; "
-                "reporting the partial run because --allow-partial was given",
+                "Master: %s of %s workers were interrupted; the report covers the load they "
+                "applied before they stopped.",
+                len(interrupted_workers),
+                expect_workers,
+            )
+        if master_interrupted:
+            logger.warning(
+                "Master: interrupted; reporting the results of %s of %s workers.",
                 reported,
                 expect_workers,
             )
-        else:
+        elif failure is not None:
             logger.error(
                 "Master: only %s of %s workers returned results -- the run carried "
                 "less load than asked for. Pass --allow-partial to accept this.",
                 reported,
                 expect_workers,
             )
-            exit_code = 1
-            failure = f"only {reported} of {expect_workers} workers returned results"
+        elif missing:
+            logger.warning(
+                "Master: %s of %s workers returned results; "
+                "reporting the partial run because --allow-partial was given",
+                reported,
+                expect_workers,
+            )
+        if merged.crashed_workers:
+            logger.error(
+                "Master: %d connection(s) or virtual user(s) crashed on the workers; "
+                "see the workers' logs.",
+                merged.crashed_workers,
+            )
 
-    # Evaluate SLO thresholds
-    if config.thresholds:
-        th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
-        print_threshold_results(
-            th_results,
-            file=sys.stdout,
-            known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
-        )
-        if any(not passed for _, _, passed in th_results):
-            exit_code = 2
-
-    # Baseline gate on the merged cluster result. As in single-node mode, an
-    # absolute threshold breach (2) outranks a relative regression (3).
-    baseline_code = run_baseline_gate(
+    # The workers export and judge nothing (see run_worker_node): the gates and
+    # exports belong to the merged result. Worker timelines are rebased to
+    # [0, duration) offsets in merge_worker_stats, hence start_time=0.0 rather
+    # than the master's own (unrelated) monotonic clock.
+    exit_code = await finish_run(
         merged,
         actual_duration,
         concurrency,
         report_config,
+        start_time=0.0,
         started_at=started_at,
         interrupted=interrupted,
+        export_errors=master_exporter.export_errors() if master_exporter is not None else [],
+        export_tags={"role": "master"},
         failure=failure,
-        preloaded=preloaded,
+        after_report=report_workers,
     )
-    exit_code = combine_exit_codes(exit_code, baseline_code)
-
-    if all_requests_failed(merged):
-        logger.warning(
-            "Master: every request failed (%d/%d); exiting non-zero.",
-            merged.errors,
-            merged.total_requests,
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # As in a single run: a crashed connection or virtual user on any node means
-    # load was silently dropped.
-    if merged.crashed_workers:
-        logger.error(
-            "Master: %d connection(s) or virtual user(s) crashed on the workers; "
-            "see the workers' logs.",
-            merged.crashed_workers,
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # --fail-on-rate, against the merged cluster stats and the cluster's own
-    # --rate. Without this the master exited 0 while every worker and the report
-    # said the target was missed (#451 review).
-    rate_check = rate_verdict(
-        report_config,
-        merged.total_requests,
-        actual_duration,
-        interrupted=interrupted,
-        send_span=merged.rate_span,
-    )
-    if rate_check is not None and rate_check.floor_failed:
-        logger.error(
-            "Master: achieved %.2f rps of the %.2f target, below the --fail-on-rate %s%% floor.",
-            rate_check.achieved_rps,
-            rate_check.target_rps,
-            f"{rate_check.fail_on_rate:g}",
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # An unwritable output file was reported by print_results; it fails the
-    # run only after the gates above.
-    if not outputs_ok:
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # Weakest signal: it only decides an otherwise clean run (see exit_codes).
-    if export_errors:
-        exit_code = combine_exit_codes(exit_code, EXIT_EXPORT_FAILED)
-
-    # Outranks the rest: the numbers are partial (a signal cut the master's wait
-    # or a worker's run), so a pass means nothing.
-    if interrupted:
-        exit_code = combine_exit_codes(exit_code, EXIT_INTERRUPTED)
 
     return merged, exit_code
 

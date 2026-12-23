@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A distributed run without `-d` no longer loses all results after 10 minutes: the master waits for every worker that is still connected. It notices a worker whose host disappeared after about two minutes. When the limit of a run with `-d` ends, the message names it. (#706)
 - `--ssl-verify` and `--ca-bundle` trust the same CAs with `--http2` as without it: those of the system, plus the ones in the bundle. Before, `--http2` trusted the CAs of the `certifi` package, or only the bundle. (#707)
 - **Behaviour change:** the check that refuses to send credentials over unverified TLS now also knows headers such as `X-JWT`, `Cf-Access-Jwt-Assertion`, `X-Pass` and `OK-ACCESS-PASSPHRASE`, and no longer refuses `Idempotency-Key`, `X-Cache-Key` or `X-Author`. `har-import` uses the same rule, so it now also warns about `X-Session`, `X-Authentication` and `X-CSRF`. (#708)
+- A WebSocket run redacts URLs in the message about a crashed socket, and says why it exits `1` when every handshake failed. The threshold table names the target in every mode, the `--fail-on-rate` message of a distributed master says when the target is an average, and `-v` logs the same settings with and without `-u`. (#709)
 
 ## [6.0.0] - 2026-12-22
 

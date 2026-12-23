@@ -1974,7 +1974,7 @@ class TestRateLimitIntegration(AioHTTPTestCase):
         )
         buf = StringIO()
         with patch("sys.stdout", buf):
-            with self.assertLogs("pywrkr.workers", level=logging.INFO) as log_ctx:
+            with self.assertLogs("pywrkr", level=logging.INFO) as log_ctx:
                 stats, _ = await pywrkr.run_benchmark(config)
         has_rate = any("Rate Limit" in msg and "500" in msg for msg in log_ctx.output)
         self.assertTrue(has_rate, "Expected rate limit info in log output")

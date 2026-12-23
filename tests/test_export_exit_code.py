@@ -121,7 +121,7 @@ class TestFinalizeRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, EXIT_THRESHOLD)
 
     async def test_regression_beats_export_failure(self):
-        with patch("pywrkr.workers.run_baseline_gate", return_value=3):
+        with patch("pywrkr.run_lifecycle.run_baseline_gate", return_value=3):
             _, code = await run_benchmark(self.config())
         self.assertEqual(code, EXIT_REGRESSION)
 
@@ -240,7 +240,7 @@ class TestWebSocketFinalize(WsServerCase):
         self.assertEqual(code, EXIT_THRESHOLD)
 
     async def test_regression_beats_export_failure(self):
-        with patch("pywrkr.reporting.run_baseline_gate", return_value=3):
+        with patch("pywrkr.run_lifecycle.run_baseline_gate", return_value=3):
             _, code = await run_websocket_benchmark(self.ws_config(), install_signal_handlers=False)
         self.assertEqual(code, EXIT_REGRESSION)
 

@@ -430,7 +430,7 @@ class TestWorkersAuditIntegration(AioHTTPTestCase):
             captured["duration"] = actual_duration
             return real(merged, actual_duration, *a, **k)
 
-        with patch.object(workers, "print_results", _spy):
+        with patch("pywrkr.run_lifecycle.print_results", _spy):
             with patch("sys.stdout", new_callable=StringIO):
                 await pywrkr.run_benchmark(config)
         # Pre-fix: end_time sampled after awaiting the 1s-sleep progress task,
