@@ -199,6 +199,10 @@ pywrkr does not invent data such as ids.
 
 Steps are named after `operationId`, or `METHOD /path`.
 
+A key without a value (null in YAML) counts as empty. If `parameters`, `tags`, `requestBody` or
+`components` has another type, or a YAML value does not fit its tag (`!!int abc`), the import stops
+with exit code 64. In YAML, a date and every key (`200`, `on`) stay the text that is written.
+
 ### The report
 
 The report goes to stderr, so `> scenario.json` still gives valid JSON.
@@ -276,7 +280,7 @@ operation is left.
 |------|---------|
 | 0 | Output written. |
 | 1 | The spec could not be fetched (refused, timeout, 5xx), or the output file could not be written. |
-| 64 | Bad option, unreadable or invalid input, nothing left to write (but see [scenarios without steps](#the-report)), or an output directory that does not exist. |
+| 64 | Bad option, unreadable or invalid input (also a field of the wrong type), nothing left to write (but see [scenarios without steps](#the-report)), or an output directory that does not exist. |
 
 See also [exit codes](cli-reference.md#exit-codes).
 
