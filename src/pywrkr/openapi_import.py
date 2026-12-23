@@ -26,6 +26,7 @@ Two more choices follow from the same principle:
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -732,6 +733,61 @@ def _success_status(raw: dict) -> "int | None":
 # ---------------------------------------------------------------------------
 
 
+#: How much example data one import may write, in characters. Schemas that refer
+#: to each other grow by a factor per level, and every operation gets a copy.
+_MAX_EXAMPLE_DATA = 32 * 1024 * 1024
+
+#: What one value built from a schema counts while it is built: about its size in
+#: the indented JSON.
+_BUILT_VALUE_SIZE = 16
+
+#: What is left of the limit for the import that runs; None outside of one.
+_example_data_left: "contextvars.ContextVar[list[int] | None]" = contextvars.ContextVar(
+    "example_data_left", default=None
+)
+
+
+def _count_example_data(size: int) -> None:
+    left = _example_data_left.get()
+    if left is None:
+        return
+    left[0] -= size
+    if left[0] < 0:
+        raise SpecError(
+            "the examples for the requests would be larger than "
+            f"{_MAX_EXAMPLE_DATA // (1024 * 1024)} MiB. Choose fewer operations, "
+            "or give the request bodies an example in the spec"
+        )
+
+
+def _written_size(value: Any) -> int:
+    """About how many characters *value* takes as JSON.
+
+    Each container is visited once, however often it occurs. One inside itself
+    adds nothing here: writing it out fails on its own.
+    """
+    sizes: dict[int, int] = {}  # by id(); 0 while the container is open
+
+    def size_of(item: Any) -> int:
+        if isinstance(item, (dict, list)):
+            return sizes[id(item)]
+        return 1 + len(item) if isinstance(item, str) else 8
+
+    stack = [(value, False)]
+    while stack:
+        item, children_done = stack.pop()
+        if not isinstance(item, (dict, list)):
+            continue
+        children = [*item.keys(), *item.values()] if isinstance(item, dict) else item
+        if children_done:
+            sizes[id(item)] = 2 + sum(map(size_of, children))
+        elif id(item) not in sizes:
+            sizes[id(item)] = 0
+            stack.append((item, True))
+            stack.extend((child, False) for child in children)
+    return size_of(value)
+
+
 def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
     """Best value the schema itself offers, and whether one was found.
 
@@ -741,6 +797,7 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
     """
     if depth > 8 or schema is None:
         return None, False
+    _count_example_data(_BUILT_VALUE_SIZE)
     try:
         schema = _resolve(schema, spec, depth)
     except SpecError:
@@ -1075,10 +1132,14 @@ def _build_report(
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
-    for operation, headers in zip(operations, auth_headers, strict=True):
-        step = _build_step(operation, spec, config, headers, placeholders, skipped)
-        if step is not None:
-            steps.append(step)
+    limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
+    try:
+        for operation, headers in zip(operations, auth_headers, strict=True):
+            step = _build_step(operation, spec, config, headers, placeholders, skipped)
+            if step is not None:
+                steps.append(step)
+    finally:
+        _example_data_left.reset(limit)
 
     if not operations:
         skipped.append("No operations matched. Check --method, --include/--exclude and --tag.")
@@ -1238,6 +1299,7 @@ def _build_step(
     mark = len(placeholders)
     notes: list[str] = []
     value, exact = _body_value(operation, spec)
+    _count_example_data(_written_size(value))
     has_body = value is not None or exact
     content_type = operation.body_content_type if has_body else None
     location = "path" if "${" in operation.path else None
@@ -1245,6 +1307,7 @@ def _build_step(
     headers: dict[str, str] = {}
     if location is None:
         path, query, headers = _render_parameters(operation, spec, placeholders, notes)
+        _count_example_data(sum(map(len, (path, query, *headers.values()))))
         location = _spec_template_location(operation.path, headers, value)
         if location is None and content_type and "${" in content_type:
             location = "header"

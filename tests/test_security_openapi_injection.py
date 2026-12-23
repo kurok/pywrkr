@@ -241,8 +241,8 @@ def test_alias_fan_out_does_not_explode():
     node: object = "leaf"
     for _ in range(40):
         node = [node, node]  # 2**40 paths if every one were walked
-    report = openapi_to_scenario(_spec({"operationId": "fan", **_body(node)}), PINNED)
-    assert len(report.scenario["steps"]) == 1
+    with pytest.raises(SpecError, match="larger than 32 MiB"):  # and at once
+        openapi_to_scenario(_spec({"operationId": "fan", **_body(node)}), PINNED)
 
 
 def test_deeply_nested_body_does_not_raise_recursion_error():
