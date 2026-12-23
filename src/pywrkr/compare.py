@@ -650,8 +650,7 @@ def _recorded(cfg: Any, name: str) -> bool:
     """Whether *cfg* holds a comparable value for the config field *name*."""
     if not isinstance(cfg, dict) or name not in cfg:
         return False
-    # threads=None means "does not apply to this mode", not a value to compare.
-    return not (name == "threads" and cfg[name] is None)
+    return not (name in _MODE_FIELDS and cfg[name] is None)
 
 
 def config_value(cfg: dict, name: str) -> Any:
@@ -879,6 +878,19 @@ _CONFIG_FIELDS = (
     "keep_alive",
     "threads",
     "timeout_sec",
+    # Recorded since #722; older files lack these too.
+    "rate_ramp",
+    "traffic_profile",
+    "ramp_up",
+    "think_time",
+    "think_time_jitter",
+    "message_interval",
+    "http2",
+)
+
+#: Fields whose null means "does not apply to this mode", not a value to compare.
+_MODE_FIELDS = frozenset(
+    {"threads", "ramp_up", "think_time", "think_time_jitter", "message_interval"}
 )
 
 
