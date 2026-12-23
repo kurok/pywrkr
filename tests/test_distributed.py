@@ -1098,11 +1098,20 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
 
     async def test_worker_lost_before_config_does_not_crash_the_master(self):
         task, port = await self._master()
-        sock = socket.create_connection(("127.0.0.1", port))
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        sock.close()  # RST
-        result = await self._finish(task)
-        self.assertIsNone(result)  # no results: the CLI exits 1
+        with self.assertLogs("pywrkr.distributed", level="WARNING") as logs:
+            sock = socket.create_connection(("127.0.0.1", port))
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock.close()  # RST
+            async with asyncio.timeout(5):
+                while "disconnected before the run started" not in "".join(logs.output):
+                    await asyncio.sleep(0.01)
+        # The master goes on waiting, and the next worker gets the whole run.
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        self.assertEqual((await _recv_msg(reader))["type"], "config")
+        await _send_msg(writer, _result_msg(5))
+        stats, _ = await self._finish(task)
+        writer.close()
+        self.assertEqual(stats.total_requests, 5)
 
     async def _interrupt_mid_result(self, **extra):
         """Signal the master while a worker's result is half delivered."""
