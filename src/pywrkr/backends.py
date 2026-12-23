@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import os
 import ssl
@@ -960,7 +961,7 @@ class HttpxSession(BackendSession):
         # connection's 100 streams (#377 review). Whenever the request ends
         # that way, the pool's connections are evicted, so leaked streams
         # cannot add up to the h2 limit of 100 and fail every later request.
-        for attempt in (0, 1):
+        for attempt in itertools.count():
             # Read on every attempt: another request may have evicted since.
             generation = self._backend.generation if self._backend is not None else 0
             try:
@@ -1025,12 +1026,17 @@ class HttpxSession(BackendSession):
             except self._httpx.LocalProtocolError as exc:
                 # Evicting a connection can close it under a request that was
                 # just handed to it, before any byte was sent. That is the one
-                # case worth a second try on a fresh connection; SEND_DATA may
-                # follow headers that were already sent.
+                # case worth another try on a fresh connection; SEND_DATA may
+                # follow headers that were already sent. When many requests time
+                # out together, the next connection can be closed as well, so
+                # only the deadline ends this.
                 message = str(exc)
-                if attempt == 0 and "SEND_HEADERS in state" in message and "CLOSED" in message:
-                    continue
-                raise
+                if "SEND_HEADERS in state" not in message or "CLOSED" not in message:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("no open connection before the deadline") from exc
+                # Lets the evictions finish, and is no busy loop if they do not.
+                await asyncio.sleep(min(attempt, 10) * 0.001)
             except (TimeoutError, asyncio.CancelledError) as exc:
                 # Only the last-resort timeout closes idle pooled connections.
                 # An external cancellation may be stopping just one worker.
@@ -1043,7 +1049,7 @@ class HttpxSession(BackendSession):
                 raise
             else:
                 return response
-        raise AssertionError("unreachable: the second attempt returns or raises")
+        raise AssertionError("unreachable: the loop only ends by a return or an error")
 
     async def _send_with_deadline(
         self, request, deadline: float, collect_phases: bool

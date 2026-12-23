@@ -131,6 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A scenario step with an `assert_max_latency` that has no time unit, such as `500`, now logs a warning that names the step when the file loads, as `--threshold` does. The number still means seconds. (#736)
 - A YAML scenario with a value that does not fit its tag, such as `!!bool abc`, ended in a traceback and exit code 1. It now gives one line with the position and exit code 64. `openapi-import` had the same fault for an empty `!!int` or `!!float`. (#850)
 - With `--follow-redirects`, a redirect from `http` to `https` ignored `--ca-bundle`, and with `--http2` or a `ws://` target it verified certificates although verification was off. The redirect target now gets the settings of a direct `https` target. (#848)
+- With `--http2`, a request that was handed to a closed connection twice in a row was counted as `LocalProtocolError`. Nothing had been sent, so it is now tried again until its timeout, and then counted as `TimeoutError`. (#847)
 
 ### Security
 
