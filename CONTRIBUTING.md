@@ -161,6 +161,10 @@ uv run pytest tests/test_pywrkr.py::TestOtelExport -v        # needs the otel ex
 `pre-commit`, `test` (Ubuntu, Python 3.14, with coverage), `test-otel`, `typecheck`, `security`,
 `release-build` and the gate `all-checks-pass`. CodeQL also runs.
 
+`test-otel` runs the whole suite with the `otel` extra, and fails when a test skips itself for a
+reason that `.github/scripts/check_skipped_tests.py` does not list. If your test needs another
+optional package, add the package to the `dev` extra.
+
 Other workflows run when their files change: `action-test.yml` (the GitHub Action),
 `docker-publish.yml` (root image) and `multi-region-image.yml` (the image in
 `infra/multi-region/`).
