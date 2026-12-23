@@ -420,7 +420,7 @@ report with `pywrkr summary`, writes the job summary and can comment on the pull
 ```yaml
 - uses: actions/checkout@v4
 
-- uses: kurok/pywrkr@v6.0.0
+- uses: kurok/pywrkr@v7.0.0
   id: perf
   with:
     url: http://localhost:8080/
@@ -457,7 +457,7 @@ may be none yet, leave out the rules too:
 | `baseline` | `""` | Results file or glob to compare with. It must not name or match a file that this run writes |
 | `fail-on` | `""` | Regression rules, one per line. Needs `baseline` |
 | `save-baseline` | `""` | Also write this run's results here. Skipped under the [save rules](#when-the-save-is-skipped) |
-| `version` | `latest` | pywrkr version to install (for example `6.0.0`), `latest`, or `local` for the checked-out tree |
+| `version` | `latest` | pywrkr version to install (for example `7.0.0`), `latest`, or `local` for the checked-out tree |
 | `comment-pr` | `false` | Post or update the report on the pull request |
 | `comment-author` | `""` | Login whose comment is updated. Empty means the token owner, or `github-actions[bot]` |
 | `github-token` | `${{ github.token }}` | Token for the comment |
