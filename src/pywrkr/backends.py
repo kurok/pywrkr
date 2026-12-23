@@ -236,13 +236,15 @@ def create_cookie_jar(config: "BenchmarkConfig", isolate_cookies: bool = True):
     behaviour to keep when benchmarking a cache or CDN layer.
 
     *isolate_cookies* is False for plain connection mode, which has no per-user
-    identity to isolate and keeps the client library's own default jar.
+    identity to isolate and keeps the client library's own default jar. That jar
+    refuses cookies from an IP address, so an IP target gets one that takes them.
     """
     if not config.session_cookies:
         return aiohttp.DummyCookieJar()
-    if not isolate_cookies:
+    is_ip = target_is_ip_literal(config.url)
+    if not isolate_cookies and not is_ip:
         return None
-    return aiohttp.CookieJar(unsafe=target_is_ip_literal(config.url))
+    return aiohttp.CookieJar(unsafe=is_ip)
 
 
 def build_ssl_context(config: "BenchmarkConfig") -> "ssl.SSLContext | None":

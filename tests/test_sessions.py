@@ -476,8 +476,8 @@ class TestUserModeCookieSessions(_SessionServerMixin, AioHTTPTestCase):
         self.assertTrue(all(h is None for h in self.cookie_headers))
 
 
-class TestPlainModeUntouched(_SessionServerMixin, AioHTTPTestCase):
-    """Plain -c/-d mode keeps aiohttp's default jar unless opted out."""
+class TestPlainModeCookies(_SessionServerMixin, AioHTTPTestCase):
+    """In plain -c/-d mode each connection keeps its own cookies unless opted out."""
 
     async def _run_plain(self, **config_kwargs):
         config = pywrkr.BenchmarkConfig(
@@ -492,22 +492,21 @@ class TestPlainModeUntouched(_SessionServerMixin, AioHTTPTestCase):
             stats, _ = await pywrkr.run_benchmark(config)
         return stats
 
-    async def test_default_jar_is_left_in_place(self):
-        # The default jar refuses cookies for IP hosts, so an IP target behaves
-        # exactly as it did before per-VU sessions existed: no cookies replayed.
+    async def test_an_ip_target_keeps_the_session(self):
         await self._run_plain()
-        self.assertTrue(self.cookie_headers)
-        self.assertTrue(all(h is None for h in self.cookie_headers))
+        anonymous = [h for h in self.cookie_headers if h is None]
+        self.assertLessEqual(len(anonymous), 2)  # the first request of each connection
+        self.assertTrue(any(h and "sid=" in h for h in self.cookie_headers))
 
     async def test_opt_out_also_applies(self):
         await self._run_plain(session_cookies=False)
         self.assertTrue(self.cookie_headers)
         self.assertTrue(all(h is None for h in self.cookie_headers))
 
-    async def test_static_cookies_unaffected(self):
+    async def test_static_cookies_are_sent_every_time(self):
         await self._run_plain(cookies=["static=1"])
         self.assertTrue(self.cookie_headers)
-        self.assertTrue(all(h == "static=1" for h in self.cookie_headers))
+        self.assertTrue(all("static=1" in h.split("; ") for h in self.cookie_headers))
 
 
 if __name__ == "__main__":

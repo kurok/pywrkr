@@ -101,8 +101,11 @@ class TestCookieJarFactory(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(create_cookie_jar(config, isolate_cookies=False))
 
     async def test_ip_target_opens_the_jar(self):
-        config = pywrkr.BenchmarkConfig(url="http://127.0.0.1:8080/")
-        self.assertTrue(create_cookie_jar(config)._unsafe)
+        for url in ("http://127.0.0.1:8080/", "http://[::1]:8080/"):
+            config = pywrkr.BenchmarkConfig(url=url)
+            for isolate in (True, False):
+                with self.subTest(url=url, isolate_cookies=isolate):
+                    self.assertTrue(create_cookie_jar(config, isolate)._unsafe)
 
 
 # ---------------------------------------------------------------------------

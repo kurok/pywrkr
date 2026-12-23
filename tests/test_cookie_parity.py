@@ -9,7 +9,7 @@ import pytest
 
 from pywrkr.backends import create_backend
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WorkerStats
-from pywrkr.workers import run_user_simulation
+from pywrkr.workers import run_benchmark, run_user_simulation
 
 pytest.importorskip("httpx")
 pytest.importorskip("h2")
@@ -142,3 +142,33 @@ def test_a_whole_run_sends_both(http2):
     seen = asyncio.run(go())
     assert seen
     assert all(cookies == {"theme": "blue", "color": "red"} for cookies in seen)
+
+
+@BACKENDS
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+@pytest.mark.parametrize("enabled", [True, False], ids=["session", "no session"])
+def test_a_plain_run_keeps_the_cookies_of_each_connection(http2, host, enabled):
+    async def go():
+        server = _CookieServer()
+        await server.start()
+        try:
+            config = BenchmarkConfig(
+                url=server.url.replace("127.0.0.1", host).rstrip("/") + "/first",
+                http2=http2,
+                connections=4,
+                num_requests=60,
+                duration=None,
+                session_cookies=enabled,
+                _quiet=True,
+            )
+            await run_benchmark(config, install_signal_handlers=False)
+        finally:
+            await server.stop()
+        return server.cookies_at("/first")
+
+    seen = asyncio.run(go())
+    assert len(seen) == 60
+    if enabled:
+        assert 1 <= seen.count({}) <= 4
+    else:
+        assert seen.count({}) == 60
