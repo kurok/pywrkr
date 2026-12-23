@@ -2049,6 +2049,25 @@ async def _report_interrupted_without_results(
     return stats, EXIT_INTERRUPTED
 
 
+class MasterListenError(OSError):
+    """The master cannot listen on the address and port that it was given."""
+
+    def __init__(
+        self, host: str | Sequence[str] | None, port: int, cause: OSError | UnicodeError
+    ) -> None:
+        code = cause.errno if isinstance(cause, OSError) else None
+        if code is None or isinstance(cause, socket.gaierror):
+            reason = getattr(cause, "strerror", None) or str(cause)
+        else:
+            # asyncio's own text repeats the address and the number.
+            reason = os.strerror(code)
+        where = host if isinstance(host, str) else ", ".join(host or ()) or "every interface"
+        super().__init__(code, f"Cannot listen on {where} port {port}: {reason}")
+
+    def __str__(self) -> str:
+        return self.strerror or ""
+
+
 async def run_master(
     config: BenchmarkConfig,
     host: str | Sequence[str] | None,
@@ -2103,7 +2122,8 @@ async def run_master(
     sent the run's credentials and could forge the merged result. It is
     raised before binding, so *ready* is never set: a caller running this as
     a task should await the task (or ``asyncio.wait`` on both), not *ready*
-    alone.
+    alone. The same holds for :class:`MasterListenError` (an ``OSError``), raised
+    when the address cannot be bound, for example because the port is in use.
     """
     if not (worker_wait_timeout > 0 and math.isfinite(worker_wait_timeout)):
         raise ValueError(
@@ -2263,7 +2283,10 @@ async def run_master(
         if len(worker_connections) >= expect_workers:
             ready_event.set()
 
-    server = await asyncio.start_server(handle_worker, host, port)
+    try:
+        server = await asyncio.start_server(handle_worker, host, port)
+    except (OSError, UnicodeError) as exc:
+        raise MasterListenError(host, port, exc) from exc
     if ready is not None:
         # Signal that the listener is bound and accepting connections.
         ready.set()

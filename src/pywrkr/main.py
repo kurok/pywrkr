@@ -72,6 +72,7 @@ from pywrkr.config import (
 )
 from pywrkr.distributed import (
     DEFAULT_WORKER_WAIT_TIMEOUT,
+    MasterListenError,
     check_master_auth,
     check_worker_auth,
     normalize_host,
@@ -2619,6 +2620,9 @@ def _determine_and_run_mode(config: BenchmarkConfig, args: argparse.Namespace) -
         # Checked up front for every target we can see; this is the net for a
         # bundle that went bad (or a URL built from a template) mid-run.
         print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(EXIT_FAILED)
+    except MasterListenError as exc:
+        print(f"Error: {safe_text(exc)}", file=sys.stderr)
         sys.exit(EXIT_FAILED)
     except OutputWriteError as exc:
         # A runner that returns a list rather than an exit code reports an
