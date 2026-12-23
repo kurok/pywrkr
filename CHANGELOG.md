@@ -115,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A master that cannot listen, for example because the port is in use, prints one line with the address, the port and the reason instead of a traceback. The exit code is still 1. (#692)
 - The examples in `pywrkr compare --help` and `pywrkr summary --help`, and the warning for `--baseline` without `--fail-on`, show `%` instead of `%%`, so a copied rule works. (#725)
 - The Jenkins HTML report (`infra/jenkins/generate_report.py`) shows `n/a` without a colour instead of a green latency when every request failed or when a value is missing from the results file, and it says that all requests failed. (#737)
+- The status code chart of the HTML report has a grey "no response" part for requests that got no complete response, so its shares match the terminal. In a WebSocket run both reports now give the shares of the handshakes, not of the messages. (#742)
 
 ### Security
 

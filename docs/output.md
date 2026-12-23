@@ -83,7 +83,7 @@ The report has these sections. A section appears only when it has data.
 | Latency statistics | Min, max, mean, median, stdev, percentiles, "served within" table, histogram |
 | Latency breakdown | With `--latency-breakdown` |
 | Negotiated protocol | With `--http2`, or when more than one HTTP version was seen |
-| Status code distribution | Count and share of each status code |
+| Status code distribution | Count of each status code, and its share of all requests (of all handshakes in a WebSocket run) |
 | Error distribution | Count of each [error key](#error-keys) |
 | Per-step breakdown | Scenario runs. See [scenarios.md](scenarios.md) |
 | Throughput timeline | Requests per second, in buckets of 1/20 of the run, at least 1 second |
@@ -576,7 +576,8 @@ It contains:
   encodings, rate figures and tags.
 - SLO thresholds, when `--threshold` is used.
 - Charts: response time distribution, percentiles, requests per second over time, status codes,
-  and the latency breakdown with its table.
+  and the latency breakdown with its table. The grey "no response" part of the status code chart
+  is the requests that got no complete response, such as refused connections and timeouts.
 - Per-step, WebSocket and error tables, when they apply.
 
 If every request failed, the latency cards show `n/a` and the latency charts are empty.
