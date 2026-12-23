@@ -229,8 +229,13 @@ writes a scenario with no steps, which cannot be run.
 - A path in the server URL is part of each step. With `https://api.example.com/v1`, `base_url` is
   `https://api.example.com` and the steps request `/v1/widgets`. If you pass another URL when you
   run, only its scheme, host and port are used ([target host rules](scenarios.md#target-host-rules)).
-- With no usable `servers[].url` (relative or templated) and no `--base-url`, pass the URL when you
+- A relative `servers[].url`, such as `/api/v1`, also becomes part of each step. The host comes from
+  `--base-url`, or from the URL that you imported the spec from. With neither, pass the URL when you
   run.
+- In a templated `servers[].url`, such as `https://{region}.example.com/v2`, the `default` of each
+  variable is used. If one has none, the entry is ignored and listed under Skipped.
+- `--base-url` with a path replaces the server URL completely. Without a path it keeps the path of a
+  relative server URL, but not the path of an absolute one. The report says so.
 - An `https` scenario with an `Authorization` header needs `--ssl-verify`.
 - Without `openapi-import --think-time`, the file sets no pause. Pass `--think-time 0` when you run it
   to skip the default one-second pause.
@@ -238,7 +243,7 @@ writes a scenario with no steps, which cannot be run.
 ### URL-file output
 
 `--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
-It needs an absolute `--base-url` or `servers[].url`. Headers, bodies, names, pauses and assertions
+It needs a host from `--base-url`, `servers[].url` or the spec's own URL. Headers, bodies, names, pauses and assertions
 are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
 file. A URL file cannot hold `TRACE`: such operations are listed as skipped. The import fails if no
 operation is left.
@@ -250,7 +255,7 @@ operation is left.
 - An operation whose path key, header parameters or body contain `${` is skipped and listed under
   Skipped, without the value. Add it by hand.
 - Path keys that do not start with `/` are skipped.
-- A `servers[].url` that is not a clean absolute `http(s)` URL is ignored. A bad `--base-url` is an
+- A `servers[].url` that is neither a clean `http(s)` URL nor a relative one is ignored. A bad `--base-url` is an
   error.
 - `$ref` must point inside the same document. Bundle multi-file specs first
   (for example `redocly bundle`).

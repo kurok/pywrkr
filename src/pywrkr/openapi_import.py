@@ -30,11 +30,12 @@ import json
 import logging
 import re
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
-from urllib.parse import quote, urlparse, urlsplit
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
 from pywrkr.config import (
+    check_url_chars,
     encode_url_chars,
     loggable_url,
     parse_scenario,
@@ -129,6 +130,8 @@ class OpenApiImportConfig:
     base_url: "str | None" = None
     assert_status: bool = False
     think_time: float | None = None
+    #: The http(s) URL of the document: a relative ``servers[].url`` is resolved against it.
+    spec_url: "str | None" = None
 
 
 @dataclass
@@ -174,10 +177,14 @@ class ImportReport:
     placeholders: list[Placeholder] = field(default_factory=list)
     auth_notes: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    #: How the server URL was read, when that is not obvious.
+    server_note: "str | None" = None
 
     def summary_lines(self) -> list[str]:
         """The end-of-run report: what still needs a human."""
         lines: list[str] = []
+        if self.server_note:
+            lines += [self.server_note, ""]
         if self.auth_notes:
             lines.append("Authentication (no credentials were invented):")
             lines.extend(f"  - {note}" for note in self.auth_notes)
@@ -765,28 +772,89 @@ _PATH_TOKEN = re.compile(r"\{([^{}]+)\}")
 
 
 _BAD_SERVER_NOTE = (
-    "servers[] entry ignored: not an absolute http(s) URL, or it contains whitespace "
+    "servers[] entry ignored: not an http(s) URL or a relative one, or it contains whitespace "
     "or a control character"
+)
+_UNFILLED_SERVER_NOTE = (
+    "servers[] entry ignored: a {variable} in its URL has no usable default. "
+    "Pass --base-url with the server's full URL, including its path."
 )
 
 
-def _server_base_url(spec: dict, skipped: "list[str] | None" = None) -> "str | None":
-    """First usable ``servers[].url``; an entry that is not a clean absolute URL is noted."""
+def _fill_server_variables(entry: dict, url: str) -> "str | None":
+    """*url* with each ``{variable}`` replaced by its default, or None without one."""
+    variables = entry.get("variables")
+    if not isinstance(variables, dict):
+        variables = {}
+    for name in dict.fromkeys(_PATH_TOKEN.findall(url)):
+        variable = variables.get(name)
+        default = variable.get("default") if isinstance(variable, dict) else None
+        if isinstance(default, bool) or not isinstance(default, (str, int)):
+            return None
+        url = url.replace(f"{{{name}}}", str(default))
+    return None if "{" in url or "}" in url else url
+
+
+def _server(
+    spec: dict, base_url: "str | None", spec_url: "str | None", skipped: list[str]
+) -> tuple[str, str, "str | None"]:
+    """The ``scheme://host`` to request, the path in front of every step, and a note.
+
+    An absolute server URL gives both. A relative one is resolved against
+    *spec_url*, where the document came from. *base_url* replaces the scheme and
+    host, and also the path when it has one or when the server URL is absolute.
+    The host is empty when nothing names one.
+    """
+    given = urlsplit(base_url) if base_url else None
+    origin = f"{given.scheme}://{given.netloc}" if given else ""
+    if given and given.path.rstrip("/"):
+        return origin, given.path.rstrip("/"), None
+
+    relative: "tuple[str, str] | None" = None
     servers = spec.get("servers")
-    if isinstance(servers, list):
-        for entry in servers:
-            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-                url = entry["url"].strip()
-                if not url or "{" in url:
-                    continue
-                try:
-                    validate_target_url(url)
-                except ValueError:
-                    if skipped is not None:
-                        skipped.append(_BAD_SERVER_NOTE)
-                    continue
-                return url.rstrip("/")
-    return None
+    for entry in servers if isinstance(servers, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
+            continue
+        written = entry["url"].strip()
+        if not written:
+            continue
+        url = _fill_server_variables(entry, written)
+        if url is None:
+            skipped.append(_UNFILLED_SERVER_NOTE)
+            continue
+        try:
+            # Before the join, which would drop a newline without a word.
+            check_url_chars(url)
+            is_relative = not urlsplit(url).scheme and not url.startswith(("//", "?", "#"))
+            if is_relative or (url.startswith("//") and spec_url):
+                url = urljoin(spec_url or "http://relative.invalid/", url)
+            validate_target_url(url)
+        except ValueError:
+            skipped.append(_BAD_SERVER_NOTE)
+            continue
+        server = urlsplit(url)
+        host, path = f"{server.scheme}://{server.netloc}", server.path.rstrip("/")
+        if not is_relative:
+            if given:
+                note = (
+                    f"--base-url replaces the server URL of the spec, whose path `{path}` is not "
+                    "in the steps. Add the path to --base-url if the target needs it."
+                )
+                return origin, "", note if path else None
+            note = f"The server URL of the spec has variables; their defaults give {host}{path}."
+            return host, path, note if url != written and "{" in written else None
+        note = (
+            f"The server URL of the spec is relative: every step path starts with `{path}`."
+            if path
+            else ""
+        )
+        if given or spec_url:
+            return origin or host, path, note or None
+        # No host for it. An absolute entry further on is the better choice.
+        relative = relative or (path, note)
+    if relative:
+        return "", relative[0], relative[1] or None
+    return origin, "", None
 
 
 _UNTEMPLATED_AUTH = (
@@ -911,21 +979,22 @@ def openapi_to_scenario(
         "name": name or str(info.get("title") or "OpenAPI scenario"),
         "steps": steps,
     }
-    base_url = config.base_url or _server_base_url(spec, skipped)
-    if base_url:
-        # A run uses only scheme://host[:port] of base_url, so a path such as /v1
-        # goes into the steps. The step names keep the path the spec declares.
-        server = urlsplit(base_url)
-        scenario["base_url"] = f"{server.scheme}://{server.netloc}"
-        prefix = server.path.rstrip("/")
-        if prefix:
-            for step in steps:
-                step["path"] = f"{prefix}{step['path']}"
+    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
+    # goes into the steps. The step names keep the path the spec declares.
+    host, prefix, note = _server(spec, config.base_url, config.spec_url, skipped)
+    if host:
+        scenario["base_url"] = host
+    for step in steps:
+        step["path"] = f"{prefix}{step['path']}"
     if config.think_time is not None:
         scenario["think_time"] = config.think_time
 
     return ImportReport(
-        scenario=scenario, placeholders=placeholders, auth_notes=auth_notes, skipped=skipped
+        scenario=scenario,
+        placeholders=placeholders,
+        auth_notes=auth_notes,
+        skipped=skipped,
+        server_note=note,
     )
 
 
@@ -1381,6 +1450,8 @@ def convert_openapi(
 ) -> tuple[str, ImportReport]:
     """Load a spec and render it, returning the text and the report."""
     spec = load_spec(spec_source, ssl_config, timeout)
+    if urlsplit(spec_source).scheme in ("http", "https"):
+        config = replace(config or OpenApiImportConfig(), spec_url=_split_userinfo(spec_source)[0])
     if output_format == "url-file":
         report = openapi_to_url_file(spec, config)
         content = report.scenario["_url_file"]
