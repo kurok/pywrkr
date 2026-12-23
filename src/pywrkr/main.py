@@ -2293,16 +2293,17 @@ def _apply_data_options(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
     scenario: "Scenario | None",
+    data_files: dict[str, str],
 ) -> None:
     """Merge ``--data`` / ``--data-strategy`` into the loaded scenario.
 
     CLI data sets override same-named ones from the scenario file, and a
     strategy may be given for a set the file already declares. Everything is
     resolved here so a bad path or an unknown strategy is a startup error.
+    *data_files* maps each ``--data`` name to its file.
     """
-    data_args = getattr(args, "data", []) or []
     strategy_args = getattr(args, "data_strategies", []) or []
-    if not data_args and not strategy_args:
+    if not data_files and not strategy_args:
         # The scenario's data sets are final, so an undeclared one can be refused.
         if scenario is not None:
             try:
@@ -2321,8 +2322,7 @@ def _apply_data_options(
         name, strategy = _split_named_option(parser, raw, "--data-strategy")
         strategies[name] = strategy
 
-    for raw in data_args:
-        name, path = _split_named_option(parser, raw, "--data")
+    for name, path in data_files.items():
         try:
             scenario.data[name] = load_feeder(
                 name, path, strategies.pop(name, FEEDER_STRATEGIES[0])
@@ -2451,17 +2451,21 @@ def _parse_and_validate_args(
     body = _resolve_body(parser, args)
     tags, thresholds = _parse_tags_and_thresholds(parser, args)
 
+    # The last --data of a name wins. The file it replaces is not even opened (#675).
+    data_files = dict(
+        _split_named_option(parser, raw, "--data") for raw in (getattr(args, "data", []) or [])
+    )
     # Load scenario file (JSON or YAML) if provided
     scenario = None
     if hasattr(args, "scenario") and args.scenario:
         try:
-            scenario = load_scenario(args.scenario)
+            scenario = load_scenario(args.scenario, skip_data=frozenset(data_files))
         except (json.JSONDecodeError, ScenarioParseError) as e:
             parser.exit(EXIT_USAGE, f"Error: could not parse scenario file {args.scenario}: {e}\n")
         except (OSError, ValueError, ImportError) as e:
             parser.error(f"Invalid --scenario: {e}")
 
-    _apply_data_options(parser, args, scenario)
+    _apply_data_options(parser, args, scenario, data_files)
 
     # Scenario mode: use scenario's base_url as fallback when no positional URL given
     if scenario and args.url is None:
