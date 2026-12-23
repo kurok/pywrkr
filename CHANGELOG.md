@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A worker that disconnects while the master waits gives its place back, with a warning, and its replacement can connect. Before, the run started without it and failed at the end. A surplus worker is now also rejected when several workers authenticate at the same time. (#704)
 - A snapshot of `--export-interval` no longer holds up the load at a high request rate. It took about 160 ms for 260,000 requests, which the report showed as the target's maximum latency, and now takes about 2 ms. Live percentiles and the median come from a random sample of at most 10,000 latencies per interval; the other values cover every request. (#705)
 - A distributed run without `-d` no longer loses all results after 10 minutes: the master waits for every worker that is still connected. It notices a worker whose host disappeared after about two minutes. When the limit of a run with `-d` ends, the message names it. (#706)
+- `--ssl-verify` and `--ca-bundle` trust the same CAs with `--http2` as without it: those of the system, plus the ones in the bundle. Before, `--http2` trusted the CAs of the `certifi` package, or only the bundle. (#707)
 
 ## [6.0.0] - 2026-12-22
 

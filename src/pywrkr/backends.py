@@ -427,9 +427,9 @@ def check_ca_bundle(
 def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
     """Build a context from --ssl-verify / --ca-bundle, with no scheme opinion.
 
-    Split out from :func:`build_ssl_context` so ``wss://`` gets byte-identical
-    TLS behaviour to ``https://`` rather than a second implementation that
-    drifts from it.
+    Split out from :func:`build_ssl_context` so ``wss://`` and ``--http2`` get
+    byte-identical TLS behaviour to ``https://`` rather than a second
+    implementation that drifts from it.
     """
     ssl_ctx = ssl.create_default_context()
     if not ssl_config.verify:
@@ -1197,12 +1197,11 @@ class HttpxBackend(Backend):
             verify=self._verify(),
         )
 
-    def _verify(self):
+    def _verify(self) -> "ssl.SSLContext | bool":
+        """The same trust as the default backend. httpx alone reads only certifi's CAs."""
         if self._cleartext:
             return True  # unused for http://
-        if not self._config.ssl_config.verify:
-            return False
-        return self._config.ssl_config.ca_bundle or True
+        return ssl_context_from(self._config.ssl_config)
 
     def create_session(self, stats: WorkerStats, isolate_cookies: bool = True) -> BackendSession:
         # Each client keeps its own Cookies, which is what isolates one virtual
