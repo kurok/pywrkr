@@ -50,6 +50,8 @@ has no path. A URL with a path is used as given.
 | `pywrkr.latency.p99` | Sum, non-monotonic | milliseconds |
 | `pywrkr.latency.mean` | Sum, non-monotonic | milliseconds |
 | `pywrkr.latency.max` | Sum, non-monotonic | milliseconds |
+| `pywrkr.active_users` | Sum, non-monotonic | virtual users running now. Snapshots only |
+| `pywrkr.target_rate` | Sum, non-monotonic | requests per second that `--rate` aims for now. Snapshots only |
 
 - No OTLP unit field is set.
 - The values that look like gauges are up-down counters. A backend shows them as
@@ -106,6 +108,8 @@ pywrkr_requests_per_sec{env="staging"} 183.87
 | `pywrkr_latency_p99_ms` | gauge | milliseconds |
 | `pywrkr_latency_mean_ms` | gauge | milliseconds |
 | `pywrkr_latency_max_ms` | gauge | milliseconds |
+| `pywrkr_active_users` | gauge | virtual users running now. Snapshots only |
+| `pywrkr_target_rate` | gauge | requests per second that `--rate` aims for now. Snapshots only |
 
 - Labels are the tags. A tag whose name is not a valid label name
   (`[a-zA-Z_][a-zA-Z0-9_]*`) is left out. For example `build-id` is dropped; use `build_id`.
@@ -118,7 +122,8 @@ pywrkr_requests_per_sec{env="staging"} 183.87
 Every push goes to the group `job="pywrkr"`. A Pushgateway `POST` replaces the metrics of the same
 name in the group, whatever their labels are. So the Pushgateway holds only the last push:
 
-- The end-of-run push replaces the streamed snapshots.
+- The end-of-run push replaces the streamed snapshots. It has no `pywrkr_active_users` and no
+  `pywrkr_target_rate`, so these two stay in the gateway as the closing snapshot left them.
 - Two runs that push to one Pushgateway overwrite each other, even with different tags.
 - Each `--url-file` endpoint and each `--autofind` step overwrites the previous one.
 
@@ -180,6 +185,11 @@ In a snapshot:
 - `duration_sec` is the time since the start.
 - `transfer_bytes_per_sec` is always `0`. Only the end-of-run export carries it.
 - Latency metrics are absent if no request finished in the interval.
+- `active_users` is the number of virtual users running at that moment. It is present in `-u` runs
+  only. In the closing snapshot the users have normally finished, so it is `0`.
+- `target_rate` is the rate that `--rate` aims for at that moment, so it follows `--rate-ramp` and
+  `--traffic-profile`. It is present in runs with `--rate` only. The closing snapshot has the target
+  at the end of the run.
 
 Ctrl-C or SIGTERM still sends the closing snapshot and the end-of-run export.
 
@@ -225,6 +235,8 @@ the workers.
   of requests in the interval, as in the final report. Minimum and maximum are exact.
 - A worker with no report for three intervals is left out of the current window, with a warning.
   Its earlier requests stay in the totals.
+- `active_users` and `target_rate` are the sums over the workers in the current window.
+  `target_rate` is left out if one of them runs an older version that does not send it.
 - `workers_reporting` is a label, so a change in its value starts a new series.
 - After the run, the master exports the merged result, with or without `--export-interval`.
 
@@ -293,10 +305,13 @@ Set the Prometheus scrape interval to no more than the export interval.
 | Throughput during the run | `rate(pywrkr_requests_total{export="interval"}[1m])` |
 | Error ratio during the run | `rate(pywrkr_errors_total{export="interval"}[1m]) / rate(pywrkr_requests_total{export="interval"}[1m])` |
 | p95 of the last interval (ms) | `pywrkr_latency_p95_ms{export="interval"}` |
-| Achieved rate, to compare with `--rate` | `pywrkr_requests_per_sec{export="interval"}` |
+| Achieved rate | `pywrkr_requests_per_sec{export="interval"}` |
+| Target rate, to compare with the achieved rate | `pywrkr_target_rate{export="interval"}` |
+| Active virtual users | `pywrkr_active_users{export="interval"}` |
 | Result of the last run | `pywrkr_latency_p95_ms{export=""}` |
 
-pywrkr does not export the target rate. Add it to the panel as a constant.
+The achieved rate is the average of the last interval and the target rate is the value at its end.
+On a steep ramp the achieved rate is therefore a little behind, even when the target is met.
 
 ### Through an OpenTelemetry collector
 
@@ -309,6 +324,8 @@ use for example:
 | Panel | Query |
 |-------|-------|
 | Throughput during the run | `pywrkr_requests_per_sec{export="interval"}` |
+| Target rate | `pywrkr_target_rate{export="interval"}` |
+| Active virtual users | `pywrkr_active_users{export="interval"}` |
 | p95 of the last interval (ms) | `pywrkr_latency_p95{export="interval"}` |
 | Total requests | `pywrkr_requests_total{export="interval"}` |
 

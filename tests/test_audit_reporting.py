@@ -43,6 +43,7 @@ class TestRep1PrometheusLabelEscaping(unittest.TestCase):
             return MagicMock()
 
         results = build_results_dict(_make_stats([0.01, 0.02, 0.03]), 10.0, 4)
+        results.update(active_users=4, target_rate=50.0)  # as in a streamed snapshot
         with patch("pywrkr.reporting._open_push_request", side_effect=fake_urlopen):
             export_to_prometheus(results, "http://gw:9091", tags)
         return captured["body"]
