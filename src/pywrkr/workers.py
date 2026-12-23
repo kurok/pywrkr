@@ -2523,7 +2523,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
         value = getattr(config, name)
         if not -math.inf < value < math.inf:
             raise ValueError(f"{name} must be finite, got {value}")
-    if config.timeout_sec is not None and not 0 < config.timeout_sec < math.inf:
+    if config.timeout_sec is None or not 0 < config.timeout_sec < math.inf:
         raise ValueError(f"timeout_sec must be finite and greater than 0, got {config.timeout_sec}")
     if not 0 <= config.think_time < math.inf:
         raise ValueError(f"think_time must be finite and >= 0, got {config.think_time}")

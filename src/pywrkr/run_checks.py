@@ -41,19 +41,25 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
     def name(field: str) -> str:
         return names.get(field, field)
 
+    # Only these can be left out: a worker compares or divides by the others.
+    optional = ("users", "num_requests", "duration")
     for field in ("connections", "threads", "users", "num_requests"):
         value = getattr(config, field)
-        if value is not None and not 1 <= value < math.inf:
+        if value is None and field in optional:
+            continue
+        if value is None or not 1 <= value < math.inf:
             raise ValueError(f"{name(field)} must be finite and at least 1, got {value}")
     for field in ("duration", "timeout_sec"):
         value = getattr(config, field)
-        if value is not None and not 0 < value < math.inf:
+        if value is None and field in optional:
+            continue
+        if value is None or not 0 < value < math.inf:
             raise ValueError(f"{name(field)} must be finite and greater than 0, got {value}")
     for field in ("ramp_up", "think_time"):
         value = getattr(config, field)
-        if not 0 <= value < math.inf:
+        if value is None or not 0 <= value < math.inf:
             raise ValueError(f"{name(field)} must be finite and >= 0, got {value}")
-    if not 0.0 <= config.think_time_jitter <= 1.0:
+    if config.think_time_jitter is None or not 0.0 <= config.think_time_jitter <= 1.0:
         raise ValueError(
             f"{name('think_time_jitter')} must be between 0 and 1, got {config.think_time_jitter}"
         )

@@ -121,8 +121,10 @@ def test_run_autofind_rejects_nonfinite_values_before_any_load(field, value):
     ramp.assert_not_awaited()
 
 
-def test_run_autofind_does_not_refuse_a_missing_timeout():
+def test_run_autofind_refuses_a_missing_timeout():
+    """Every user crashed on it, and the ramp still ended with a verdict (#734)."""
     config = pywrkr.AutofindConfig(url=URL, timeout_sec=None)
-    with patch("pywrkr.workers._run_autofind", new_callable=AsyncMock, return_value=[]) as ramp:
-        assert asyncio.run(pywrkr.run_autofind(config)) == []
-    ramp.assert_awaited_once()
+    with patch("pywrkr.workers._run_autofind", new_callable=AsyncMock) as ramp:
+        with pytest.raises(ValueError, match="timeout_sec must be finite .* got None"):
+            asyncio.run(pywrkr.run_autofind(config))
+    ramp.assert_not_awaited()

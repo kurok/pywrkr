@@ -53,7 +53,7 @@ any logging setup Python writes them to stderr.
 | `method` | `"GET"` | HTTP method |
 | `headers` | `{}` | Request headers |
 | `body` | `None` | Request body as `bytes` |
-| `timeout_sec` | `30.0` | Request timeout |
+| `timeout_sec` | `30.0` | Request timeout in seconds, greater than 0. `None` is refused: there is no "no timeout" |
 | `keepalive` | `True` | Reuse connections |
 | `basic_auth` | `None` | `"user:password"` |
 | `cookies` | `[]` | `"name=value"` strings |
