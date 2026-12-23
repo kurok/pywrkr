@@ -410,7 +410,8 @@ In a scenario run with `ws:` steps, `latency_metric` can be `step`.
 - Values are in base units (seconds, percent).
 - `actual` is `null` and `passed` is `false` when the run could not measure the metric.
 - The verdicts are the ones that set the exit code.
-- A file written by `--save-baseline` in a single run has no `thresholds`. A `--url-file`
+- A file written by `--save-baseline` in a single run has no `thresholds`. All other keys are the
+  same as in the `--json` file, including failed exports in `export_errors`. A `--url-file`
   baseline is the same document as `--json`, so it has them.
 
 See [ci.md](ci.md) for the threshold syntax.

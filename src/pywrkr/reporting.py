@@ -3011,6 +3011,7 @@ def run_baseline_gate(
     preloaded: "PreloadedBaseline | None" = None,
     all_failed: "bool | None" = None,
     measured: RunStatistics | None = None,
+    export_errors: "Sequence[Mapping[str, str]] | None" = None,
 ) -> int:
     """Apply ``--baseline``, then write ``--save-baseline``.
 
@@ -3020,7 +3021,8 @@ def run_baseline_gate(
     of :func:`preload_baseline`, made before those writes, as *preloaded*.
 
     *all_failed* overrides :func:`all_requests_failed` for the "every request
-    failed" reason, for a caller whose exit code uses another rule.
+    failed" reason, for a caller whose exit code uses another rule. *export_errors*
+    go into the saved file, as :func:`print_results` puts them into the ``--json`` file.
 
     A baseline file is only replaced by a run that completed: not when it was
     *interrupted*, not when every request failed or a worker crashed, and not when
@@ -3054,6 +3056,7 @@ def run_baseline_gate(
         config,
         rate_limiter,
         started_at=started_at,
+        export_errors=export_errors,
         interrupted=interrupted,
         measured=measured,
     )

@@ -230,6 +230,7 @@ async def finish_run(
             preloaded=preloaded,
             all_failed=nothing_worked,
             measured=measured,
+            export_errors=failed_exports,
         )
     )
 
