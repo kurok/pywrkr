@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.helpers import cli, finish_cli, run_main, spawn_cli
+from tests.helpers import cli, finish_cli, free_port, run_main, spawn_cli
 
 Failed = pytest.fail.Exception
 
@@ -40,7 +40,9 @@ def test_a_spawned_process_fails_on_a_crash(crashing):
 
 
 def test_a_spawned_process_that_hangs_is_stopped():
-    proc = spawn_cli("--master", "--expect-workers", "1", "--port", "0", "http://127.0.0.1:1/")
+    # A master waits for its worker. Without --bind or with port 0 it is refused at once.
+    options = ("--master", "--bind", "127.0.0.1", "--expect-workers", "1")
+    proc = spawn_cli(*options, "--port", str(free_port()), "http://127.0.0.1:1/")
     with pytest.raises(Failed, match="still ran after 0.2s"):
         finish_cli(proc, timeout=0.2)
     assert proc.returncode is not None
