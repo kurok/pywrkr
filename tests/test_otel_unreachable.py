@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import socket
 import threading
 import time
 
@@ -75,9 +76,9 @@ def test_a_collector_that_is_just_starting_is_found():
     servers = []
 
     def start():
-        servers.append(
-            http.server.HTTPServer(("127.0.0.1", port), http.server.BaseHTTPRequestHandler)
-        )
+        # Not HTTPServer: it looks up the host name before it listens, which takes
+        # longer than the limit on some macOS machines.
+        servers.append(socket.create_server(("127.0.0.1", port)))
 
     timer = threading.Timer(0.6, start)
     timer.start()
@@ -85,7 +86,7 @@ def test_a_collector_that_is_just_starting_is_found():
         assert reporting._otel_unreachable(f"http://127.0.0.1:{port}/v1/metrics") is None
     finally:
         timer.join()
-        servers[0].server_close()
+        servers[0].close()
 
 
 def test_a_proxied_collector_is_not_checked(monkeypatch):
