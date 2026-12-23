@@ -152,14 +152,14 @@ def test_slash_keys_keep_the_base_host(key, base):
 
 
 def test_url_file_raises_if_a_step_path_changes_the_host(monkeypatch):
-    real = openapi_import.openapi_to_scenario
+    real = openapi_import._build_report
 
-    def fake(spec, config=None):
-        report = real(spec, config)
+    def fake(*args):
+        report = real(*args)
         report.scenario["steps"][0]["path"] = "7/x"
         return report
 
-    monkeypatch.setattr(openapi_import, "openapi_to_scenario", fake)
+    monkeypatch.setattr(openapi_import, "_build_report", fake)
     with pytest.raises(SpecError, match="leaves the base URL's host"):
         openapi_to_url_file(_spec({"/a": _op()}), OpenApiImportConfig(base_url=BASE))
 

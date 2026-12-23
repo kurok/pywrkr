@@ -178,7 +178,8 @@ pywrkr does not invent data such as ids.
   its `examples`. For `allOf`, `anyOf` and `oneOf`,
   only the first option is read.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
-- An optional parameter with no such value is left out. Cookie parameters are not written.
+- An optional parameter with no such value is left out. Cookie parameters are not written;
+  the report lists the required ones under Skipped.
 - Arrays and objects follow the parameter's `style` and `explode`. By default a query array repeats the
   name (`?tag=red&tag=blue`), and a path or header array is comma-separated. The report names a value
   that its style cannot hold, such as a nested array.
@@ -213,9 +214,9 @@ The report goes to stderr, so `> scenario.json` still gives valid JSON.
 
 ```text
 Authentication (no credentials were invented):
-  - `bearerAuth` is HTTP bearer: the Authorization header is templated as `${token}`. Supply it with --data or extract it from a login step.
+  - `bearerAuth` is HTTP bearer: the Authorization header is templated as `${token}`. Set it with an earlier `extract` step, or change it to `${set.column}` and add a data set with --data.
 
-Needs input -- 2 value(s) the spec did not supply. Each is a ${placeholder}; bind them with --data or an earlier extract step:
+Needs input -- 2 value(s) the spec did not supply. Each is a ${placeholder}; set it with an earlier `extract` step, or change it to `${set.column}` and add a data set with --data:
   - listWidgets: query `cursor` -- required, and the spec gives no example/default/enum
   - getWidget: path `widgetId` -- required, and the spec gives no example/default/enum
 
@@ -254,7 +255,8 @@ writes a scenario with no steps, which cannot be run.
 `--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
 It needs a host from `--base-url`, `servers[].url` or the spec's own URL. Headers, bodies, names, pauses and assertions
 are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
-file. A URL file cannot hold `TRACE`: such operations are listed as skipped. The import fails if no
+file. The report names the placeholders that are in the file, and counts the operations that lose a body or
+header parameters. Pass credentials with `-H` or `-C` when you run the file. A URL file cannot hold `TRACE`: such operations are listed as skipped. The import fails if no
 operation is left.
 
 ### Text from the spec is data

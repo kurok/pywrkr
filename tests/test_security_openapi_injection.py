@@ -278,7 +278,7 @@ def test_url_file_writer_rejects_a_line_with_whitespace():
     report = openapi_to_scenario(_spec({}), PINNED)
     assert report.scenario["steps"]
     with patch(
-        "pywrkr.openapi_import.openapi_to_scenario",
+        "pywrkr.openapi_import._build_report",
         return_value=type(report)(
             scenario={"base_url": BASE, "steps": [{"name": "n", "method": "GET", "path": "/a\nb"}]}
         ),

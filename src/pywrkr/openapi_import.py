@@ -160,13 +160,19 @@ class Placeholder:
     """A value the spec did not supply, surfaced rather than invented."""
 
     step: str
-    location: str  # "path", "query", "header", "body" or "auth"
+    location: str  # "path", "query", "header" or "body"
     name: str
     hint: str = ""
 
     def __str__(self) -> str:
         suffix = f" -- {self.hint}" if self.hint else ""
         return f"{self.step}: {self.location} `{self.name}`{suffix}"
+
+
+#: How to give a value to a plain ``${name}``. ``--data`` alone cannot: its sets have columns.
+_BIND_ADVICE = (
+    "with an earlier `extract` step, or change it to `${set.column}` and add a data set with --data"
+)
 
 
 @dataclass
@@ -179,6 +185,9 @@ class ImportReport:
     skipped: list[str] = field(default_factory=list)
     #: How the server URL was read, when that is not obvious.
     server_note: "str | None" = None
+    output_format: str = "scenario"
+    #: How many steps, or lines of a URL file, were written.
+    step_count: int = 0
 
     def summary_lines(self) -> list[str]:
         """The end-of-run report: what still needs a human."""
@@ -190,9 +199,14 @@ class ImportReport:
             lines.extend(f"  - {note}" for note in self.auth_notes)
         if self.placeholders:
             lines.append("")
+            advice = (
+                f"set it {_BIND_ADVICE}"
+                if self.output_format == "scenario"
+                else "a URL file sends it as literal text, so replace it in the file"
+            )
             lines.append(
                 f"Needs input -- {len(self.placeholders)} value(s) the spec did not supply. "
-                "Each is a ${placeholder}; bind them with --data or an earlier extract step:"
+                f"Each is a ${{placeholder}}; {advice}:"
             )
             lines.extend(f"  - {p}" for p in self.placeholders)
         if self.skipped:
@@ -922,9 +936,10 @@ def _server(
     return origin, "", None
 
 
+_NO_HEADERS = "a URL file has no headers."
 _UNTEMPLATED_AUTH = (
     "`{name}`: its scheme or key name contains '${{', which pywrkr would run as a template, "
-    "so no header was generated. Add the credentials to the scenario by hand."
+    "so no header was generated. Add the credentials by hand."
 )
 
 
@@ -951,7 +966,7 @@ def _declares_operation_security(spec: dict) -> bool:
 
 
 def _auth_requirements(
-    spec: dict, operations: "Sequence[Operation]"
+    spec: dict, operations: "Sequence[Operation]", output_format: str
 ) -> tuple[list[dict[str, str]], list[str]]:
     """The templated auth headers of each operation, plus guidance.
 
@@ -974,7 +989,7 @@ def _auth_requirements(
         headers: dict[str, str] = {}
         for name in default if operation.security is None else operation.security:
             if name not in by_scheme:
-                by_scheme[name], note = _scheme_header(name, schemes.get(name))
+                by_scheme[name], note = _scheme_header(name, schemes.get(name), output_format)
                 if note:
                     notes.append(note)
             headers.update(by_scheme[name])
@@ -982,34 +997,47 @@ def _auth_requirements(
     return result, notes
 
 
-def _scheme_header(name: str, scheme: Any) -> "tuple[dict[str, str], str | None]":
+def _scheme_header(
+    name: str, scheme: Any, output_format: str
+) -> "tuple[dict[str, str], str | None]":
     """The header that one security scheme needs, if any, and what to tell the user."""
     if not isinstance(scheme, dict):
         return {}, None
+    in_scenario = output_format == "scenario"
     kind = str(scheme.get("type", "")).lower()
     if kind == "http":
         style = str(scheme.get("scheme", "")).lower()
         if "${" in style:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
         label = "Bearer" if style == "bearer" else style.title() or "Bearer"
+        what = f"`{name}` is HTTP {style or 'bearer'}"
+        if not in_scenario:
+            return {}, f"{what}: {_NO_HEADERS} Pass it with -H when you run the file."
         return {"Authorization": _Generated(f"{label} ${{token}}")}, (
-            f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
-            "`${token}`. Supply it with --data or extract it from a login step."
+            f"{what}: the Authorization header is templated as `${{token}}`. Set it {_BIND_ADVICE}."
         )
     if kind == "apikey":
         location = str(scheme.get("in", "header")).lower()
         key = str(scheme.get("name", "X-API-Key"))
         if "${" in key:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
+        what = f"`{name}` is an apiKey in the {location} named `{key}`"
+        if location in ("header", "cookie") and not in_scenario:
+            option = "-C" if location == "cookie" else "-H"
+            return {}, f"{what}: {_NO_HEADERS} Pass it with {option} when you run the file."
+        if location != "header":
+            todo = {
+                "query": f"Add it to the query string of each {'step' if in_scenario else 'URL'}.",
+                "cookie": "Add a `Cookie` header to the steps.",
+            }.get(location, "Add it by hand.")
+            return {}, f"{what}: it is not written. {todo}"
         variable = _placeholder_name(key)
-        in_header = location == "header"
-        return {key: _Generated(f"${{{variable}}}")} if in_header else {}, (
-            f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
-            f"`${{{variable}}}`." + ("" if in_header else " Add it to the query string yourself.")
+        return {key: _Generated(f"${{{variable}}}")}, (
+            f"{what}: templated as `${{{variable}}}`. Set it {_BIND_ADVICE}."
         )
     return {}, (
         f"`{name}` is `{kind or 'unknown'}`, which pywrkr does not template. "
-        "Add the credentials to the scenario by hand."
+        "Add the credentials by hand."
     )
 
 
@@ -1019,6 +1047,13 @@ def openapi_to_scenario(
     name: "str | None" = None,
 ) -> ImportReport:
     """Turn a loaded spec into a scenario dict plus a report of what it could not infer."""
+    return _build_report(spec, config, name, "scenario")
+
+
+def _build_report(
+    spec: dict, config: "OpenApiImportConfig | None", name: "str | None", output_format: str
+) -> ImportReport:
+    """The steps, with a report whose lines are true for a file in *output_format*."""
     config = config or OpenApiImportConfig()
     if config.base_url:
         try:
@@ -1026,7 +1061,7 @@ def openapi_to_scenario(
         except ValueError as e:
             raise SpecError(str(e)) from None
     operations, skipped = select_operations(spec, config)
-    auth_headers, auth_notes = _auth_requirements(spec, operations)
+    auth_headers, auth_notes = _auth_requirements(spec, operations, output_format)
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
@@ -1060,6 +1095,8 @@ def openapi_to_scenario(
         auth_notes=auth_notes,
         skipped=skipped,
         server_note=note,
+        output_format=output_format,
+        step_count=len(steps),
     )
 
 
@@ -1325,7 +1362,8 @@ def _render_parameters(
 ) -> tuple[str, str, dict[str, str]]:
     """Fill path/query/header parameters, recording every one that was guessed.
 
-    *notes* gets a line for each value that its declared style cannot hold.
+    *notes* gets a line for each value that its declared style cannot hold, and
+    for each required cookie parameter, because cookies are not written.
     """
     tokens = list(dict.fromkeys(_PATH_TOKEN.findall(operation.path)))
     path_values: dict[str, str] = {}
@@ -1338,6 +1376,13 @@ def _render_parameters(
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
             continue  # nowhere to put it, so there is no value to ask for
+        if location not in _DEFAULT_STYLES:
+            if param.get("required"):
+                notes.append(
+                    f"{operation.name}: {location} parameter `{name}` is required, but only path, "
+                    "query and header parameters are written. Add it by hand."
+                )
+            continue
         required = bool(param.get("required")) or location == "path"
         schema = param.get("schema", param)
         value, exact = _example_from_schema(schema, spec)
@@ -1389,7 +1434,7 @@ def _render_parameters(
         # finding it. A `${...}` in a spec example is data, and is encoded.
         if location == "header" and generated:
             headers[name] = rendered
-        elif location in _DEFAULT_STYLES:
+        else:
             param = operation.parameters[position]
             text, problem = _serialize_parameter(param, location, name, rendered)
             if problem:
@@ -1463,7 +1508,7 @@ def _find_placeholders(value: Any) -> list[str]:
 
 def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None) -> ImportReport:
     """Render the selection as a url-file instead of a scenario."""
-    report = openapi_to_scenario(spec, config)
+    report = _build_report(spec, config, None, "url-file")
     base = report.scenario.get("base_url", "")
     # A url-file has nowhere to put a base URL, so a relative line is not a
     # smaller version of the right answer -- it is a file that load_url_file
@@ -1475,6 +1520,7 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         )
     lines = []
     left_out = []
+    bodies = headers = 0
     for number, step in enumerate(report.scenario["steps"], start=1):
         if step["method"] not in HTTP_METHODS:
             left_out.append(step)
@@ -1490,6 +1536,8 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         except ValueError as e:
             raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
+        bodies += "body" in step
+        headers += any(name.lower() != "content-type" for name in step.get("headers", {}))
     if left_out:
         methods = ", ".join(sorted({step["method"] for step in left_out}))
         reason = f"a url-file cannot hold the method {methods}; use --format scenario"
@@ -1501,6 +1549,14 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
     if not lines:
         # An empty url-file cannot be loaded, and has no place for a note.
         raise SpecError(f"nothing to write: {'; '.join(report.skipped)}")
+    for count, part in ((bodies, "request body"), (headers, "header parameters")):
+        if count:
+            report.skipped.append(
+                f"the {part} of {count} operation(s): a url-file holds only methods and URLs; "
+                "use --format scenario"
+            )
+    report.placeholders = [p for p in report.placeholders if p.location in ("path", "query")]
+    report.step_count = len(lines)
     report.scenario = {"_url_file": "\n".join(lines) + "\n"}
     return report
 
