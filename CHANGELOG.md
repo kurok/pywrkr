@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pywrkr.run(config)` parses threshold strings in a `Config`, as it does for the `thresholds` keyword. Before, the whole benchmark ran and its result was then lost in an `AttributeError`. (#702)
 - Live latency values of a distributed run (`--export-interval`) count each worker by its number of requests, as the final report does. Before, a slow worker with little traffic could set the cluster's p95. The live minimum and maximum are now exact. (#703)
 - A worker that disconnects while the master waits gives its place back, with a warning, and its replacement can connect. Before, the run started without it and failed at the end. A surplus worker is now also rejected when several workers authenticate at the same time. (#704)
+- A snapshot of `--export-interval` no longer holds up the load at a high request rate. It took about 160 ms for 260,000 requests, which the report showed as the target's maximum latency, and now takes about 2 ms. Live percentiles and the median come from a random sample of at most 10,000 latencies per interval; the other values cover every request. (#705)
 
 ## [6.0.0] - 2026-12-22
 
