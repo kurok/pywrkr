@@ -245,7 +245,7 @@ Extraction also runs on responses with an error status.
 
 `$.a.b[0].c`, `$["quoted key"]` and negative indices are supported. `$` selects the whole document.
 The leading `$.` may be omitted. Wildcards, slices, filters and recursive descent are not supported
-and are rejected when the file loads.
+and are rejected when the file loads. For a key with the name `*`, write `$["*"]`.
 
 ### Variable scope
 
