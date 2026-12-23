@@ -183,6 +183,10 @@ In a snapshot:
 
 Ctrl-C or SIGTERM still sends the closing snapshot and the end-of-run export.
 
+An interval keeps a random sample of at most 10,000 latencies, so that a snapshot does not hold up the
+load at a high request rate. Its percentiles and median come from that sample. Minimum, maximum, mean
+and standard deviation cover every request.
+
 A slow collector does not slow the load. Sending runs apart from sampling, with a queue of 8
 snapshots. When the queue is full, new snapshots are dropped and counted. At the end pywrkr prints
 one line:
