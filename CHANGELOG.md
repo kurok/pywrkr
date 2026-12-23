@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image workflow no longer tries to push to Docker Hub in a repository without Docker Hub secrets. That failed the whole publication, including the one to GitHub Container Registry. (#683)
 - `pywrkr summary` checks an `--autofind` file before it writes anything. A malformed step or user count is an error with exit code 64. It could be reported as a success, such as "Max sustainable users: -2", or end in a traceback. (#685)
 - **Behaviour change:** the GitHub Action refuses `fail-on` rules when `baseline` is empty (verdict `usage-error`). It used to drop the rules and report `pass`. If a baseline is optional in your workflow, leave out the rules as well; `docs/ci.md` has an example. (#686)
+- `openapi-import` writes array and object parameters by their `style` and `explode`. A query array repeats its name (`?tag=red&tag=blue`) instead of sending one string of JSON text. The report names a value that its style cannot hold. (#687)
 
 ## [6.0.0] - 2026-12-22
 
