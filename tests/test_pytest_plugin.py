@@ -186,6 +186,12 @@ class TestXdistDetection(unittest.TestCase):
     def test_auto_counts_as_more_than_one(self):
         self.assertGreater(xdist_worker_count(self.FakeConfig(numprocesses="auto")), 1)
 
+    def test_a_worker_knows_how_many_there_are(self):
+        config = self.FakeConfig(worker=True)
+        for count in (1, 3):
+            config.workerinput = {"workercount": count}
+            self.assertEqual(xdist_worker_count(config), count)
+
     def test_being_inside_a_worker_is_detected(self):
         self.assertGreater(xdist_worker_count(self.FakeConfig(worker=True)), 1)
 
