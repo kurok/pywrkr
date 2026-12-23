@@ -45,8 +45,13 @@ steps:
   code 64 (see [exit codes](cli-reference.md#exit-codes)).
 - Validation messages number the steps from 1, as the report does.
 
-**Unknown keys are ignored without a message.** A misspelled key such as `asert_status` or
-`thinktime` does nothing. Check the spelling when a setting seems to have no effect.
+**An unknown key is refused** with exit code 64, because a misspelled `assert_status` would check
+nothing and the run would pass. The message names the step and the key, and suggests a close match.
+So is a key in the wrong kind of step, such as `hold` in a step without `ws`.
+
+To add a note, use `description`, or a key that starts with `_`, `$`, `#`, `//` or `x-`. pywrkr
+ignores these at the top level and in a step. An `x-` key can also hold a YAML anchor that the steps
+share.
 
 ### Top-level keys
 
@@ -54,6 +59,7 @@ steps:
 |-----|---------|---------|
 | `steps` | required | A non-empty list of steps. |
 | `name` | `Unnamed Scenario` | Shown in the report's `Mode` line. |
+| `description` | none | A note. pywrkr does not use it. |
 | `base_url` | none | Target host, used only when the command line has no URL. |
 | `think_time` | none | Pause after each step, in seconds. A number, 0 or more; a string is refused. `0` means no pause. |
 | `on_extract_failure` | `abort_iteration` | `abort_iteration` or `continue`. See [failure handling](#failure-handling). |
@@ -70,6 +76,7 @@ steps:
 | `headers` | none | Object of header names and values (strings). |
 | `body` | none | String, object or array of JSON values. |
 | `name` | `Step N: METHOD /path` | String. Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
+| `description` | none | A note. pywrkr does not use it. |
 | `think_time` | scenario value | Pause after this step, in seconds (a number, 0 or more). |
 | `extract` | none | [Extraction rules](#extraction-and-correlation). |
 | `assert_status`, `assert_body_contains`, `assert_body_regex`, `assert_json`, `assert_header`, `assert_max_latency` | none | [Assertions](#assertions). |

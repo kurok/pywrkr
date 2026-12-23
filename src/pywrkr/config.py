@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import difflib
 import json
 import logging
 import math
@@ -404,8 +405,9 @@ def check_scenario(
             not start with ``/``, ``?`` or ``#`` (it would change the target
             host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
             not a finite number >= 0, a name that is not a string, a body that
-            JSON cannot hold, assertions on a ``ws`` step, or a placeholder
-            that can never be filled (see
+            JSON cannot hold, assertions on a ``ws`` step, ``send``,
+            ``expect_message_contains`` or ``hold`` on an HTTP step, or a
+            placeholder that can never be filled (see
             :func:`validate_scenario_templates`).
     """
     if not scenario.steps:
@@ -417,6 +419,14 @@ def check_scenario(
         check_think_time(step.think_time, f"Scenario step {i}{context}")
         check_step_name(step.name, f"Scenario step {i}{context}")
         check_step_body(step.body, f"Scenario step {i}{context}")
+        if step.ws is None:
+            for key in ("send", "expect_message_contains", "hold"):
+                # A null, or a hold of 0, asks for nothing.
+                if getattr(step, key) not in (None, 0):
+                    raise ValueError(
+                        f"Scenario step {i}{context} sets '{key}', which works only on a "
+                        "'ws' step; this step has no 'ws'"
+                    )
         # A scenario file cannot hold these; a step built in Python can.
         for key, value in (("hold", step.hold), ("max_latency", step.assertions.max_latency)):
             if value is not None and not 0 <= value <= sys.float_info.max:
@@ -1878,6 +1888,41 @@ def validate_scenario_templates(
     _validate_step_templates(scenario.steps, scenario.data, strict_datasets=strict)
 
 
+_SCENARIO_KEYS = (
+    *("name", "description", "base_url", "think_time", "steps", "data"),
+    *("on_extract_failure", "on_template_error", "session"),
+)
+_STEP_KEYS = (
+    *("name", "description", "path", "method", "headers", "body", "think_time", "extract"),
+    *("assert_status", "assert_body_contains", "assert_body_regex", "assert_json"),
+    *("assert_header", "assert_max_latency", "ws", "send", "expect_message_contains", "hold"),
+)
+#: A key that starts like this is a note or a YAML anchor, and never a setting.
+_NOTE_PREFIXES = ("_", "$", "#", "//", "x-")
+
+
+def _check_known_keys(data: dict, known: tuple[str, ...], where: str) -> None:
+    """Refuse a key that nothing reads: a misspelled assertion would never be checked.
+
+    Raises:
+        ValueError: *data* has a key that is not in *known* and is not a note.
+    """
+    for key in data:
+        if key in known or (isinstance(key, str) and key.startswith(_NOTE_PREFIXES)):
+            continue
+        message = f"{where} has unknown key {key!r}"
+        if key in _STEP_KEYS:
+            raise ValueError(f"{message}; it belongs in a step")
+        if key in _SCENARIO_KEYS:
+            raise ValueError(f"{message}; it belongs at the top level of the scenario")
+        close = difflib.get_close_matches(str(key).lower(), known, n=1, cutoff=0.7)
+        if close:
+            raise ValueError(f"{message}, did you mean {close[0]!r}?")
+        raise ValueError(
+            f"{message}; expected one of {', '.join(known)}. Start the key of a note with '_'"
+        )
+
+
 def _normalize_ws_step(step_data: dict, index: int) -> dict:
     """Validate a ``ws:`` step and give it a ``path`` so the rest of the
     pipeline (naming, per-step stats, ``${var}`` validation) is unchanged.
@@ -2033,6 +2078,7 @@ def parse_scenario(
 
     if len(data["steps"]) == 0:
         raise ValueError("Scenario file must contain at least one step")
+    _check_known_keys(data, _SCENARIO_KEYS, "Scenario file")
 
     steps = []
     for i, step_data in enumerate(data["steps"], 1):
@@ -2040,6 +2086,7 @@ def parse_scenario(
             raise ValueError(f"Scenario step {i} must be a dict, got {type(step_data).__name__}")
         if "path" not in step_data and "ws" not in step_data:
             raise ValueError(f"Scenario step {i} must have a 'path' or 'ws' field")
+        _check_known_keys(step_data, _STEP_KEYS, f"Scenario step {i}")
         if "ws" in step_data:
             step_data = _normalize_ws_step(step_data, i)
 
