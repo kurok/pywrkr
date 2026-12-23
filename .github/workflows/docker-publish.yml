@@ -132,6 +132,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
 
+      # Before any login. An image gets a version tag only when the workflow runs
+      # on a version tag, pushed or picked for a manual run, so only then must the
+      # tag name the version in the image. A build of main, or a manual one under
+      # an extra tag, has no version to check.
+      - name: Verify the tag matches pyproject.toml
+        if: github.ref_type == 'tag' && contains(github.ref_name, '.')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: python3 .github/scripts/check_release_tag.py "$TAG_NAME"
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee  # v4
         with:
@@ -149,15 +159,27 @@ jobs:
           username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ env.DOCKERHUB_TOKEN }}
 
+      # The login above is skipped without a token, so the push must not name
+      # Docker Hub then: it would fail, and GitHub Container Registry with it.
+      - name: List the images to publish
+        id: images
+        run: |
+          {
+            echo "names<<END"
+            echo "$REGISTRY/$IMAGE_NAME"
+            if [ -n "$DOCKERHUB_TOKEN" ]; then
+              echo "$DOCKERHUB_IMAGE"
+            fi
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9  # v6
         with:
-          # One metadata step, both registries: the tag set is identical, so a
+          # One metadata step for every registry: the tag set is identical, so a
           # tag that exists on GitHub Container Registry exists on Docker Hub.
-          images: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ env.DOCKERHUB_IMAGE }}
+          images: ${{ steps.images.outputs.names }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -173,9 +195,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
         uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9  # v6
         with:
-          images: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ env.DOCKERHUB_IMAGE }}
+          images: ${{ steps.images.outputs.names }}
           tags: |
             type=raw,value=${{ inputs.tag }}
 
@@ -241,9 +261,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Attest build provenance
-        # The attestation is stored as an OCI referrer next to the image, in
-        # every registry the image was pushed to, and names every tag of both
-        # registries -- so the Docker Hub image is attested as well.
+        # The attestation names the image digest. GitHub stores it, and it is an
+        # OCI referrer in GitHub Container Registry, the only registry used here.
         uses: actions/attest-build-provenance@b3e506e8c389afc651c5bacf2b8f2a1ea0557215  # v4
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}

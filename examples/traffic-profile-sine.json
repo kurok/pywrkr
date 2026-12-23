@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
-  "pywrkr_version": "4.0.0",
-  "duration_sec": 5.005,
+  "pywrkr_version": "6.0.0",
+  "duration_sec": 5.001,
   "connections": 10,
-  "total_requests": 139,
+  "total_requests": 150,
   "total_errors": 0,
-  "successful_requests": 139,
-  "requests_per_sec": 27.77,
-  "successful_requests_per_sec": 27.77,
-  "transfer_per_sec_bytes": 16328.85,
-  "total_bytes": 81732,
+  "successful_requests": 150,
+  "requests_per_sec": 29.992945161446396,
+  "successful_requests_per_sec": 29.992945161446396,
+  "transfer_per_sec_bytes": 17635.85,
+  "total_bytes": 88200,
   "content_encodings": {},
-  "total_wire_bytes": 81732,
-  "wire_bytes_responses": 139,
+  "total_wire_bytes": 88200,
+  "wire_bytes_responses": 150,
   "encoding_unknown_responses": 0,
   "content_length_errors": 0,
   "redirect_headers_withheld": 0,
@@ -20,27 +20,159 @@
   "template_errors": 0,
   "crashed_workers": 0,
   "status_codes": {
-    "200": 139
+    "200": 150
   },
   "http_versions": {
-    "1.1": 139
+    "1.1": 150
   },
   "error_types": {},
   "rps_timeline": [
     [
       0.0,
+      6
+    ],
+    [
+      1.154,
+      2
+    ],
+    [
+      2.322,
       5
     ],
     [
-      1.014,
+      3.539,
+      2
+    ],
+    [
+      0.0,
+      6
+    ],
+    [
+      1.19,
+      2
+    ],
+    [
+      2.378,
+      5
+    ],
+    [
+      3.554,
+      2
+    ],
+    [
+      0.0,
+      6
+    ],
+    [
+      1.221,
+      2
+    ],
+    [
+      2.408,
+      5
+    ],
+    [
+      3.573,
+      2
+    ],
+    [
+      0.0,
+      6
+    ],
+    [
+      1.264,
+      2
+    ],
+    [
+      2.457,
+      5
+    ],
+    [
+      3.62,
+      2
+    ],
+    [
+      0.0,
+      5
+    ],
+    [
+      1.01,
+      3
+    ],
+    [
+      2.496,
+      5
+    ],
+    [
+      3.646,
+      2
+    ],
+    [
+      0.0,
+      5
+    ],
+    [
+      1.031,
+      3
+    ],
+    [
+      2.51,
+      5
+    ],
+    [
+      3.668,
+      2
+    ],
+    [
+      0.0,
+      5
+    ],
+    [
+      1.057,
+      2
+    ],
+    [
+      2.06,
       4
     ],
     [
-      2.834,
+      3.225,
       4
     ],
     [
-      4.007,
+      0.0,
+      5
+    ],
+    [
+      1.087,
+      2
+    ],
+    [
+      2.143,
+      4
+    ],
+    [
+      3.242,
+      4
+    ],
+    [
+      0.0,
+      5
+    ],
+    [
+      1.11,
+      2
+    ],
+    [
+      2.219,
+      4
+    ],
+    [
+      3.274,
+      3
+    ],
+    [
+      4.281,
       1
     ],
     [
@@ -48,160 +180,32 @@
       5
     ],
     [
-      1.04,
-      4
-    ],
-    [
-      2.903,
-      4
-    ],
-    [
-      4.03,
-      1
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.062,
-      3
-    ],
-    [
-      2.094,
+      1.126,
       2
     ],
     [
-      3.344,
+      2.28,
       4
     ],
     [
-      0.0,
-      5
-    ],
-    [
-      1.083,
+      3.294,
       3
     ],
     [
-      2.187,
-      2
-    ],
-    [
-      3.353,
-      4
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.099,
-      3
-    ],
-    [
-      2.26,
-      2
-    ],
-    [
-      3.382,
-      4
-    ],
-    [
-      4.699,
-      1
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.12,
-      3
-    ],
-    [
-      2.34,
-      2
-    ],
-    [
-      3.39,
-      4
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.137,
-      3
-    ],
-    [
-      2.429,
-      3
-    ],
-    [
-      3.617,
-      3
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.171,
-      3
-    ],
-    [
-      2.542,
-      3
-    ],
-    [
-      3.654,
-      3
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.2,
-      3
-    ],
-    [
-      2.64,
-      3
-    ],
-    [
-      3.679,
-      2
-    ],
-    [
-      0.0,
-      5
-    ],
-    [
-      1.224,
-      3
-    ],
-    [
-      2.739,
-      4
-    ],
-    [
-      3.96,
+      4.372,
       1
     ]
   ],
   "rps_per_second": [
+    44,
+    22,
+    29,
     39,
-    32,
-    12,
-    37,
-    19
+    16
   ],
   "export_errors": [],
   "interrupted": false,
-  "started_at": "2026-12-16T07:33:59+00:00",
+  "started_at": "2026-12-23T05:58:03+00:00",
   "config": {
     "mode": "duration",
     "connections": 10,
@@ -210,6 +214,13 @@
     "fail_on_rate": null,
     "num_requests": null,
     "rate": 50.0,
+    "rate_ramp": null,
+    "traffic_profile": "sine (cycles=2.0, min=20%)",
+    "ramp_up": null,
+    "think_time": null,
+    "think_time_jitter": null,
+    "message_interval": null,
+    "http2": false,
     "url_host": "127.0.0.1:8080",
     "url": "http://127.0.0.1:8080/",
     "keep_alive": true,
@@ -219,19 +230,31 @@
   },
   "target_rps": 50.0,
   "traffic_profile": "sine (cycles=2.0, min=20%)",
-  "rate_limit_waits": 138,
+  "rate_limit_waits": 149,
+  "rate_achieved": 30.0,
+  "rate_shortfall_pct": 0.0,
+  "rate_verdict": {
+    "window_sec": 5.0,
+    "target_rps": 30.0,
+    "achieved_rps": 30.0,
+    "shortfall_pct": 0.0,
+    "tolerance_pct": 10.0,
+    "passed": true,
+    "fail_on_rate": null,
+    "floor_failed": false
+  },
   "latency": {
-    "min": 0.006777,
-    "max": 0.031596,
-    "mean": 0.019984,
-    "median": 0.02135,
-    "stdev": 0.007014
+    "min": 0.006792458007112145,
+    "max": 0.031425709021277726,
+    "mean": 0.01897133303224109,
+    "median": 0.01943591597955674,
+    "stdev": 0.006896118384034989
   },
   "percentiles": {
-    "p50": 0.02135,
-    "p75": 0.026236,
-    "p90": 0.028039,
-    "p95": 0.029616,
-    "p99": 0.031419
+    "p50": 0.01943591597955674,
+    "p75": 0.024282374943140894,
+    "p90": 0.028196958999615163,
+    "p95": 0.02975479100132361,
+    "p99": 0.03127262502675876
   }
 }

@@ -20,7 +20,14 @@ from typing import Awaitable, Callable
 import pytest
 
 from pywrkr.ci import render_markdown
-from pywrkr.config import AutofindConfig, BenchmarkConfig, Interrupt, StepResult, WorkerStats
+from pywrkr.config import (
+    AutofindConfig,
+    BenchmarkConfig,
+    DeclaredLengths,
+    Interrupt,
+    StepResult,
+    WorkerStats,
+)
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_THRESHOLD, autofind_exit_code
 from pywrkr.reporting import print_autofind_summary
 from pywrkr.workers import StepTail, _execute_request, run_autofind, run_user_simulation
@@ -262,7 +269,7 @@ def test_what_a_cancelled_request_counts_as(over, timeout_sec, errors, cut_off, 
                 stats,
                 config,
                 None,
-                [None],
+                DeclaredLengths(),
                 tail=tail,
             )
         )

@@ -12,14 +12,15 @@ scope.
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
 import os
 import random
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 
+from pywrkr.input_files import iter_csv, read_input_text
 from pywrkr.templating import TemplateFunctions, stringify
 
 logger = logging.getLogger(__name__)
@@ -187,9 +188,9 @@ def _load_json_rows(text: str, source: str) -> list[dict[str, str]]:
 
 
 def _load_csv_rows(text: str, source: str) -> list[dict[str, str]]:
-    # StringIO with newline="", not text.splitlines().
+    # The text as it is, not text.splitlines().
     #
-    # csv.reader handles RFC 4180 quoted fields that span lines, but only if it
+    # The reader handles RFC 4180 quoted fields that span lines, but only if it
     # sees the line terminators. splitlines() removes them, so an address or a
     # JSON body exported from a spreadsheet silently arrived as "line1line2" --
     # no error, just quietly wrong data fed into the run.
@@ -197,9 +198,15 @@ def _load_csv_rows(text: str, source: str) -> list[dict[str, str]]:
     # splitlines() also breaks on U+2028, U+2029, \x1c-\x1e and \x85, which are
     # ordinary characters inside a quoted field. Those produced a "line N has 1
     # value(s)" error that pointed at nothing a reader could see.
-    reader = csv.reader(io.StringIO(text, newline=""))
+    with closing(iter_csv(text, source)) as records:
+        return _rows_from_records(records, source)
+
+
+def _rows_from_records(
+    records: "Iterator[tuple[int, list[str]]]", source: str
+) -> list[dict[str, str]]:
     try:
-        header = next(reader)
+        _, header = next(records)
     except StopIteration:
         raise ValueError(f"{source}: file is empty; a CSV data file needs a header row") from None
 
@@ -216,15 +223,15 @@ def _load_csv_rows(text: str, source: str) -> list[dict[str, str]]:
         raise ValueError(f"{source}: duplicate header column(s) {', '.join(duplicates)}")
 
     rows: list[dict[str, str]] = []
-    for values in reader:
+    for line_num, values in records:
         if not values or all(not v.strip() for v in values):
             continue  # tolerate blank lines, including a trailing newline
         if len(values) != len(header):
-            # reader.line_num, not a counter: a record spanning several lines
+            # The line number, not a counter: a record spanning several lines
             # advances the file by more than one, and a counter would name the
             # wrong line in the error.
             raise ValueError(
-                f"{source}: line {reader.line_num} has {len(values)} value(s) but the header "
+                f"{source}: line {line_num} has {len(values)} value(s) but the header "
                 f"declares {len(header)}"
             )
         rows.append(dict(zip(header, values)))
@@ -243,7 +250,7 @@ def load_feeder(name: str, path: str, strategy: str = FEEDER_STRATEGIES[0]) -> F
         strategy: One of :data:`FEEDER_STRATEGIES`.
 
     Raises:
-        ValueError: Unknown strategy or name, or the file is missing, empty, or
+        ValueError: Unknown strategy or name, or the file is unreadable, empty, or
             malformed. Everything is reported here, at startup, rather than
             mid-run.
     """
@@ -259,11 +266,10 @@ def load_feeder(name: str, path: str, strategy: str = FEEDER_STRATEGIES[0]) -> F
             f"data set {name!r}: unknown strategy {strategy!r}; "
             f"expected one of {', '.join(FEEDER_STRATEGIES)}"
         )
-    if not os.path.isfile(path):
-        raise ValueError(f"data set {name!r}: file not found: {path}")
-
-    with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-        text = handle.read()
+    try:
+        text = read_input_text(path, f"data set {name!r}: file", newline="")
+    except OSError as exc:
+        raise ValueError(str(exc)) from None
     if not text.strip():
         raise ValueError(f"data set {name!r}: file is empty: {path}")
 

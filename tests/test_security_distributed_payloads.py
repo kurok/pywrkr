@@ -238,7 +238,9 @@ class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
     async def _run(self, frames: list[bytes], progress: bool = False, bad_stats=None):
         config = BenchmarkConfig(url="http://example.com", duration=1, _quiet=True)
         if progress:
-            config.otel_endpoint = "http://127.0.0.1:9/"
+            # Any target turns the reports on. The OTel SDK retries a dead one for
+            # as long as the timeout below.
+            config.prom_remote_write = "http://127.0.0.1:9/"
             config.export_interval = 0.5
         port_holder = [0]
 

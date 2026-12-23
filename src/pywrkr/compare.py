@@ -22,11 +22,14 @@ import re
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
+from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
+from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,40 @@ _COUNT = "count"
 _BYTES = "bytes"
 
 
+class _ExactFloat(float):
+    """A computed number, such as a mean or a rate, with its exact value.
+
+    Many of them have no float: 2 errors in 300 requests, or the mean of three
+    runs. Rounding moves the exact limit of a rule (#671). It is an ordinary
+    float everywhere else, JSON output included.
+    """
+
+    exact: Fraction
+
+    @classmethod
+    def of(cls, exact: Fraction) -> "_ExactFloat":
+        number = cls(exact)
+        number.exact = exact
+        return number
+
+
+def _exact(number: float) -> Fraction:
+    """*number* as a results file spells it: 0.1 is one tenth, not the nearest binary value."""
+    return number.exact if isinstance(number, _ExactFloat) else Fraction(Decimal(str(number)))
+
+
+def _mean(numbers: Sequence[float]) -> float:
+    return _ExactFloat.of(sum(map(_exact, numbers), Fraction(0)) / len(numbers))
+
+
+def _percentage(part: float, whole: float) -> "float | None":
+    """*part* of *whole* in percent; None when it is too large for a float."""
+    try:
+        return _ExactFloat.of(_exact(part) * 100 / _exact(whole))
+    except OverflowError:
+        return None
+
+
 def _num(value: Any) -> "float | None":
     """*value* as a float when it is a finite number, else None.
 
@@ -81,11 +118,19 @@ def _num(value: Any) -> "float | None":
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if isinstance(value, _ExactFloat):
+        return value
     try:
         number = float(value)
     except OverflowError:  # an integer too large for a float
         return None
     return number if math.isfinite(number) else None
+
+
+def is_measurement(value: Any) -> bool:
+    """Whether *value* is a finite number of at least 0."""
+    number = _num(value)
+    return number is not None and number >= 0
 
 
 def _non_finite(value: Any) -> bool:
@@ -109,24 +154,31 @@ def _error_rate(results: dict) -> "float | None":
     None when no requests were made: a rate over nothing is undefined, not
     zero. Returning 0.0 there let ``error_rate < 1%`` pass on a run that never
     completed a request. See #213.
+
+    For an averaged baseline both counts are means over the same runs, so this is
+    the pooled rate: total errors over total requests, as for a step.
     """
-    if "baseline_runs" in results and "baseline_mean_error_rate" in results:
-        return _dig(results, "baseline_mean_error_rate")
     total = _dig(results, "total_requests")
     errors = _dig(results, "total_errors")
     if total is None or errors is None or not total:
         return None
-    return _num(errors * 100 / total)
+    return _percentage(errors, total)
+
+
+def _per_second(results: dict, key: str) -> "float | None":
+    """A rate, or None for a run of no duration, whose file has 0 there."""
+    rate = _dig(results, key)
+    return None if rate == 0 and _dig(results, "duration_sec") == 0 else rate
 
 
 #: metric name -> (accessor, unit, higher_is_better)
 _METRICS: dict[str, tuple[Callable[[dict], "float | None"], str, bool]] = {
-    "rps": (lambda r: _dig(r, "requests_per_sec"), _RATE, True),
+    "rps": (lambda r: _per_second(r, "requests_per_sec"), _RATE, True),
     "error_rate": (_error_rate, _PERCENT, False),
     "total_requests": (lambda r: _dig(r, "total_requests"), _COUNT, True),
     "total_errors": (lambda r: _dig(r, "total_errors"), _COUNT, False),
     "total_bytes": (lambda r: _dig(r, "total_bytes"), _BYTES, True),
-    "transfer_rate": (lambda r: _dig(r, "transfer_per_sec_bytes"), _BYTES, True),
+    "transfer_rate": (lambda r: _per_second(r, "transfer_per_sec_bytes"), _BYTES, True),
     "duration": (lambda r: _dig(r, "duration_sec"), _SECONDS, False),
     "min_latency": (lambda r: _dig(r, "latency", "min"), _SECONDS, False),
     "max_latency": (lambda r: _dig(r, "latency", "max"), _SECONDS, False),
@@ -240,15 +292,15 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
                 return rate
             # 6.0.0 and earlier rounded the rate to 8 places. Against a full one,
             # an equal run would look like a change.
-            full = errors * 100 / count
-            return full if round(full, 8) == round(rate, 8) else rate
+            full = _percentage(errors, count)
+            return full if full is not None and round(full, 8) == round(rate, 8) else rate
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
         errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
-        return _num(errors * 100 / attempts) if attempts else None
+        return _percentage(errors, attempts) if attempts else None
 
     field = _STEP_METRIC_FIELDS.get(metric)
     if field is None:
@@ -454,27 +506,76 @@ def malformed_result_field(result: dict) -> "str | None":
     return None
 
 
+#: Counters that every single-run result holds at the top level.
+RESULT_COUNTERS = ("total_requests", "total_errors", "total_bytes")
+
+
+def malformed_counter(result: dict, *, comparison: bool = False) -> "str | None":
+    """The name of a counter that is not a whole number of at least 0, or ``None``.
+
+    A negative count passes every ``error_rate < X`` gate, so such a file must not
+    reach one. ``total_requests`` is required. Older files can lack the others and
+    the ``count`` and ``errors`` of a step, which may also be ``null``.
+
+    Args:
+        result: A single-run result, or one endpoint of a ``--url-file`` result.
+        comparison: Check for ``compare`` and ``--baseline``, which already report
+            a number such as NaN as unknown and fail its rules. Only a negative or
+            fractional counter of the run is malformed there, not one of a step.
+    """
+
+    def bad(value: Any) -> bool:
+        number = _num(value)
+        if number is None:
+            is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            return not (comparison and is_number)
+        return number < 0 or not number.is_integer()
+
+    for name in RESULT_COUNTERS:
+        if (name in result or name == "total_requests") and bad(result.get(name)):
+            return name
+    steps = None if comparison else result.get("step_stats")
+    for block in steps.values() if isinstance(steps, dict) else ():
+        for name in ("count", "errors") if isinstance(block, dict) else ():
+            if block.get(name) is not None and bad(block[name]):
+                # Without the step's name: a hand-edited file must not print any text.
+                return f"step_stats {name}"
+    return None
+
+
+def schema_version_error(data: dict) -> "str | None":
+    """Why this pywrkr cannot read *data*'s ``schema_version``, or ``None`` when it can.
+
+    Files written before ``schema_version`` existed have today's shape.
+    """
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if type(version) is int and 1 <= version <= SCHEMA_VERSION:
+        return None
+    if type(version) is int and version > SCHEMA_VERSION:
+        return (
+            f"schema_version {version} is newer than this pywrkr understands "
+            f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
+        )
+    return (
+        f"schema_version {version!r} is not a version of the results format "
+        f"(supported: {SCHEMA_VERSION}). Regenerate the file."
+    )
+
+
 def _read_document(path: str) -> dict:
     """Read one results file: it exists, is a JSON object, and has a known schema."""
-    if not os.path.isfile(path):
-        raise ResultsError(f"Results file not found: {path}")
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except ValueError as exc:
+        data = json.loads(read_input_text(path, "Results file"))
+    except json.JSONDecodeError as exc:
         raise ResultsError(f"{path}: not valid JSON: {exc}") from None
-    except OSError as exc:
-        raise ResultsError(f"{path}: cannot be read: {exc.strerror or exc}") from None
+    except (OSError, ValueError) as exc:
+        raise ResultsError(str(exc)) from None
     if not isinstance(data, dict):
         raise ResultsError(f"{path}: expected a JSON object, got {type(data).__name__}")
 
-    # Files written before schema_version existed have today's shape.
-    version = data.get("schema_version", SCHEMA_VERSION)
-    if not isinstance(version, int) or version > SCHEMA_VERSION:
-        raise ResultsError(
-            f"{path}: schema_version {version!r} is newer than this pywrkr understands "
-            f"(supported: {SCHEMA_VERSION}). Upgrade pywrkr or regenerate the file."
-        )
+    unsupported = schema_version_error(data)
+    if unsupported is not None:
+        raise ResultsError(f"{path}: {unsupported}")
     return data
 
 
@@ -508,7 +609,7 @@ def _read_one(path: str, glob_spec: "str | None" = None) -> dict:
         raise ResultsError(
             f"{path}: does not look like pywrkr --json output (no 'total_requests' key)"
         )
-    malformed = malformed_result_field(data)
+    malformed = malformed_result_field(data) or malformed_counter(data, comparison=True)
     if malformed is not None:
         raise ResultsError(f"{path}: has a malformed {malformed!r}")
     return data
@@ -556,8 +657,7 @@ def _recorded(cfg: Any, name: str) -> bool:
     """Whether *cfg* holds a comparable value for the config field *name*."""
     if not isinstance(cfg, dict) or name not in cfg:
         return False
-    # threads=None means "does not apply to this mode", not a value to compare.
-    return not (name == "threads" and cfg[name] is None)
+    return not (name in _MODE_FIELDS and cfg[name] is None)
 
 
 def config_value(cfg: dict, name: str) -> Any:
@@ -660,9 +760,7 @@ def _average_node(nodes: Sequence[Any]) -> Any:
         if any(_non_finite(n) for n in nodes):
             return None  # the mean of a run that was not measured is not measured
         numbers = [n for n in map(_num, nodes) if n is not None]
-        # Use the same decimal representation as the rule evaluator. Rounding
-        # a binary sum first can shift an exact threshold across its boundary.
-        return float(sum(Decimal(str(n)) for n in numbers) / len(numbers))
+        return _mean(numbers)
     if isinstance(first, dict):
         dicts = [n for n in nodes if isinstance(n, dict)]
         keys = list(dict.fromkeys(key for node in dicts for key in node))
@@ -720,7 +818,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
             block["error_rate"] = None  # not measured: the pool would be wrong
         elif attempts > 0:
             errors = sum(_step_errors(b) for b in blocks)
-            block["error_rate"] = errors * 100 / attempts
+            block["error_rate"] = _percentage(errors, attempts)
         else:
             block.pop("error_rate", None)
         block["baseline_runs"] = len(blocks)
@@ -760,12 +858,6 @@ def average_results(runs: Sequence[dict]) -> dict:
     differing = _baseline_config_differences(runs, [f"run {i}" for i in range(1, len(runs) + 1)])
     if differing:
         merged["baseline_config_warnings"] = differing
-    # A ratio of the two averaged counts would give large runs more weight.
-    # Zero-request runs have no rate. Invalid measurements remain unmeasured.
-    rates = [_error_rate(run) for run in runs if _dig(run, "total_requests") != 0]
-    merged["baseline_mean_error_rate"] = (
-        _average_node(rates) if rates and None not in rates else None
-    )
     merged["baseline_runs"] = len(runs)
     return merged
 
@@ -793,6 +885,19 @@ _CONFIG_FIELDS = (
     "keep_alive",
     "threads",
     "timeout_sec",
+    # Recorded since #722; older files lack these too.
+    "rate_ramp",
+    "traffic_profile",
+    "ramp_up",
+    "think_time",
+    "think_time_jitter",
+    "message_interval",
+    "http2",
+)
+
+#: Fields whose null means "does not apply to this mode", not a value to compare.
+_MODE_FIELDS = frozenset(
+    {"threads", "ramp_up", "think_time", "think_time_jitter", "message_interval"}
 )
 
 
@@ -974,20 +1079,22 @@ def _evaluate(
     # Compare the decimal values from the reports. Subtracting binary floats
     # first can turn an exact +50ms into a breach. A tolerance would also
     # swallow real changes just beyond the limit.
-    baseline = Decimal(str(before))
-    absolute = Decimal(str(after)) - baseline
+    baseline = _exact(before)
+    absolute = _exact(after) - baseline
+    observed: "Fraction | float" = absolute
     if rule.relative:
-        if before == 0:
-            # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
-            observed = Decimal(0) if not absolute else Decimal("Infinity").copy_sign(absolute)
-        else:
+        if baseline:
             observed = absolute * 100 / abs(baseline)
-        rendered = f"{float(observed):+.2f}%"
-    else:
-        observed = absolute
-        rendered = format_value(float(observed), delta.unit, signed=True)
+        elif absolute:
+            # 0 -> 0 is no change; 0 -> n is an unbounded change in n's direction.
+            observed = math.inf if absolute > 0 else -math.inf
+    try:
+        shown = float(observed)
+    except OverflowError:  # a change too large for a float
+        shown = math.inf if observed > 0 else -math.inf
+    rendered = f"{shown:+.2f}%" if rule.relative else format_value(shown, delta.unit, signed=True)
 
-    amount = Decimal(str(rule.amount))
+    amount = _exact(rule.amount)
     regressed = observed > amount if rule.operator == ">" else observed < amount
     verb = "exceeded" if regressed else "within"
     return Verdict(rule, delta, regressed, f"{rendered} {verb} {rule.describe()}")
@@ -1095,40 +1202,43 @@ def _rows(report: ComparisonReport) -> list[tuple[str, str, str, str, str]]:
 
 def _render_table(report: ComparisonReport, file: TextIO) -> None:
     headers = ("Metric", "Baseline", "Current", "Delta", "Change")
-    rows = _rows(report)
+    # Step names, paths and rules can come from a file or another machine. Escaped
+    # before the columns are measured, and again as whole lines below.
+    rows = [[safe_text(cell) for cell in row] for row in _rows(report)]
     widths = [
         max(len(headers[i]), max((len(r[i]) for r in rows), default=0)) for i in range(len(headers))
     ]
 
-    print(f"\n{'=' * 70}", file=file)
-    print(
-        f"  BASELINE COMPARISON: {report.label}" if report.label else "  BASELINE COMPARISON",
-        file=file,
-    )
-    print(f"{'=' * 70}", file=file)
+    def line(text: str = "") -> None:
+        print(safe_text(text), file=file)
+
+    line()
+    line("=" * 70)
+    line(f"  BASELINE COMPARISON: {report.label}" if report.label else "  BASELINE COMPARISON")
+    line("=" * 70)
     if report.baseline_sources:
         label = ", ".join(report.baseline_sources)
         if report.baseline_runs > 1:
             label = f"{label} (mean of {report.baseline_runs} runs)"
-        print(f"  Baseline: {label}", file=file)
+        line(f"  Baseline: {label}")
     for warning in report.config_warnings:
-        print(f"  WARNING: config differs -- {warning}", file=file)
+        line(f"  WARNING: config differs -- {warning}")
     for note in report.baseline_notes:
-        print(f"  NOTE: {note}", file=file)
-    print(file=file)
+        line(f"  NOTE: {note}")
+    line()
 
     header_line = "  " + "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
-    print(header_line, file=file)
-    print("  " + "  ".join("-" * w for w in widths), file=file)
+    line(header_line)
+    line("  " + "  ".join("-" * w for w in widths))
     for row in rows:
-        print("  " + "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)), file=file)
+        line("  " + "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)))
 
     if report.verdicts:
-        print(file=file)
+        line()
         for verdict in report.verdicts:
             mark = "UNKNOWN" if not verdict.evaluated else ("FAIL" if verdict.regressed else "PASS")
-            print(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}", file=file)
-        print(file=file)
+            line(f"  [{mark}] {verdict.rule.raw}: {verdict.reason}")
+        line()
         if report.regressed:
             total = len(report.verdicts)
             unknown = report.unevaluated
@@ -1139,9 +1249,9 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
                     summary += f", {unknown} could not be evaluated"
             else:
                 summary = f"{unknown} of {total} rule(s) could not be evaluated"
-            print(f"  REGRESSION: {summary}", file=file)
+            line(f"  REGRESSION: {summary}")
         else:
-            print(f"  OK: all {len(report.verdicts)} rule(s) passed", file=file)
+            line(f"  OK: all {len(report.verdicts)} rule(s) passed")
 
 
 def _render_markdown(report: ComparisonReport, file: TextIO) -> None:

@@ -28,14 +28,20 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
-from urllib.parse import quote, urlparse, urlsplit
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
-from pywrkr.config import encode_url_chars, loggable_url, validate_target_url
+from pywrkr.config import (
+    check_url_chars,
+    encode_url_chars,
+    loggable_url,
+    parse_scenario,
+    validate_target_url,
+)
+from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
@@ -124,6 +130,8 @@ class OpenApiImportConfig:
     base_url: "str | None" = None
     assert_status: bool = False
     think_time: float | None = None
+    #: The http(s) URL of the document: a relative ``servers[].url`` is resolved against it.
+    spec_url: "str | None" = None
 
 
 @dataclass
@@ -139,6 +147,8 @@ class Operation:
     body: Any = None
     body_content_type: "str | None" = None
     success_status: "int | None" = None
+    #: Names of the security schemes it needs; None: the spec's top-level list applies.
+    security: "list[str] | None" = None
 
     @property
     def name(self) -> str:
@@ -167,10 +177,14 @@ class ImportReport:
     placeholders: list[Placeholder] = field(default_factory=list)
     auth_notes: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    #: How the server URL was read, when that is not obvious.
+    server_note: "str | None" = None
 
     def summary_lines(self) -> list[str]:
         """The end-of-run report: what still needs a human."""
         lines: list[str] = []
+        if self.server_note:
+            lines += [self.server_note, ""]
         if self.auth_notes:
             lines.append("Authentication (no credentials were invented):")
             lines.extend(f"  - {note}" for note in self.auth_notes)
@@ -429,11 +443,12 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     elif scheme and len(scheme) > 1:
         raise SpecError(f"Unsupported spec location scheme {scheme!r}: use a path, http or https")
     else:
-        if not os.path.isfile(source):
-            shown = loggable_url(source) if any(c in source for c in "?@#;") else source
-            raise SpecError(f"Spec file not found: {shown}")
-        with open(source, "r", encoding="utf-8") as handle:
-            text = handle.read()
+        # A mistyped URL lands here too, and it can hold credentials.
+        shown = loggable_url(source) if any(c in source for c in "?@#;") else source
+        try:
+            text = read_input_text(source, "Spec file", shown=shown)
+        except (OSError, ValueError) as exc:
+            raise SpecError(str(exc)) from None
         origin = source
 
     spec = _parse_document(text, origin)
@@ -580,6 +595,7 @@ def _build_operation(
         body=body,
         body_content_type=content_type,
         success_status=_success_status(raw),
+        security=_security_schemes(raw.get("security")),
     )
 
 
@@ -597,7 +613,7 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
     if not isinstance(content, dict):
         return None, None
     for media_type, media in content.items():
-        if "json" not in media_type:
+        if "json" not in media_type.lower():  # case-insensitive, RFC 9110 8.3.1
             continue
         if not isinstance(media, dict):
             continue
@@ -667,15 +683,38 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
 
     if declared == "object" or "properties" in schema:
         return _object_stub(schema, spec, depth), False
+    if schema.get("type") in ("null", ["null"]):
+        return None, True  # the only value there is
     if declared == "array":
-        item, _ = _example_from_schema(schema.get("items"), spec, depth + 1)
-        return ([item] if item is not None else []), False
+        item, exact = _schema_value(schema.get("items"), spec, depth + 1)
+        return ([item] if item is not None or exact else []), False
     fmt = schema.get("format")
     if isinstance(fmt, str) and fmt in _FORMAT_STUBS:
         return _FORMAT_STUBS[fmt], False
     if isinstance(declared, str) and declared in _TYPE_STUBS:
         return _TYPE_STUBS[declared], False
     return None, False
+
+
+def _schema_value(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+    """Like :func:`_example_from_schema`, but null counts only where the schema allows it.
+
+    ``(None, True)`` means that the spec gives null as the value. An empty
+    ``example:`` or a null default that the schema does not allow counts as not
+    given, so the next source is used.
+    """
+    value, exact = _example_from_schema(schema, spec, depth)
+    if value is not None or not exact or _schema_allows(schema, "null", spec):
+        return value, exact
+    given = {
+        key: [v for v in val if v is not None]
+        if key in ("examples", "enum") and isinstance(val, list)
+        else val
+        for key, val in _resolve(schema, spec).items()
+        if val is not None
+    }
+    value, exact = _example_from_schema(given, spec, depth)
+    return value, exact and value is not None
 
 
 def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
@@ -686,10 +725,11 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
     required = set(schema.get("required", []) if isinstance(schema.get("required"), list) else [])
     out: dict[str, Any] = {}
     for name, subschema in properties.items():
-        value, _ = _example_from_schema(subschema, spec, depth + 1)
-        if value is None and name not in required:
-            continue
-        out[name] = value if value is not None else _Generated("${" + _placeholder_name(name) + "}")
+        value, exact = _schema_value(subschema, spec, depth + 1)
+        if value is not None or exact:
+            out[name] = value
+        elif name in required:
+            out[name] = _Generated("${" + _placeholder_name(name) + "}")
     return out
 
 
@@ -701,34 +741,120 @@ def _placeholder_name(raw: str) -> str:
     return cleaned
 
 
+def _placeholder_names(raw_names: Iterable[str]) -> dict[str, str]:
+    """A ``${...}`` name for each of *raw_names*, different for different names.
+
+    ``user-id`` and ``user_id`` both clean up to ``user_id``. The name that needs
+    no clean-up keeps it, whatever the order, and the other one gets a number.
+    """
+    unique = list(dict.fromkeys(raw_names))
+    names = {raw: raw for raw in unique if _placeholder_name(raw) == raw}
+    taken = set(names)
+    for raw in unique:
+        if raw not in names:
+            base = candidate = _placeholder_name(raw)
+            number = 1
+            while candidate in taken:
+                number += 1
+                candidate = f"{base}_{number}"
+            names[raw] = candidate
+            taken.add(candidate)
+    return names
+
+
+#: A ``{name}`` in a path of the spec.
+_PATH_TOKEN = re.compile(r"\{([^{}]+)\}")
+
+
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
 
 
 _BAD_SERVER_NOTE = (
-    "servers[] entry ignored: not an absolute http(s) URL, or it contains whitespace "
+    "servers[] entry ignored: not an http(s) URL or a relative one, or it contains whitespace "
     "or a control character"
+)
+_UNFILLED_SERVER_NOTE = (
+    "servers[] entry ignored: a {variable} in its URL has no usable default. "
+    "Pass --base-url with the server's full URL, including its path."
 )
 
 
-def _server_base_url(spec: dict, skipped: "list[str] | None" = None) -> "str | None":
-    """First usable ``servers[].url``; an entry that is not a clean absolute URL is noted."""
+def _fill_server_variables(entry: dict, url: str) -> "str | None":
+    """*url* with each ``{variable}`` replaced by its default, or None without one."""
+    variables = entry.get("variables")
+    if not isinstance(variables, dict):
+        variables = {}
+    for name in dict.fromkeys(_PATH_TOKEN.findall(url)):
+        variable = variables.get(name)
+        default = variable.get("default") if isinstance(variable, dict) else None
+        if isinstance(default, bool) or not isinstance(default, (str, int)):
+            return None
+        url = url.replace(f"{{{name}}}", str(default))
+    return None if "{" in url or "}" in url else url
+
+
+def _server(
+    spec: dict, base_url: "str | None", spec_url: "str | None", skipped: list[str]
+) -> tuple[str, str, "str | None"]:
+    """The ``scheme://host`` to request, the path in front of every step, and a note.
+
+    An absolute server URL gives both. A relative one is resolved against
+    *spec_url*, where the document came from. *base_url* replaces the scheme and
+    host, and also the path when it has one or when the server URL is absolute.
+    The host is empty when nothing names one.
+    """
+    given = urlsplit(base_url) if base_url else None
+    origin = f"{given.scheme}://{given.netloc}" if given else ""
+    if given and given.path.rstrip("/"):
+        return origin, given.path.rstrip("/"), None
+
+    relative: "tuple[str, str] | None" = None
     servers = spec.get("servers")
-    if isinstance(servers, list):
-        for entry in servers:
-            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-                url = entry["url"].strip()
-                if not url or "{" in url:
-                    continue
-                try:
-                    validate_target_url(url)
-                except ValueError:
-                    if skipped is not None:
-                        skipped.append(_BAD_SERVER_NOTE)
-                    continue
-                return url.rstrip("/")
-    return None
+    for entry in servers if isinstance(servers, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
+            continue
+        written = entry["url"].strip()
+        if not written:
+            continue
+        url = _fill_server_variables(entry, written)
+        if url is None:
+            skipped.append(_UNFILLED_SERVER_NOTE)
+            continue
+        try:
+            # Before the join, which would drop a newline without a word.
+            check_url_chars(url)
+            is_relative = not urlsplit(url).scheme and not url.startswith(("//", "?", "#"))
+            if is_relative or (url.startswith("//") and spec_url):
+                url = urljoin(spec_url or "http://relative.invalid/", url)
+            validate_target_url(url)
+        except ValueError:
+            skipped.append(_BAD_SERVER_NOTE)
+            continue
+        server = urlsplit(url)
+        host, path = f"{server.scheme}://{server.netloc}", server.path.rstrip("/")
+        if not is_relative:
+            if given:
+                note = (
+                    f"--base-url replaces the server URL of the spec, whose path `{path}` is not "
+                    "in the steps. Add the path to --base-url if the target needs it."
+                )
+                return origin, "", note if path else None
+            note = f"The server URL of the spec has variables; their defaults give {host}{path}."
+            return host, path, note if url != written and "{" in written else None
+        note = (
+            f"The server URL of the spec is relative: every step path starts with `{path}`."
+            if path
+            else ""
+        )
+        if given or spec_url:
+            return origin or host, path, note or None
+        # No host for it. An absolute entry further on is the better choice.
+        relative = relative or (path, note)
+    if relative:
+        return "", relative[0], relative[1] or None
+    return origin, "", None
 
 
 _UNTEMPLATED_AUTH = (
@@ -737,59 +863,89 @@ _UNTEMPLATED_AUTH = (
 )
 
 
-def _auth_requirements(spec: dict, operations: "Iterable[Operation]") -> tuple[dict, list[str]]:
-    """Templated auth headers plus guidance. Credentials are never invented."""
+def _security_schemes(security: Any) -> "list[str] | None":
+    """The schemes a ``security`` list names, or None when there is no such list."""
+    if not isinstance(security, list):
+        return None
+    return [
+        name for requirement in security if isinstance(requirement, dict) for name in requirement
+    ]
+
+
+def _declares_operation_security(spec: dict) -> bool:
+    """Whether any operation of the spec, selected or not, has its own ``security``."""
+    for path_item in spec["paths"].values():
+        if not isinstance(path_item, dict):
+            continue
+        path_item = _resolve(path_item, spec)
+        for method in _ALL_METHODS:
+            raw = path_item.get(method.lower())
+            if isinstance(raw, dict) and isinstance(raw.get("security"), list):
+                return True
+    return False
+
+
+def _auth_requirements(
+    spec: dict, operations: "Sequence[Operation]"
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The templated auth headers of each operation, plus guidance.
+
+    An operation's own ``security`` wins over the top-level list, and an empty one
+    makes it public. Credentials are never invented.
+    """
     schemes = ((spec.get("components") or {}).get("securitySchemes")) or {}
     if not isinstance(schemes, dict) or not schemes:
-        return {}, []
+        return [{} for _ in operations], []
 
-    required = spec.get("security")
-    names: list[str] = []
-    if isinstance(required, list):
-        for requirement in required:
-            if isinstance(requirement, dict):
-                names.extend(requirement)
-    if not names:
-        names = list(schemes)
+    default = _security_schemes(spec.get("security"))
+    if default is None:
+        # Schemes that nothing refers to: assume that every operation needs them.
+        default = [] if _declares_operation_security(spec) else list(schemes)
 
-    headers: dict[str, str] = {}
+    by_scheme: dict[str, dict[str, str]] = {}
     notes: list[str] = []
-    for name in dict.fromkeys(names):
-        scheme = schemes.get(name)
-        if not isinstance(scheme, dict):
-            continue
-        kind = str(scheme.get("type", "")).lower()
-        if kind == "http":
-            style = str(scheme.get("scheme", "")).lower()
-            if "${" in str(scheme.get("scheme", "")):
-                notes.append(_UNTEMPLATED_AUTH.format(name=name))
-                continue
-            label = "Bearer" if style == "bearer" else style.title() or "Bearer"
-            headers["Authorization"] = _Generated(f"{label} ${{token}}")
-            notes.append(
-                f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
-                "`${token}`. Supply it with --data or extract it from a login step."
-            )
-        elif kind == "apikey":
-            location = str(scheme.get("in", "header")).lower()
-            key = str(scheme.get("name", "X-API-Key"))
-            if "${" in key:
-                notes.append(_UNTEMPLATED_AUTH.format(name=name))
-                continue
-            variable = _placeholder_name(key)
-            if location == "header":
-                headers[key] = _Generated(f"${{{variable}}}")
-            notes.append(
-                f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
-                f"`${{{variable}}}`."
-                + ("" if location == "header" else " Add it to the query string yourself.")
-            )
-        else:
-            notes.append(
-                f"`{name}` is `{kind or 'unknown'}`, which pywrkr does not template. "
-                "Add the credentials to the scenario by hand."
-            )
-    return headers, notes
+    result: list[dict[str, str]] = []
+    for operation in operations:
+        headers: dict[str, str] = {}
+        for name in default if operation.security is None else operation.security:
+            if name not in by_scheme:
+                by_scheme[name], note = _scheme_header(name, schemes.get(name))
+                if note:
+                    notes.append(note)
+            headers.update(by_scheme[name])
+        result.append(headers)
+    return result, notes
+
+
+def _scheme_header(name: str, scheme: Any) -> "tuple[dict[str, str], str | None]":
+    """The header that one security scheme needs, if any, and what to tell the user."""
+    if not isinstance(scheme, dict):
+        return {}, None
+    kind = str(scheme.get("type", "")).lower()
+    if kind == "http":
+        style = str(scheme.get("scheme", "")).lower()
+        if "${" in style:
+            return {}, _UNTEMPLATED_AUTH.format(name=name)
+        label = "Bearer" if style == "bearer" else style.title() or "Bearer"
+        return {"Authorization": _Generated(f"{label} ${{token}}")}, (
+            f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
+            "`${token}`. Supply it with --data or extract it from a login step."
+        )
+    if kind == "apikey":
+        location = str(scheme.get("in", "header")).lower()
+        key = str(scheme.get("name", "X-API-Key"))
+        if "${" in key:
+            return {}, _UNTEMPLATED_AUTH.format(name=name)
+        variable = _placeholder_name(key)
+        in_header = location == "header"
+        return {key: _Generated(f"${{{variable}}}")} if in_header else {}, (
+            f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
+            f"`${{{variable}}}`." + ("" if in_header else " Add it to the query string yourself.")
+        )
+    return {}, (
+        f"`{name}` is `{kind or 'unknown'}`, which pywrkr does not template. "
+        "Add the credentials to the scenario by hand."
+    )
 
 
 def openapi_to_scenario(
@@ -809,8 +965,8 @@ def openapi_to_scenario(
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
-    for operation in operations:
-        step = _build_step(operation, spec, config, auth_headers, placeholders, skipped)
+    for operation, headers in zip(operations, auth_headers, strict=True):
+        step = _build_step(operation, spec, config, headers, placeholders, skipped)
         if step is not None:
             steps.append(step)
 
@@ -823,22 +979,44 @@ def openapi_to_scenario(
         "name": name or str(info.get("title") or "OpenAPI scenario"),
         "steps": steps,
     }
-    base_url = config.base_url or _server_base_url(spec, skipped)
-    if base_url:
-        # A run uses only scheme://host[:port] of base_url, so a path such as /v1
-        # goes into the steps. The step names keep the path the spec declares.
-        server = urlsplit(base_url)
-        scenario["base_url"] = f"{server.scheme}://{server.netloc}"
-        prefix = server.path.rstrip("/")
-        if prefix:
-            for step in steps:
-                step["path"] = f"{prefix}{step['path']}"
+    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
+    # goes into the steps. The step names keep the path the spec declares.
+    host, prefix, note = _server(spec, config.base_url, config.spec_url, skipped)
+    if host:
+        scenario["base_url"] = host
+    for step in steps:
+        step["path"] = f"{prefix}{step['path']}"
     if config.think_time is not None:
         scenario["think_time"] = config.think_time
 
     return ImportReport(
-        scenario=scenario, placeholders=placeholders, auth_notes=auth_notes, skipped=skipped
+        scenario=scenario,
+        placeholders=placeholders,
+        auth_notes=auth_notes,
+        skipped=skipped,
+        server_note=note,
     )
+
+
+def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
+    """The first usable value in the ``examples`` map of a parameter or media type.
+
+    An entry without a ``value`` (an ``externalValue``, for example) and a ``$ref``
+    that does not resolve count as not given. So does a null that *schema* does
+    not allow. The flag says whether there is a value.
+    """
+    examples = holder.get("examples")
+    if not isinstance(examples, dict):
+        return None, False
+    for entry in examples.values():
+        with suppress(SpecError):
+            entry = _resolve(entry, spec)
+            if not isinstance(entry, dict) or "value" not in entry:
+                continue
+            value = entry["value"]
+            if value is not None or _schema_allows(schema, "null", spec):
+                return value, True
+    return None, False
 
 
 def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
@@ -850,19 +1028,8 @@ def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
     example = operation.body.get("example")
     if example is not None or ("example" in operation.body and nullable):
         return example, True
-    value, exact = _example_from_schema(schema, spec)
-    if value is None and exact and not nullable:
-        # An empty `example:` or a null default that the schema does not allow
-        # counts as not given, so the next source is used.
-        given = {
-            key: [v for v in val if v is not None]
-            if key in ("examples", "enum") and isinstance(val, list)
-            else val
-            for key, val in _resolve(schema, spec).items()
-            if val is not None
-        }
-        value, exact = _example_from_schema(given, spec)
-    return value, exact and (value is not None or nullable)
+    value, given = _named_example(operation.body, schema, spec)
+    return (value, True) if given else _schema_value(schema, spec)
 
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
@@ -957,6 +1124,7 @@ def _build_step(
 ) -> "dict | None":
     """One step, or None (with a reason in *skipped*) when the spec holds a template."""
     mark = len(placeholders)
+    notes: list[str] = []
     value, exact = _body_value(operation, spec)
     has_body = value is not None or exact
     content_type = operation.body_content_type if has_body else None
@@ -964,7 +1132,7 @@ def _build_step(
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
-        path, query, headers = _render_parameters(operation, spec, placeholders)
+        path, query, headers = _render_parameters(operation, spec, placeholders, notes)
         location = _spec_template_location(operation.path, headers, value)
         if location is None and content_type and "${" in content_type:
             location = "header"
@@ -977,6 +1145,7 @@ def _build_step(
         )
         return None
 
+    skipped.extend(notes)
     step: dict = {"name": operation.name, "path": path + query, "method": operation.method}
 
     merged = {**auth_headers, **headers}
@@ -1014,27 +1183,115 @@ def _encode_value(rendered: str, safe: str = "", generated: bool = False) -> str
     return quote(rendered, safe=safe)
 
 
+#: The style of a parameter that does not name one.
+_DEFAULT_STYLES = {"path": "simple", "query": "form", "header": "simple"}
+
+#: How a style writes a value: what comes first, what separates exploded items,
+#: whether the parameter name is written, and what separates items otherwise.
+_STYLES = {
+    ("path", "simple"): ("", ",", False, ","),
+    ("path", "label"): (".", ".", False, ","),
+    ("path", "matrix"): (";", ";", True, ","),
+    ("header", "simple"): ("", ",", False, ","),
+    ("query", "form"): ("", "&", True, ","),
+    ("query", "spaceDelimited"): ("", "&", True, "%20"),
+    ("query", "pipeDelimited"): ("", "&", True, "%7C"),
+}
+
+
+def _serialize_parameter(
+    param: dict, location: str, name: str, value: Any
+) -> "tuple[str, str | None]":
+    """Write *value* the way the parameter's ``style`` and ``explode`` ask for.
+
+    Returns:
+        The text, and what was wrong when the style cannot hold the value. The
+        value is then written as JSON text. An empty array or object is written
+        as nothing, and null items are left out, as in RFC 6570.
+    """
+    default = _DEFAULT_STYLES[location]
+    style = param.get("style") or default
+    explode = param.get("explode")
+    if not isinstance(explode, bool):
+        explode = style == "form"
+
+    def encode(item: Any) -> str:
+        if location == "header":  # not part of the URL
+            return _stringify(item)
+        return _encode_value(_stringify(item), generated=isinstance(item, _Generated))
+
+    deep = location == "query" and style == "deepObject" and isinstance(value, dict)
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    problem = None
+    if not deep and (not isinstance(style, str) or (location, style) not in _STYLES):
+        problem = f"style {style!r} cannot be used for this value"
+    elif any(isinstance(item, (dict, list)) for item in items):
+        problem = f"style {style!r} does not define nested values"
+    if problem:
+        problem += "; it is written as plain text in the default style, so check the step"
+        value, style, deep = _stringify(value), default, False
+
+    if isinstance(value, dict):
+        pairs = [(str(k), encode(v)) for k, v in value.items() if v is not None]
+        if deep:
+            return "&".join(f"{encode(f'{name}[{k}]')}={v}" for k, v in pairs), None
+        if explode:
+            parts = [f"{encode(k)}={v}" for k, v in pairs]
+        else:
+            parts = [part for k, v in pairs for part in (encode(k), v)]
+    elif isinstance(value, list):
+        parts = [encode(item) for item in value if item is not None]
+    else:
+        parts = [encode(value)]
+    if not parts:
+        return "", None
+
+    first, separator, named, delimiter = _STYLES[location, style]
+    key = f"{encode(name)}=" if named else ""
+    if not explode:
+        return first + key + delimiter.join(parts), problem
+    if isinstance(value, dict):  # its own keys replace the parameter name
+        key = ""
+    return first + separator.join(key + part for part in parts), problem
+
+
 def _render_parameters(
-    operation: Operation, spec: dict, placeholders: list[Placeholder]
+    operation: Operation, spec: dict, placeholders: list[Placeholder], notes: list[str]
 ) -> tuple[str, str, dict[str, str]]:
-    """Fill path/query/header parameters, recording every one that was guessed."""
-    # Only whitespace and control characters are encoded; {name} stays intact.
-    path = encode_url_chars(operation.path)
+    """Fill path/query/header parameters, recording every one that was guessed.
+
+    *notes* gets a line for each value that its declared style cannot hold.
+    """
+    tokens = list(dict.fromkeys(_PATH_TOKEN.findall(operation.path)))
+    path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
 
-    for param in operation.parameters:
+    values: list[tuple[str, str, Any, bool, bool, int]] = []
+    for index, param in enumerate(operation.parameters):
         name = str(param["name"])
         location = str(param.get("in", "query")).lower()
+        if location == "path" and name not in tokens:
+            continue  # nowhere to put it, so there is no value to ask for
         required = bool(param.get("required")) or location == "path"
         schema = param.get("schema", param)
         value, exact = _example_from_schema(schema, spec)
+        named, given = _named_example(param, schema, spec)
         if "example" in param:
             value, exact = param["example"], True
+        elif given:
+            value, exact = named, True
+        missing = (required and not exact) or (location == "path" and value is None)
+        values.append((name, location, value, exact, missing, index))
 
-        if not exact and (location == "path" or required):
-            variable = _placeholder_name(name)
-            rendered: str = _Generated(f"${{{variable}}}")
+    declared = {name for name, location, *_ in values if location == "path"}
+    leftovers = [token for token in tokens if token not in declared]
+    variables = _placeholder_names([v[0] for v in values if v[4]] + leftovers)
+
+    for name, location, value, exact, missing, position in values:
+        if missing:
+            variable = variables[name]
+            rendered: Any = _Generated(f"${{{variable}}}")
             generated = True
             placeholders.append(
                 Placeholder(
@@ -1054,7 +1311,7 @@ def _render_parameters(
             # be accepted at all.
             continue
         else:
-            rendered = _stringify(value)
+            rendered = value
             generated = False
 
         # Encoded before it goes into a URL. An example or default containing a
@@ -1065,27 +1322,40 @@ def _render_parameters(
         # Only the importer's own ${placeholder} is left alone: it is not a
         # value yet, and percent-encoding the braces would stop the substitution
         # finding it. A `${...}` in a spec example is data, and is encoded.
-        if location == "path":
-            encoded = _encode_value(rendered, safe="", generated=generated)
-            path = path.replace(f"{{{name}}}", encoded)
-        elif location == "query":
-            encoded = _encode_value(rendered, safe="", generated=generated)
-            query_parts.append(f"{quote(name, safe='')}={encoded}")
-        elif location == "header":
-            # Headers are not URL-encoded; they are not part of the URL.
+        if location == "header" and generated:
             headers[name] = rendered
+        elif location in _DEFAULT_STYLES:
+            param = operation.parameters[position]
+            text, problem = _serialize_parameter(param, location, name, rendered)
+            if problem:
+                notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
+            if location == "path":
+                path_values[name] = text
+            elif location == "header":
+                headers[name] = text
+            elif text:
+                query_parts.append(text)
 
     # A path template the spec never declared a parameter for still has to go
     # somewhere a human will see it, rather than being sent as a literal brace.
-    # The lookbehind matters: a `${name}` just written above is itself a braced
-    # group, and matching it again would produce `$${name}` and a duplicate
-    # entry in the report.
-    for leftover in re.findall(r"(?<!\$)\{([^{}]+)\}", path):
-        variable = _placeholder_name(leftover)
-        path = path.replace(f"{{{leftover}}}", f"${{{variable}}}")
+    for leftover in leftovers:
+        path_values[leftover] = f"${{{variables[leftover]}}}"
         placeholders.append(
-            Placeholder(operation.name, "path", variable, "no matching parameter in the spec")
+            Placeholder(
+                operation.name, "path", variables[leftover], "no matching parameter in the spec"
+            )
         )
+
+    # One pass over the spec's own path. Replacing one name after another would
+    # also match inside a value or a ${placeholder} that was just written (#679).
+    path = ""
+    end = 0
+    for token in _PATH_TOKEN.finditer(operation.path):
+        # Only whitespace and control characters of the literal text are encoded.
+        path += encode_url_chars(operation.path[end : token.start()])
+        path += path_values[token[1]]
+        end = token.end()
+    path += encode_url_chars(operation.path[end:])
 
     query = f"?{'&'.join(query_parts)}" if query_parts else ""
     return path, query, headers
@@ -1127,15 +1397,7 @@ def _find_placeholders(value: Any) -> list[str]:
 
 
 def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None) -> ImportReport:
-    """Render the selection as a url-file instead of a scenario.
-
-    An operation whose method ``--url-file`` does not read, such as TRACE, is
-    reported as skipped.
-
-    Raises:
-        SpecError: There is no absolute host, a URL is not usable, or no
-            operation has a usable method.
-    """
+    """Render the selection as a url-file instead of a scenario."""
     report = openapi_to_scenario(spec, config)
     base = report.scenario.get("base_url", "")
     # A url-file has nowhere to put a base URL, so a relative line is not a
@@ -1147,11 +1409,10 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
-    dropped: dict[str, str] = {}
+    left_out = []
     for number, step in enumerate(report.scenario["steps"], start=1):
         if step["method"] not in HTTP_METHODS:
-            # load_url_file refuses the whole file over one such line.
-            dropped[step["name"]] = step["method"]
+            left_out.append(step)
             continue
         url = f"{base.rstrip('/')}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
@@ -1163,18 +1424,18 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         except ValueError as e:
             raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
-    if dropped and not lines:
-        methods = ", ".join(sorted(set(dropped.values())))
-        raise SpecError(
-            f"no operation is left: a url-file cannot hold {methods} requests; "
-            "use --format scenario"
-        )
-    report.skipped.extend(
-        f"{name}: a url-file cannot hold {method} requests; use --format scenario"
-        for name, method in dropped.items()
-    )
-    report.placeholders = [p for p in report.placeholders if p.step not in dropped]
-    report.scenario = {"_url_file": "\n".join(lines) + ("\n" if lines else "")}
+    if left_out:
+        methods = ", ".join(sorted({step["method"] for step in left_out}))
+        reason = f"a url-file cannot hold the method {methods}; use --format scenario"
+        if not lines:
+            raise SpecError(f"nothing to write: {reason}")
+        report.skipped.extend(f"{s['method']} {s['path']}: {reason}" for s in left_out)
+        names = {step["name"] for step in left_out}
+        report.placeholders = [p for p in report.placeholders if p.step not in names]
+    if not lines:
+        # An empty url-file cannot be loaded, and has no place for a note.
+        raise SpecError(f"nothing to write: {'; '.join(report.skipped)}")
+    report.scenario = {"_url_file": "\n".join(lines) + "\n"}
     return report
 
 
@@ -1189,12 +1450,20 @@ def convert_openapi(
 ) -> tuple[str, ImportReport]:
     """Load a spec and render it, returning the text and the report."""
     spec = load_spec(spec_source, ssl_config, timeout)
+    if urlsplit(spec_source).scheme in ("http", "https"):
+        config = replace(config or OpenApiImportConfig(), spec_url=_split_userinfo(spec_source)[0])
     if output_format == "url-file":
         report = openapi_to_url_file(spec, config)
         content = report.scenario["_url_file"]
     else:
         report = openapi_to_scenario(spec, config, name)
         content = json.dumps(report.scenario, indent=2) + "\n"
+        # A scenario without steps is documented; the report says why it is empty.
+        if report.scenario["steps"]:
+            try:
+                parse_scenario(json.loads(content), strict_datasets=True)
+            except ValueError as e:
+                raise SpecError(f"the generated scenario cannot be loaded: {e}") from None
 
     if output_path:
         with open(output_path, "w", encoding="utf-8") as handle:

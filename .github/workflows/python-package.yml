@@ -89,7 +89,9 @@ jobs:
         report_type: test_results
 
   # -------------------------------------------------------------------
-  # OTel integration tests (requires the otel optional extra)
+  # The whole suite again with the otel extra, which the test job leaves out, so
+  # every test runs in one job or the other. The last step fails the job when a
+  # test skipped itself because a package is missing.
   # -------------------------------------------------------------------
   test-otel:
     timeout-minutes: 20
@@ -103,8 +105,10 @@ jobs:
       run: uv pip install -e ".[dev,lint,otel]"
     - name: Verify OTel packages are installed
       run: uv run python -c "import opentelemetry; import pywrkr; assert pywrkr.OTEL_AVAILABLE, 'OTEL_AVAILABLE must be True'"
-    - name: Run OTel tests
-      run: uv run pytest tests/test_pywrkr.py::TestOtelExport -v
+    - name: Run all tests
+      run: uv run pytest --junitxml=junit.xml
+    - name: Check that no test was skipped for a missing package
+      run: uv run python .github/scripts/check_skipped_tests.py junit.xml
 
   # -------------------------------------------------------------------
   # Type checking with mypy

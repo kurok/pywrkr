@@ -131,7 +131,9 @@ A `-n` run shows `done/total` requests. A `-u` run also shows the number of acti
 is written even when stdout is redirected. WebSocket runs have no progress line.
 
 `--live` replaces it with a terminal dashboard that refreshes every 0.5 seconds. It needs the
-`tui` extra (`pip install "pywrkr[tui]"`). Without it pywrkr exits with code 64.
+`tui` extra (`pip install "pywrkr[tui]"`). Without it pywrkr exits with code 64. Its percentiles are
+estimates from a random sample of at most about 5,000 latencies; the report at the end uses all
+samples that pywrkr holds.
 
 ```bash
 pywrkr http://localhost:8080/ -c 4 -d 2 --live
@@ -155,7 +157,8 @@ pywrkr http://localhost:8080/ -c 4 -d 2 --live
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-`--live` is rejected for `ws://` targets and with `--autofind`.
+`--live` is rejected for `ws://` targets, with `--autofind` and with `--master`. To follow a
+distributed run, use [`--export-interval`](observability.md#live-streaming-with---export-interval).
 
 ## Verbosity
 
@@ -249,6 +252,13 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
     "fail_on_rate": null,
     "num_requests": null,
     "rate": null,
+    "rate_ramp": null,
+    "traffic_profile": null,
+    "ramp_up": null,
+    "think_time": null,
+    "think_time_jitter": null,
+    "message_interval": null,
+    "http2": false,
     "url_host": "localhost:8080",
     "url": "http://localhost:8080/items",
     "keep_alive": true,
@@ -285,7 +295,7 @@ These keys are in every single-run file and in every `--url-file` endpoint entry
 | `schema_version` | int | Format version, `1` |
 | `pywrkr_version` | string | Version that wrote the file |
 | `duration_sec` | number | Measured duration of the run |
-| `connections` | int | Connections, or virtual users with `-u`. In a distributed run without `-u`, the sum over workers |
+| `connections` | int | Connections, or virtual users with `-u`. In a distributed run, the sum over the workers that reported |
 | `total_requests` | int | Requests made, failed ones included |
 | `total_errors` | int | Failed requests |
 | `successful_requests` | int | `total_requests - total_errors`, never below 0 |
@@ -340,7 +350,12 @@ comparable.
 |-----|---------|
 | `mode` | `duration`, `requests` or `users`; prefixed `scenario:` for scenario runs |
 | `connections`, `users`, `duration`, `num_requests`, `rate`, `fail_on_rate` | The values asked for; `null` when not used |
-| `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. Only with `-u` |
+| `rate_ramp`, `traffic_profile` | `--rate-ramp` and the description of `--traffic-profile`; `null` when not used |
+| `ramp_up` | `--ramp-up`. `null` without `-u` |
+| `think_time`, `think_time_jitter` | The mean pause in seconds (a scenario's own `think_time` wins) and `--think-jitter`. `null` for a run without `-u` and without a scenario |
+| `message_interval` | Seconds between the messages of a WebSocket run. `null` for other runs, and without a message |
+| `http2` | Whether `--http2` was given |
+| `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. In a distributed run, the sum over the workers that reported. Only with `-u` |
 | `url_host` | `host[:port]` of the target |
 | `url` | The target, [redacted](#redaction-of-urls) |
 | `keep_alive` | Whether keep-alive was on |
@@ -375,7 +390,7 @@ measured that phase; the terminal shows `n/a` for it. See [protocols.md](protoco
 |-----|----------|
 | `latency_metric` | `rtt` or `handshake`: what `latency` and `percentiles` describe |
 | `primary_metric` | `messages` or `connections`: what `total_requests` counts |
-| `connections` | `opened`, `failed`, `dropped`, `reconnects`, `peak_concurrent` |
+| `connections` | `opened`, `failed`, `dropped`, `unfinished` (handshakes without an answer when the run ended), `reconnects`, `peak_concurrent` |
 | `messages` | `sent`, `received`, `sent_per_sec`, `received_per_sec`, `bytes_sent`, `bytes_received`, `reply_timeouts`, `unexpected_replies` |
 | `handshake`, `rtt` | `count`, `min`, `max`, `mean`, `percentiles`; `{}` when nothing was measured |
 | `close` | `frames_sent`, `unacknowledged`, `codes` (close code to count) |
@@ -439,6 +454,7 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 A step entry has `users`, `rps`, `p50`, `p95`, `p99`, `error_rate`, `total_requests`,
 `total_errors`, `passed`, `interrupted`, `measured`, `latency_samples`, `cut_off`, `stalled` and
 `export_errors`. `measured` says whether the percentiles come from real samples.
+The values are not rounded, and `rps` covers the measured time of the step, as in a `-u` run.
 
 `cut_off` is the number of requests that got no answer before the step ended. They are not in
 `total_requests` or `total_errors`, but the time they waited is one of the `latency_samples`.

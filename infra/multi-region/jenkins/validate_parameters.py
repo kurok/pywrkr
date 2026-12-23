@@ -33,7 +33,19 @@ from urllib.parse import urlsplit
 _VALIDATOR = pathlib.Path(__file__).resolve().parents[2] / "jenkins" / "validate_target_url.py"
 
 _INT_MAX = 2**31 - 1  # Groovy's String.toInteger()
-_CPU_UNITS = (256, 512, 1024, 2048, 4096, 8192, 16384)
+# The Jenkinsfile deploys two availability zones per region, and Terraform allows
+# two workers in each (the "regions" variable).
+_MAX_WORKERS = 4
+# Fargate's task sizes: CPU units, and the memory in MiB that each can have.
+_FARGATE_MEMORY = {
+    "256": (512, 1024, 2048),
+    "512": range(1024, 4096 + 1, 1024),
+    "1024": range(2048, 8192 + 1, 1024),
+    "2048": range(4096, 16384 + 1, 1024),
+    "4096": range(8192, 30720 + 1, 1024),
+    "8192": range(16384, 61440 + 1, 4096),
+    "16384": range(32768, 122880 + 1, 8192),
+}
 _SCENARIO = re.compile(r"/scenarios/[A-Za-z0-9._/-]+")
 _DIGITS = re.compile(r"[0-9]+")
 _DEFAULT_PRODUCTION_HOST = "example.com"
@@ -148,21 +160,28 @@ def check(env: Mapping[str, str]) -> list[str]:
     def get(name: str) -> str:
         return env.get(name, "")
 
-    def number(name: str, low: int, high: int = _INT_MAX) -> None:
+    def number(name: str, low: int, high: int = _INT_MAX) -> bool:
         reason = _integer(get(name), low, high)
         if reason:
             problems.append(f"{name}: {reason}")
+        return reason is None
 
     number("TEST_DURATION", 1, 300)
-    number("WORKER_COUNT_PER_REGION", 1, 10)
+    number("WORKER_COUNT_PER_REGION", 1, _MAX_WORKERS)
     number("USERS", 0)
     number("RATE", 0)
     number("CONNECTIONS", 1)
-    number("MASTER_MEMORY", 512, 122880)
-    number("WORKER_MEMORY", 512, 122880)
-    for name in ("MASTER_CPU", "WORKER_CPU"):
-        if not _DIGITS.fullmatch(get(name)) or int(get(name)) not in _CPU_UNITS:
-            problems.append(f"{name}: must be one of {', '.join(map(str, _CPU_UNITS))}")
+    for role in ("MASTER", "WORKER"):
+        is_size = number(f"{role}_MEMORY", 512, 122880)
+        sizes = _FARGATE_MEMORY.get(get(f"{role}_CPU"))
+        if sizes is None:
+            problems.append(f"{role}_CPU: must be one of {', '.join(_FARGATE_MEMORY)}")
+        elif is_size and int(get(f"{role}_MEMORY")) not in sizes:
+            if isinstance(sizes, range):
+                shown = f"{sizes[0]} to {sizes[-1]} in steps of {sizes.step}"
+            else:
+                shown = "512, 1024 or 2048"
+            problems.append(f"{role}_MEMORY: must be {shown} for this {role}_CPU")
 
     thresholds = get("THRESHOLDS")
     if _has_control(thresholds):

@@ -10,7 +10,9 @@ Usage:
 
 import argparse
 import asyncio
+import copy
 import dataclasses
+import enum
 import glob
 import json
 import logging
@@ -18,7 +20,8 @@ import math
 import os
 import stat
 import sys
-from typing import NoReturn
+import threading
+from typing import Callable, Collection, Iterable, Mapping, NoReturn
 from urllib.parse import urlparse
 
 from pywrkr import ci, reporting
@@ -62,12 +65,8 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
-    check_url_chars,
-    check_url_scheme,
     check_verbosity,
-    default_step_name,
     load_scenario,
-    loggable_url,
     validate_scenario_templates,
     validate_target_url,
 )
@@ -90,6 +89,7 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
+from pywrkr.input_files import read_input_bytes
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
 from pywrkr.multi_url import endpoint_reports, load_url_file, run_multi_url
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
@@ -106,7 +106,12 @@ from pywrkr.reporting import (
     check_report_paths,
     parse_threshold,
 )
-from pywrkr.streaming import MIN_EXPORT_INTERVAL
+from pywrkr.run_checks import (
+    check_export_options,
+    check_load_options,
+    check_rate_options,
+    check_step_thresholds,
+)
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
@@ -300,6 +305,23 @@ def _finite_float(raw: str) -> float:
         raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from None
     if not math.isfinite(value):
         raise argparse.ArgumentTypeError(f"must be finite, got {raw!r}")
+    return value
+
+
+def _non_negative_float(raw: str) -> float:
+    value = _finite_float(raw)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {raw!r}")
+    return value
+
+
+def _wait_seconds(raw: str) -> float:
+    """A time that a socket can wait: above 0, and within what the system can hold."""
+    value = _finite_float(raw)
+    if not 0 < value <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"must be > 0 and at most {threading.TIMEOUT_MAX:.0f}, got {raw!r}"
+        )
     return value
 
 
@@ -931,7 +953,7 @@ Examples:
     )
     parser.add_argument(
         "--think-time-multiplier",
-        type=float,
+        type=_non_negative_float,
         default=1.0,
         help="Multiply derived think times by this factor (default: 1.0)",
     )
@@ -1007,14 +1029,14 @@ def _run_compare(args: argparse.Namespace) -> None:
         try:
             rules.append(parse_fail_on(expr))
         except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
 
     try:
         baseline, sources = load_baseline(args.baseline)
         current = load_results(args.current)
     except ResultsError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     report = compare_results(baseline, current, rules, sources, strict_config=args.strict_config)
@@ -1099,14 +1121,14 @@ def _run_summary(args: argparse.Namespace) -> None:
     try:
         results = ci.load_results(args.results)
     except (OSError, ValueError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     try:
         thresholds = [parse_threshold(expr) for expr in args.thresholds]
         rules = [parse_fail_on(expr) for expr in args.fail_on]
     except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {safe_text(e)}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
     if rules and not args.baseline:
@@ -1115,7 +1137,8 @@ def _run_summary(args: argparse.Namespace) -> None:
 
     if is_autofind_result(results) and (thresholds or args.baseline):
         print(
-            f"Error: {args.results}: is an --autofind result; --threshold, --baseline and "
+            f"Error: {safe_text(args.results)}: "
+            "is an --autofind result; --threshold, --baseline and "
             "--fail-on take a single-run file. Save a normal run at the user count you chose "
             "(-u N, without --autofind) instead.",
             file=sys.stderr,
@@ -1127,7 +1150,8 @@ def _run_summary(args: argparse.Namespace) -> None:
         count = len(endpoints) if isinstance(endpoints, list) else results.get("endpoint_count")
         noun = "endpoint" if count == 1 else "endpoints"
         print(
-            f"Error: {args.results}: is a --url-file result ({count} {noun}); --baseline and "
+            f"Error: {safe_text(args.results)}: "
+            f"is a --url-file result ({count} {noun}); --baseline and "
             "--fail-on take a single-run file. Extract one endpoint, e.g. "
             f"jq '.endpoints[0]' {args.results}",
             file=sys.stderr,
@@ -1139,7 +1163,7 @@ def _run_summary(args: argparse.Namespace) -> None:
         try:
             baseline, sources = load_baseline(args.baseline)
         except ResultsError as e:
-            print(f"Error: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
         comparison = compare_results(baseline, results, rules, sources)
 
@@ -1152,7 +1176,7 @@ def _run_summary(args: argparse.Namespace) -> None:
         try:
             endpoint_rows = ci.endpoint_outcomes(results, thresholds)
         except ValueError as e:
-            print(f"Error: {args.results}: {e}", file=sys.stderr)
+            print(f"Error: {safe_text(args.results)}: {safe_text(e)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
         if endpoint_rows:
             outcomes = [outcome for _, rows in endpoint_rows for outcome in rows]
@@ -1363,14 +1387,14 @@ invented.
     )
     parser.add_argument(
         "--think-time",
-        type=float,
+        type=_non_negative_float,
         default=None,
         metavar="SECONDS",
         help="Scenario-wide think time between steps",
     )
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_wait_seconds,
         default=30.0,
         metavar="SECONDS",
         help="Timeout for fetching a remote spec (default: 30)",
@@ -1557,92 +1581,225 @@ def _require_http_scheme(
         parser.error(str(e))
 
 
-#: Flags that describe an HTTP request/response exchange and have no WebSocket
-#: meaning. Silently ignoring them would let ``-m POST`` look like it did
-#: something. Each entry is (argparse dest, user-facing flag, default).
-_HTTP_ONLY_IN_WS_MODE = (
-    ("method", "-m/--method", "GET"),
-    ("body", "-b/--body", None),
-    ("post_file", "-p/--post-file", None),
-    ("num_requests", "-n/--num-requests", None),
-    ("http2", "--http2", False),
-    ("latency_breakdown", "--latency-breakdown", False),
-    ("random_param", "-R/--random-param", False),
-    ("verify_length", "-l/--verify-length", False),
-    ("rate", "--rate", None),
-    ("rate_ramp", "--rate-ramp", None),
-    ("traffic_profile", "--traffic-profile", None),
-    ("users", "-u/--users", None),
-    ("cookies", "-C/--cookie", None),
+class _Mode(enum.Enum):
+    """What one call of pywrkr does. The value is the option that selects it."""
+
+    RUN = "a normal run"
+    WEBSOCKET = "a ws:// or wss:// target"
+    AUTOFIND = "--autofind"
+    URL_FILE = "--url-file"
+    MASTER = "--master"
+    WORKER = "--worker"
+
+
+_HTTP_LOAD = frozenset({_Mode.RUN, _Mode.URL_FILE, _Mode.MASTER})
+_LOAD = _HTTP_LOAD | {_Mode.WEBSOCKET}
+_HTTP = _HTTP_LOAD | {_Mode.AUTOFIND}
+_TARGET = _LOAD | {_Mode.AUTOFIND}  # everything but a worker, which gets it from the master
+_ONLY_MASTER = frozenset({_Mode.MASTER})
+_ONLY_WEBSOCKET = frozenset({_Mode.WEBSOCKET})
+
+#: The modes that use each option (by argparse dest), or that may have it because
+#: docs/cli-reference.md says that it has no effect there. Any other mode refuses
+#: it: an option that is dropped without a word means a different test than the
+#: one that was asked for. Every option of the parser must be listed.
+_OPTION_MODES: dict[str, frozenset[_Mode]] = {
+    # Modes
+    "url": _TARGET,  # documented: no effect with --url-file
+    "url_file": frozenset({_Mode.URL_FILE}),
+    "autofind": frozenset({_Mode.AUTOFIND}),
+    "master": _ONLY_MASTER,
+    "worker": frozenset({_Mode.WORKER}),
+    "scenario": _HTTP_LOAD,
+    "data": _HTTP_LOAD,
+    "data_strategies": _HTTP_LOAD,
+    # Load
+    "connections": _TARGET,
+    "duration": _LOAD,
+    "num_requests": _HTTP_LOAD,
+    "threads": _HTTP,  # documented: no effect
+    "users": _HTTP_LOAD,
+    "ramp_up": _LOAD,
+    "think_time": _HTTP,
+    "think_jitter": _HTTP,
+    "rate": _HTTP_LOAD,
+    "fail_on_rate": _HTTP_LOAD,
+    "rate_ramp": _HTTP_LOAD,
+    "traffic_profile": _HTTP_LOAD,
+    # Requests and connections
+    "method": _HTTP_LOAD,  # documented: no effect with --url-file
+    "headers": _LOAD,
+    "body": _HTTP_LOAD,
+    "post_file": _HTTP_LOAD,
+    "basic_auth": _LOAD,
+    "cookies": _HTTP_LOAD,
+    "session_cookies": _HTTP_LOAD,
+    "follow_redirects": _LOAD,
+    "http2": _HTTP_LOAD,
+    "keepalive": _HTTP,
+    "verify_length": _HTTP_LOAD,
+    "no_read_body": _HTTP_LOAD,
+    "random_param": _HTTP,
+    "timeout": _TARGET,
+    "ssl_verify": _TARGET,
+    "allow_insecure_credentials": _TARGET,
+    "ca_bundle": _TARGET,
+    # Output, export and gates
+    "verbosity": _HTTP,
+    "live": _HTTP_LOAD - _ONLY_MASTER,  # the workers run without a terminal
+    "latency_breakdown": _HTTP_LOAD,
+    "json": _TARGET,
+    "csv": _LOAD,
+    "html": _LOAD,
+    "html_report": _LOAD,
+    "tags": _TARGET,
+    "otel_endpoint": _TARGET,
+    "prom_remote_write": _TARGET,
+    "export_interval": _HTTP,
+    "thresholds": _LOAD,
+    "baseline": _LOAD,
+    "save_baseline": _LOAD,
+    "fail_on": _LOAD,
+    "strict_config": _LOAD,
+    "compare_format": _LOAD,
+    # --autofind; documented: no effect without it
+    "max_error_rate": _TARGET,
+    "max_p95": _TARGET,
+    "step_duration": _TARGET,
+    "start_users": _TARGET,
+    "max_users": _TARGET,
+    "step_multiplier": _TARGET,
+    # Distributed
+    "expect_workers": _ONLY_MASTER,
+    "bind": _ONLY_MASTER,
+    "port": _ONLY_MASTER,
+    "worker_wait_timeout": _ONLY_MASTER,
+    "allow_partial": _ONLY_MASTER,
+    "worker_secret": frozenset({_Mode.MASTER, _Mode.WORKER}),
+    # WebSocket
+    "ws_messages": _ONLY_WEBSOCKET,
+    "ws_message_interval": _ONLY_WEBSOCKET,
+    "ws_expect_reply": _ONLY_WEBSOCKET,
+    "ws_reply_timeout": _ONLY_WEBSOCKET,
+    "ws_subprotocols": _ONLY_WEBSOCKET,
+    "ws_ping_interval": _ONLY_WEBSOCKET,
+    "ws_max_message_size": _ONLY_WEBSOCKET,
+    "ws_close_timeout": _ONLY_WEBSOCKET,
+    "ws_reconnect": _ONLY_WEBSOCKET,
+    "ws_reconnect_delay": _ONLY_WEBSOCKET,
+}
+
+#: Only the wording of the error for a ws:// target depends on these two.
+_WS_MODE_OPTIONS = frozenset({"autofind", "master", "url_file", "scenario"})
+_WS_NO_EFFECT = frozenset(
+    {
+        "threads",
+        "think_time",
+        "think_jitter",
+        "keepalive",
+        "session_cookies",
+        "no_read_body",
+        "verbosity",
+    }
 )
 
-#: Load and connection flags that the WebSocket runner does not read.
-_NO_EFFECT_IN_WS_MODE = (
-    ("threads", "-t/--threads"),
-    ("think_time", "--think-time"),
-    ("think_jitter", "--think-jitter"),
-    ("keepalive", "--no-keepalive"),
-    ("session_cookies", "--no-session-cookies"),
-    ("no_read_body", "--no-read-body"),
-)
 
-#: Whole modes that are not implemented over WebSockets. Rejected up front
-#: rather than half-working: a distributed WS run needs a wire-protocol change,
-#: and autofind ramps virtual users, which WS mode does not have.
-_MODES_UNSUPPORTED_IN_WS = (
-    ("autofind", "--autofind"),
-    ("master", "--master"),
-    ("url_file", "--url-file"),
-    ("scenario", "--scenario"),
-)
+def _mode_of(args: argparse.Namespace) -> _Mode:
+    """The mode that these arguments ask for; the first one wins if there are more."""
+    if args.worker is not None:
+        return _Mode.WORKER
+    # Not urlparse: it raises for a malformed URL, which is reported later.
+    if args.url is not None and args.url.lower().startswith(("ws://", "wss://")):
+        return _Mode.WEBSOCKET
+    if args.master:
+        return _Mode.MASTER
+    if args.url_file is not None:
+        return _Mode.URL_FILE
+    return _Mode.AUTOFIND if args.autofind else _Mode.RUN
 
 
-def _validate_websocket_mode(
+def _option_label(parser: argparse.ArgumentParser, args: argparse.Namespace, dest: str) -> str:
+    """What an error calls the option: ``-m/--method``, or the variable that set it."""
+    if dest == "url":
+        return "a URL argument"
+    if dest == "keepalive":
+        return "--no-keepalive"  # the only spelling that changes the default
+    names = next(a.option_strings for a in parser._actions if a.dest == dest)
+    short = [name for name in names if not name.startswith("--")][:1]
+    label = "/".join(short + [name for name in names if name.startswith("--")][:1])
+    return _credential_label(args, dest, label) if dest in _CREDENTIAL_VARIABLES else label
+
+
+def _refuse_ignored_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse every option that the chosen mode would drop without a message."""
+    mode = _mode_of(args)
+    labels = {
+        dest: _option_label(parser, args, dest)
+        for dest, modes in _OPTION_MODES.items()
+        if mode not in modes and getattr(args, dest, None) not in (None, parser.get_default(dest))
+    }
+    if not labels:
+        return
+
+    def named(dests: Iterable[str]) -> str:
+        return ", ".join(labels[dest] for dest in labels if dest in dests)
+
+    def verb(dests: Collection[str], one: str, many: str) -> str:
+        return one if len(dests) == 1 else many
+
+    if mode is _Mode.WEBSOCKET:
+        if modes_asked := labels.keys() & _WS_MODE_OPTIONS:
+            parser.error(
+                f"{named(modes_asked)} {verb(modes_asked, 'is', 'are')} not supported for ws:// "
+                "or wss:// targets. Use a scenario `ws:` step for mixed HTTP/WebSocket flows"
+            )
+    elif modes_asked := labels.keys() & {"master", "autofind", "url_file"}:
+        parser.error(f"{named(modes_asked)} cannot be combined with {mode.value}")
+
+    for owners in (_ONLY_MASTER, _ONLY_WEBSOCKET, _OPTION_MODES["worker_secret"]):
+        if owned := [dest for dest in labels if _OPTION_MODES[dest] == owners]:
+            owner = " and ".join(m.value for m in _Mode if m in owners)
+            singular = "apply" if owners is _ONLY_WEBSOCKET else "applies"
+            parser.error(f"{named(owned)} only {verb(owned, singular, 'apply')} to {owner}")
+
+    if mode is _Mode.WORKER:
+        parser.error(
+            f"{named(labels)} {verb(labels, 'does', 'do')} not apply to --worker: a worker gets "
+            "the target and all settings from the master"
+        )
+    if mode is _Mode.MASTER:
+        parser.error(
+            f"{named(labels)} {verb(labels, 'is', 'are')} not supported with --master, which has "
+            "no numbers to show before the workers finish. To follow the run, export its metrics "
+            "with --export-interval and --otel-endpoint or --prom-remote-write"
+        )
+    if mode is _Mode.AUTOFIND:
+        parser.error(
+            f"{named(labels)} {verb(labels, 'is', 'are')} not supported in autofind mode, which "
+            "sends plain unauthenticated GET requests and ramps its own users. Use --start-users, "
+            "--max-users and --step-duration for the load, and --max-p95 and --max-error-rate as "
+            "the gate"
+        )
+    streaming = labels.keys() & {"live", "export_interval"}
+    no_effect = labels.keys() & _WS_NO_EFFECT
+    if request := labels.keys() - streaming - no_effect:
+        parser.error(
+            f"{named(request)} {verb(request, 'describes', 'describe')} an HTTP request and "
+            f"{verb(request, 'does', 'do')} not apply to a ws:// or wss:// target"
+        )
+    if no_effect:
+        parser.error(f"{named(no_effect)}: no effect on a ws:// or wss:// target")
+    parser.error(
+        f"{named(streaming)}: not supported for ws:// or wss:// targets. "
+        "Metrics are exported once, at the end of the run"
+    )
+
+
+def _validate_websocket_options(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
 ) -> None:
-    """Reject HTTP-only flags and unsupported modes against a ws:// target."""
-    for dest, flag in _MODES_UNSUPPORTED_IN_WS:
-        if getattr(args, dest, None):
-            parser.error(
-                f"{flag} is not supported for ws:// or wss:// targets. "
-                "Use a scenario `ws:` step for mixed HTTP/WebSocket flows"
-            )
-
-    rejected = [
-        _credential_label(args, dest, flag) if dest == "cookies" else flag
-        for dest, flag, default in _HTTP_ONLY_IN_WS_MODE
-        if getattr(args, dest, default) not in (default, [] if default is None else default)
-    ]
-    if rejected:
-        many = len(rejected) > 1
-        parser.error(
-            f"{', '.join(rejected)} {'describe' if many else 'describes'} an HTTP request "
-            f"and {'do' if many else 'does'} not apply to a ws:// or wss:// target"
-        )
-
-    ignored = [
-        flag
-        for dest, flag in _NO_EFFECT_IN_WS_MODE
-        if getattr(args, dest) != parser.get_default(dest)
-    ]
-    if ignored:
-        parser.error(f"{', '.join(ignored)}: no effect on a ws:// or wss:// target")
-
-    streaming = [
-        flag
-        for flag, used in (
-            ("--export-interval", args.export_interval is not None),
-            ("--live", args.live),
-        )
-        if used
-    ]
-    if streaming:
-        parser.error(
-            f"{', '.join(streaming)}: not supported for ws:// or wss:// targets. "
-            "Metrics are exported once, at the end of the run"
-        )
-
+    """Reject WebSocket settings that are out of range."""
     if args.ws_message_interval < 0:
         parser.error("--ws-message-interval must be >= 0")
     if args.ws_reply_timeout is not None and args.ws_reply_timeout <= 0:
@@ -1655,84 +1812,6 @@ def _validate_websocket_mode(
         parser.error("--ws-close-timeout must be > 0")
     if args.ws_expect_reply and not args.ws_messages:
         parser.error("--ws-expect-reply needs at least one --ws-message to reply to")
-
-
-def _websocket_flags_used(args: argparse.Namespace) -> list[str]:
-    """WebSocket flags the user set on a non-WebSocket target."""
-    used = []
-    if args.ws_messages:
-        used.append("--ws-message")
-    if args.ws_subprotocols:
-        used.append("--ws-subprotocol")
-    if args.ws_expect_reply:
-        used.append("--ws-expect-reply")
-    if args.ws_reconnect:
-        used.append("--ws-reconnect")
-    if args.ws_reply_timeout is not None:
-        used.append("--ws-reply-timeout")
-    if args.ws_ping_interval is not None:
-        used.append("--ws-ping-interval")
-    if args.ws_message_interval != DEFAULT_WS_MESSAGE_INTERVAL:
-        used.append("--ws-message-interval")
-    if args.ws_max_message_size != DEFAULT_WS_MAX_MESSAGE_SIZE:
-        used.append("--ws-max-message-size")
-    if args.ws_close_timeout != DEFAULT_WS_CLOSE_TIMEOUT:
-        used.append("--ws-close-timeout")
-    if args.ws_reconnect_delay != DEFAULT_WS_RECONNECT_DELAY:
-        used.append("--ws-reconnect-delay")
-    return used
-
-
-def _validate_mode_conflicts(
-    parser: argparse.ArgumentParser,
-    args: argparse.Namespace,
-) -> None:
-    """Reject incompatible mode-flag combinations instead of silently resolving them.
-
-    Mode dispatch (``_determine_and_run_mode``) picks a single mode by if/elif
-    order, which would otherwise drop the other flags without warning. Surface
-    those conflicts as clear ``parser.error`` (exit 64) failures.
-    """
-    # --autofind drives its own user ramp and ignores all load-shape flags.
-    if args.autofind:
-        ignored = []
-        if args.num_requests is not None:
-            ignored.append("-n/--num-requests")
-        if args.rate is not None:
-            ignored.append("--rate")
-        if args.rate_ramp is not None:
-            ignored.append("--rate-ramp")
-        if args.traffic_profile is not None:
-            ignored.append("--traffic-profile")
-        if args.users is not None:
-            ignored.append("-u/--users")
-        if args.duration is not None:
-            ignored.append("-d/--duration")
-        if ignored:
-            parser.error(
-                "--autofind manages its own user ramp and cannot be combined with "
-                f"{', '.join(ignored)}; use --start-users/--max-users/--step-duration instead"
-            )
-        # --threshold cannot be evaluated in autofind mode (AutofindConfig carries
-        # no thresholds), so reject it rather than silently ignoring it. Use
-        # --max-p95/--max-error-rate as the autofind pass/fail gate instead.
-        if args.thresholds:
-            parser.error(
-                "--threshold is not supported with --autofind; "
-                "use --max-p95/--max-error-rate as the capacity gate"
-            )
-
-    # --master and --url-file are standalone modes; reject overlap.
-    if args.master and args.autofind:
-        parser.error("--master cannot be combined with --autofind")
-    if args.master and args.url_file is not None:
-        parser.error("--master cannot be combined with --url-file")
-    if args.url_file is not None and args.autofind:
-        parser.error("--url-file cannot be combined with --autofind")
-    # --allow-partial relaxes a master-side gate, so it means nothing anywhere
-    # else. Say so rather than accepting a flag that cannot do anything.
-    if args.allow_partial and not args.master:
-        parser.error("--allow-partial only applies to a distributed master (--master)")
 
 
 def _resolve_worker_wait_timeout(
@@ -1815,14 +1894,17 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
     args.credential_env_sources = sources
 
 
+_CREDENTIAL_VARIABLES = {
+    "headers": "PYWRKR_HEADERS",
+    "basic_auth": "PYWRKR_BASIC_AUTH",
+    "cookies": "PYWRKR_COOKIE",
+}
+
+
 def _credential_label(args: argparse.Namespace, dest: str, flag: str) -> str:
     """Name the source of a credential for an error: the flag, or the variable."""
     sources = getattr(args, "credential_env_sources", [])
-    env = {
-        "headers": "PYWRKR_HEADERS",
-        "basic_auth": "PYWRKR_BASIC_AUTH",
-        "cookies": "PYWRKR_COOKIE",
-    }[dest]
+    env = _CREDENTIAL_VARIABLES[dest]
     if env not in sources:
         return flag
     if dest == "headers" and getattr(args, "credential_cli_headers", False):
@@ -1835,13 +1917,9 @@ def _validate_url_and_mode(
     args: argparse.Namespace,
 ) -> None:
     """Validate URL, worker/master mode, and mutually exclusive options."""
-    # Checked before the worker branch, which exits early: a worker has its
-    # own receive timeout, and this flag would silently do nothing there.
-    if args.worker_wait_timeout is not None and not args.master:
-        parser.error("--worker-wait-timeout only applies to --master")
-
     # Early exit: worker mode connects to a master and needs no URL
     if args.worker is not None:
+        _refuse_ignored_options(parser, args)
         if ":" not in args.worker:
             parser.error("--worker requires HOST:PORT format (e.g. --worker 192.168.1.1:9220)")
         host, port_str = args.worker.rsplit(":", 1)
@@ -1872,7 +1950,7 @@ def _validate_url_and_mode(
     # and before every check that looks at the final credentials.
     _apply_credential_env(parser, args)
 
-    _validate_mode_conflicts(parser, args)
+    _refuse_ignored_options(parser, args)
 
     # Multi-URL mode: URLs come from a file. Parse exactly once and reuse the
     # parsed entries for scheme validation and execution (avoids redundant I/O
@@ -1880,7 +1958,7 @@ def _validate_url_and_mode(
     if args.url_file is not None:
         try:
             entries = load_url_file(args.url_file)
-        except (FileNotFoundError, ValueError) as e:
+        except (OSError, ValueError) as e:
             parser.error(str(e))  # exits; never returns
         else:
             for entry in entries:
@@ -1915,7 +1993,7 @@ def _validate_url_and_mode(
     if args.url is not None:
         _require_http_scheme(parser, args.url, "", allow_websocket=True)
         if is_websocket_url(args.url):
-            _validate_websocket_mode(parser, args)
+            _validate_websocket_options(parser, args)
 
     # After the mode checks, so a master that is invalid for another reason (a
     # ws:// target, --autofind) reports that; before any body, scenario or data
@@ -1930,56 +2008,50 @@ def _validate_url_and_mode(
             parser.error(f"--master: {e}")
 
 
-def _validate_export_interval(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject a streaming interval that cannot do anything useful.
+#: What a message of pywrkr.run_checks calls each option on the command line.
+_FLAGS = {
+    "connections": "--connections (-c)",
+    "threads": "--threads (-t)",
+    "users": "--users (-u)",
+    "num_requests": "--num-requests (-n)",
+    "duration": "--duration (-d)",
+    "timeout_sec": "--timeout",
+    "ramp_up": "--ramp-up",
+    "think_time": "--think-time",
+    "think_time_jitter": "--think-jitter",
+    "rate": "--rate",
+    "rate_ramp": "--rate-ramp",
+    "fail_on_rate": "--fail-on-rate",
+    "traffic_profile": "--traffic-profile",
+    "export_interval": "--export-interval",
+    "otel_endpoint": "--otel-endpoint",
+    "prom_remote_write": "--prom-remote-write",
+    "thresholds": "--threshold",
+    "scenario": "--scenario",
+}
 
-    Both failures are silent no-ops otherwise: an interval with nowhere to push
-    exports nothing, and a sub-second cadence is more load on the collector than
-    signal.
-    """
-    interval = getattr(args, "export_interval", None)
-    if interval is None:
-        return
-    if not (args.otel_endpoint or args.prom_remote_write):
-        parser.error(
-            "--export-interval needs somewhere to export to; add --otel-endpoint "
-            "and/or --prom-remote-write"
-        )
-    if interval < MIN_EXPORT_INTERVAL:
-        parser.error(
-            f"--export-interval must be at least {MIN_EXPORT_INTERVAL:g}s, got {interval:g}s"
-        )
+
+def _run_check(
+    parser: argparse.ArgumentParser,
+    check: Callable[[BenchmarkConfig, Mapping[str, str]], None],
+    config: BenchmarkConfig,
+) -> None:
+    """Apply a rule that the library shares, as a usage error with flag names."""
+    try:
+        check(config, _FLAGS)
+    except ValueError as e:
+        parser.error(str(e))
 
 
-def _validate_export_endpoints(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject an export endpoint that cannot work, before the run starts.
-
-    Without this a bad endpoint is found only when the final export fails, after
-    the whole benchmark. The message names the option and shows the value only
-    through :func:`loggable_url`, because an endpoint can carry credentials.
-    """
-    for option, value in (
-        ("--otel-endpoint", getattr(args, "otel_endpoint", None)),
-        ("--prom-remote-write", getattr(args, "prom_remote_write", None)),
-    ):
-        if not value:
-            continue
-        try:
-            check_url_chars(value, f" in {option}")
-            check_url_scheme(value, f" in {option}")
-            parts = urlparse(value)
-            has_host = bool(parts.hostname)
-        except ValueError as e:
-            # The messages hold a position or loggable_url text, never the value.
-            parser.error(str(e))
-        try:
-            port_ok = parts.port is None or parts.port >= 0
-        except ValueError:  # not a number, or outside 0-65535
-            port_ok = False
-        if not port_ok:
-            parser.error(f"{option} has an invalid port, got {loggable_url(value)}")
-        if not has_host:
-            parser.error(f"{option} needs a host, got {loggable_url(value)}")
+def _validate_export_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject a metrics export that cannot work, before the run starts."""
+    config = BenchmarkConfig(
+        url="",
+        otel_endpoint=args.otel_endpoint,
+        prom_remote_write=args.prom_remote_write,
+        export_interval=args.export_interval,
+    )
+    _run_check(parser, check_export_options, config)
 
 
 def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -2013,18 +2085,12 @@ def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -
 
 
 def _validate_optional_extras(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject --otel-endpoint and --live when their optional extra is missing.
+    """Reject --live when its optional extra is missing.
 
-    Without this the run went ahead and the missing package surfaced only
-    afterwards -- an OTel export that never happened, a dashboard that fell
-    back to plain progress -- so a report looked complete when it was not
-    (#340). --http2 has its own check in :func:`_validate_http2`.
+    Without this the run went ahead with plain progress instead of the dashboard
+    (#340). :func:`_validate_http2` checks --http2, and check_export_options
+    checks --otel-endpoint.
     """
-    if getattr(args, "otel_endpoint", None) and not reporting.OTEL_AVAILABLE:
-        parser.error(
-            "--otel-endpoint requires the OpenTelemetry packages, which are not "
-            "installed. Install them with: pip install 'pywrkr[otel]'"
-        )
     if getattr(args, "live", False) and not reporting.RICH_AVAILABLE:
         parser.error(
             "--live requires the 'rich' package, which is not installed. "
@@ -2032,52 +2098,11 @@ def _validate_optional_extras(parser: argparse.ArgumentParser, args: argparse.Na
         )
 
 
-#: Options that AutofindConfig does not carry. Dropping them silently would report
-#: the capacity of a load that was not tested, or pass a gate that never ran.
-_IGNORED_BY_AUTOFIND = (
-    ("scenario", "--scenario"),
-    ("data", "--data"),
-    ("data_strategies", "--data-strategy"),
-    ("ramp_up", "--ramp-up"),
-    ("http2", "--http2"),
-    ("follow_redirects", "--follow-redirects"),
-    ("no_read_body", "--no-read-body"),
-    ("session_cookies", "--no-session-cookies"),
-    ("latency_breakdown", "--latency-breakdown"),
-    ("live", "--live"),
-    ("csv", "--csv"),
-    ("html", "-w/--html"),
-    ("html_report", "--html-report"),
-    ("baseline", "--baseline"),
-    ("save_baseline", "--save-baseline"),
-    ("fail_on", "--fail-on"),
-    ("strict_config", "--strict-config"),
-    ("compare_format", "--compare-format"),
-)
-
-
 def _validate_load_params(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
 ) -> float | None:
     """Validate load mode options and return effective duration."""
-    if args.connections < 1:
-        parser.error(f"--connections (-c) must be at least 1, got {args.connections}")
-    if args.threads < 1:
-        parser.error(f"--threads (-t) must be at least 1, got {args.threads}")
-    if args.duration is not None and args.duration <= 0:
-        parser.error(f"--duration (-d) must be greater than 0, got {args.duration}")
-    if args.num_requests is not None and args.num_requests < 1:
-        parser.error(f"--num-requests (-n) must be at least 1, got {args.num_requests}")
-    if args.timeout <= 0:
-        parser.error(f"--timeout must be greater than 0, got {args.timeout}")
-    if args.ramp_up < 0:
-        parser.error(f"--ramp-up must be >= 0, got {args.ramp_up}")
-    if args.think_time < 0:
-        parser.error(f"--think-time must be >= 0, got {args.think_time}")
-    if not 0.0 <= args.think_jitter <= 1.0:
-        parser.error(f"--think-jitter must be between 0 and 1, got {args.think_jitter}")
-
     if args.autofind:
         if args.start_users < 1:
             parser.error(f"--start-users must be at least 1, got {args.start_users}")
@@ -2095,40 +2120,7 @@ def _validate_load_params(
             )
         if not 1.0 < args.step_multiplier < math.inf:
             parser.error(f"--step-multiplier ({args.step_multiplier}) must be greater than 1.0")
-        # Autofind capacity-tests a plain GET; request-shaping flags would be
-        # silently dropped (AutofindConfig carries none of them), producing
-        # misleading capacity numbers. Reject the combination explicitly.
-        unsupported = []
-        if args.method != "GET":
-            unsupported.append("-m/--method")
-        if args.headers:
-            unsupported.append(_credential_label(args, "headers", "-H/--header"))
-        if args.body:
-            unsupported.append("-b/--body")
-        if args.post_file:
-            unsupported.append("-p/--post-file")
-        if args.basic_auth:
-            unsupported.append(_credential_label(args, "basic_auth", "-A/--basic-auth"))
-        if args.cookies:
-            unsupported.append(_credential_label(args, "cookies", "-C/--cookie"))
-        if args.verify_length:
-            unsupported.append("-l/--verify-length")
-        for dest, flag in _IGNORED_BY_AUTOFIND:
-            if getattr(args, dest, None) not in (None, parser.get_default(dest)):
-                unsupported.append(flag)
-        if unsupported:
-            parser.error(
-                "--autofind only supports plain unauthenticated GET load; "
-                f"{', '.join(unsupported)} are not supported in autofind mode"
-            )
-    elif args.users is not None:
-        if args.users < 1:
-            parser.error(f"--users (-u) must be at least 1, got {args.users}")
-        if args.num_requests is not None:
-            parser.error("Cannot use -n with -u (user simulation). Use -d for duration.")
-        if args.duration is None:
-            parser.error("User simulation mode (-u) requires -d (duration).")
-    elif args.num_requests is not None and args.duration is not None:
+    elif args.users is None and args.num_requests is not None and args.duration is not None:
         parser.error("Cannot use both -n (request count) and -d (duration). Pick one.")
 
     try:
@@ -2138,59 +2130,26 @@ def _validate_load_params(
     except ValueError as e:
         parser.error(str(e))
 
-    if args.rate is not None and args.rate <= 0:
-        parser.error("--rate must be greater than 0")
-
-    if args.fail_on_rate is not None:
-        if args.rate is None:
-            parser.error("--fail-on-rate requires --rate (there is no target to fall short of)")
-        if not 0 < args.fail_on_rate <= 100:
-            parser.error(
-                f"--fail-on-rate must be between 0 and 100 (a percentage of --rate), "
-                f"got {args.fail_on_rate:g}"
-            )
-
     duration = args.duration
     if args.users is None and args.num_requests is None and duration is None:
         duration = DEFAULT_DURATION
-
-    if args.ramp_up and duration is not None and args.ramp_up >= duration:
-        parser.error(f"--ramp-up ({args.ramp_up}s) must be less than duration ({duration}s)")
+    config = BenchmarkConfig(
+        url="",
+        connections=args.connections,
+        threads=args.threads,
+        duration=duration,
+        num_requests=args.num_requests,
+        timeout_sec=args.timeout,
+        users=args.users,
+        ramp_up=args.ramp_up,
+        think_time=args.think_time,
+        think_time_jitter=args.think_jitter,
+        rate=args.rate,
+        fail_on_rate=args.fail_on_rate,
+    )
+    _run_check(parser, check_load_options, config)
 
     return duration
-
-
-def _validate_step_thresholds(parser: argparse.ArgumentParser, config: BenchmarkConfig) -> None:
-    """Reject a `step:` threshold that cannot mean anything.
-
-    Both failures are caught here, before any load is applied, and they are
-    reported separately because they need different fixes: a name the scenario
-    does not define is a typo, while no scenario at all is the wrong mode.
-    Leaving either to the gate would report it as an unmeasured metric at the
-    end of a run that need not have happened.
-    """
-    step_thresholds = [t for t in config.thresholds if t.step is not None]
-    if not step_thresholds:
-        return
-
-    if config.scenario is None:
-        names = ", ".join(sorted({t.step or "" for t in step_thresholds}))
-        parser.error(
-            f"--threshold 'step:{names} ...' needs --scenario: there are no steps to measure "
-            "without one"
-        )
-
-    known = {
-        step.name or default_step_name(step.method, step.path) for step in config.scenario.steps
-    }
-    unknown = sorted({t.step or "" for t in step_thresholds if t.step not in known})
-    if unknown:
-        parser.error(
-            "--threshold names step(s) the scenario does not define: "
-            + ", ".join(repr(name) for name in unknown)
-            + ". Known steps: "
-            + ", ".join(repr(name) for name in sorted(known))
-        )
 
 
 def _validate_rate_and_traffic(
@@ -2199,20 +2158,13 @@ def _validate_rate_and_traffic(
     config: BenchmarkConfig,
 ) -> None:
     """Validate rate limiting and traffic profile cross-field constraints."""
-    if config.rate_ramp is not None and config.rate is None:
-        parser.error("--rate-ramp requires --rate")
-    if config.rate_ramp is not None and config.duration is None:
-        parser.error("--rate-ramp requires -d (duration)")
-    if config.rate_ramp is not None and config.rate_ramp <= 0:
-        parser.error(f"--rate-ramp must be greater than 0, got {config.rate_ramp}")
+    # The profile is still text here. The rules only ask whether there is one, so
+    # they can refuse the combination before a CSV profile is opened.
+    unparsed = copy.copy(config)
+    unparsed.traffic_profile = args.traffic_profile
+    _run_check(parser, check_rate_options, unparsed)
 
     if args.traffic_profile is not None:
-        if config.rate is None:
-            parser.error("--traffic-profile requires --rate (used as base/peak rate)")
-        if config.duration is None:
-            parser.error("--traffic-profile requires -d (duration)")
-        if config.rate_ramp is not None:
-            parser.error("--traffic-profile cannot be combined with --rate-ramp")
         try:
             config.traffic_profile = parse_traffic_profile(args.traffic_profile)
         except (ValueError, FileNotFoundError, OSError) as e:
@@ -2225,10 +2177,10 @@ def _resolve_body(
 ) -> bytes | None:
     """Resolve request body from --post-file or --body."""
     if args.post_file:
-        if not os.path.isfile(args.post_file):
-            parser.error(f"Post file not found: {args.post_file}")
-        with open(args.post_file, "rb") as f:
-            return f.read()
+        try:
+            return read_input_bytes(args.post_file, "Post file")
+        except (OSError, ValueError) as e:
+            parser.error(str(e))
     elif args.body:
         return args.body.encode()
     return None
@@ -2293,16 +2245,17 @@ def _apply_data_options(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
     scenario: "Scenario | None",
-    data_options: list[tuple[str, str]],
+    data_files: dict[str, str],
 ) -> None:
     """Merge ``--data`` / ``--data-strategy`` into the loaded scenario.
 
     CLI data sets override same-named ones from the scenario file, and a
     strategy may be given for a set the file already declares. Everything is
     resolved here so a bad path or an unknown strategy is a startup error.
+    *data_files* maps each ``--data`` name to its file.
     """
     strategy_args = getattr(args, "data_strategies", []) or []
-    if not data_options and not strategy_args:
+    if not data_files and not strategy_args:
         # The scenario's data sets are final, so an undeclared one can be refused.
         if scenario is not None:
             try:
@@ -2321,7 +2274,7 @@ def _apply_data_options(
         name, strategy = _split_named_option(parser, raw, "--data-strategy")
         strategies[name] = strategy
 
-    for name, path in data_options:
+    for name, path in data_files.items():
         try:
             scenario.data[name] = load_feeder(
                 name, path, strategies.pop(name, FEEDER_STRATEGIES[0])
@@ -2417,7 +2370,9 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     else:
         paths = [spec]
     for path in paths:
-        if not os.path.isfile(path):
+        # A missing file is reported after the run. A pipe can be read only once,
+        # so it is left for the comparison.
+        if not os.path.exists(path) or not (os.path.isfile(path) or os.path.isdir(path)):
             continue
         try:
             if getattr(args, "url_file", None) is not None:
@@ -2425,7 +2380,7 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
             else:
                 load_results(path)
         except ResultsError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"Error: {safe_text(exc)}", file=sys.stderr)
             sys.exit(EXIT_USAGE)
 
 
@@ -2443,29 +2398,27 @@ def _parse_and_validate_args(
     _check_output_paths(args)
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
-    _validate_export_interval(parser, args)
-    _validate_export_endpoints(parser, args)
+    _validate_export_options(parser, args)
 
     duration = _validate_load_params(parser, args)
     body = _resolve_body(parser, args)
     tags, thresholds = _parse_tags_and_thresholds(parser, args)
 
-    data_options = [
+    # The last --data of a name wins. The file it replaces is not even opened (#675).
+    data_files = dict(
         _split_named_option(parser, raw, "--data") for raw in (getattr(args, "data", []) or [])
-    ]
+    )
     # Load scenario file (JSON or YAML) if provided
     scenario = None
     if hasattr(args, "scenario") and args.scenario:
         try:
-            scenario = load_scenario(
-                args.scenario, skip_data=frozenset(name for name, _ in data_options)
-            )
+            scenario = load_scenario(args.scenario, skip_data=frozenset(data_files))
         except (json.JSONDecodeError, ScenarioParseError) as e:
             parser.exit(EXIT_USAGE, f"Error: could not parse scenario file {args.scenario}: {e}\n")
         except (OSError, ValueError, ImportError) as e:
             parser.error(f"Invalid --scenario: {e}")
 
-    _apply_data_options(parser, args, scenario, data_options)
+    _apply_data_options(parser, args, scenario, data_files)
 
     # Scenario mode: use scenario's base_url as fallback when no positional URL given
     if scenario and args.url is None:
@@ -2602,7 +2555,7 @@ def _parse_and_validate_args(
         read_body=not args.no_read_body,
     )
 
-    _validate_step_thresholds(parser, config)
+    _run_check(parser, check_step_thresholds, config)
     _validate_rate_and_traffic(parser, args, config)
 
     # Scenario mode defaults to 10s if no duration/count is specified
@@ -2639,15 +2592,8 @@ def _build_websocket_config(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
 ) -> "WebSocketConfig | None":
-    """Assemble the WebSocket settings, or None for an ordinary HTTP run.
-
-    A ``--ws-*`` flag on an http:// target is an error rather than a no-op:
-    silently ignoring it is how a run ends up not testing what was asked for.
-    """
+    """Assemble the WebSocket settings, or None for an ordinary HTTP run."""
     if args.url is None or not is_websocket_url(args.url):
-        used = _websocket_flags_used(args)
-        if used:
-            parser.error(f"{', '.join(used)} only apply to a ws:// or wss:// target")
         return None
     return WebSocketConfig(
         messages=list(args.ws_messages),
@@ -2775,6 +2721,7 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
             step_multiplier=args.step_multiplier,
             think_time=args.think_time,
             think_time_jitter=args.think_jitter,
+            verbosity=args.verbosity,
             random_param=args.random_param,
             timeout_sec=args.timeout,
             keepalive=config.keepalive,

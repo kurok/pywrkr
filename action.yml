@@ -34,7 +34,7 @@ inputs:
   fail-on:
     description: >-
       Regression rules against the baseline, one per line, e.g. "p95 > +10%".
-      Requires `baseline`.
+      Requires `baseline`: rules with an empty baseline are a usage error.
     required: false
     default: ""
   save-baseline:
@@ -301,8 +301,9 @@ runs:
         while IFS= read -r line; do
           if [ -n "${line//[[:space:]]/}" ]; then CMD+=(--threshold "$line"); fi
         done <<< "$THRESHOLDS"
-        if [ -n "${BASELINE:-}" ]; then CMD+=(--baseline "$BASELINE"); fi
-        # Forward the rule even without a baseline so summary reports a usage error.
+        if [ -n "$BASELINE" ]; then CMD+=(--baseline "$BASELINE"); fi
+        # Also without a baseline: pywrkr then refuses the rules (exit 64).
+        # Dropping them here would turn a gate off without a word (#686).
         while IFS= read -r line; do
           if [ -n "${line//[[:space:]]/}" ]; then CMD+=(--fail-on "$line"); fi
         done <<< "$FAIL_ON"
@@ -341,8 +342,8 @@ runs:
         # step and hid both the reason and soft-fail (#476). Best effort: the
         # folder may not exist, and failing here would hide the verdict again.
         # A file left by an earlier call is not this run's report, so the exit
-        # code decides whether pywrkr wrote one. Do not delete the file before
-        # the run: it may also be the results file or a baseline.
+        # code decides whether pywrkr wrote one. check_baseline.py made sure
+        # that it is not the results file, a baseline or another report.
         case "$RC" in 0|2|3|4) WROTE=1 ;; *) WROTE=0 ;; esac
         if [ "$WROTE" = 0 ] || [ ! -s "$SUMMARY_FILE" ]; then
           # The title is a workflow input: as a code span on one line it cannot

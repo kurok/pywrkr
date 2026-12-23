@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import json
 import logging
 import math
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Callable, NamedTuple, Self, TypeVar
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions
+from pywrkr.input_files import read_input_text
 from pywrkr.templating import (
     EXTRACT_SOURCES,
     ON_EXTRACT_FAILURE_CHOICES,
@@ -331,13 +333,69 @@ def check_think_time(value: object, where: str) -> None:
         )
 
 
+def check_step_name(name: object, where: str) -> None:
+    """Raise ValueError unless *name* is a string or None (the default name)."""
+    if name is not None and not isinstance(name, str):
+        kind = type(name).__name__
+        hint = "" if isinstance(name, (dict, list)) else f"; write {str(name)!r} in quotes"
+        raise ValueError(f"{where} 'name' must be a string, got {kind}{hint}")
+
+
+def check_step_body(body: object, where: str) -> None:
+    """Raise ValueError unless a structured step *body* can be sent as JSON.
+
+    YAML has values that JSON lacks. An unquoted ``2026-12-22`` is a date, and an
+    alias can make a list contain itself. Such a body would only fail when a
+    worker encodes it, in the middle of the run.
+    """
+
+    def check(value: object, at: str, parents: frozenset[int]) -> None:
+        if value is None or isinstance(value, (str, int, float)):
+            return
+        if not isinstance(value, (dict, list, tuple)):
+            hint = f"; write {str(value)!r} in quotes" if isinstance(value, datetime.date) else ""
+            raise ValueError(f"{where} {at} must be a JSON value, got {type(value).__name__}{hint}")
+        if id(value) in parents:
+            raise ValueError(f"{where} {at} contains itself")
+        parents |= {id(value)}
+        if not isinstance(value, dict):
+            for i, item in enumerate(value):
+                check(item, f"{at}[{i}]", parents)
+            return
+        for key, item in value.items():
+            if key is not None and not isinstance(key, (str, int, float)):
+                hint = f"; write {str(key)!r} in quotes" if isinstance(key, datetime.date) else ""
+                raise ValueError(
+                    f"{where} {at} has a key that is not a string but a {type(key).__name__}{hint}"
+                )
+            check(item, f"{at}[{key!r}]", parents)
+
+    if isinstance(body, (dict, list, tuple)):
+        try:
+            check(body, "'body'", frozenset())
+        except RecursionError:
+            raise ValueError(f"{where} 'body' is nested too deeply") from None
+
+
 def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
+    """Apply :func:`check_scenario` to the scenario of *config*, if it has one.
+
+    For a distributed worker (a config from its master) and the library API.
+    """
+    if config.scenario is not None:
+        check_scenario(config.scenario, context)
+
+
+def check_scenario(
+    scenario: Scenario, context: str = "", *, strict_datasets: "bool | None" = None
+) -> None:
     """Refuse an empty scenario or steps that pywrkr cannot use.
 
-    Shared by a distributed worker (a config from its master) and the library
-    API. A path that starts with ``${`` is only known once rendered and is
+    The one set of rules for a finished scenario: :func:`load_scenario` applies it
+    to a file, and :func:`check_scenario_steps` to a config. Steps count from 1,
+    as in the report. A path that starts with ``${`` is only known once rendered and is
     skipped for the host rule, and one that holds ``${`` skips the character
-    check. Does nothing when *config* has no scenario.
+    check. *strict_datasets* is described at :func:`validate_scenario_templates`.
 
     Raises:
         ValueError: The scenario is empty, a step path is not a string, a
@@ -345,19 +403,20 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             whitespace or control character, or a literal HTTP step path does
             not start with ``/``, ``?`` or ``#`` (it would change the target
             host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
-            not a finite number >= 0, assertions on a ``ws`` step, or a
-            placeholder that can never be filled (see
+            not a finite number >= 0, a name that is not a string, a body that
+            JSON cannot hold, assertions on a ``ws`` step, or a placeholder
+            that can never be filled (see
             :func:`validate_scenario_templates`).
     """
-    if config.scenario is None:
-        return
-    if not config.scenario.steps:
+    if not scenario.steps:
         raise ValueError(f"Scenario{context} must contain at least one step")
-    check_think_time(config.scenario.think_time, f"Scenario{context}")
-    for i, step in enumerate(config.scenario.steps, 1):
+    check_think_time(scenario.think_time, f"Scenario{context}")
+    for i, step in enumerate(scenario.steps, 1):
         if not isinstance(step.path, str):
             raise ValueError(f"Scenario step {i} path{context} is not a string")
         check_think_time(step.think_time, f"Scenario step {i}{context}")
+        check_step_name(step.name, f"Scenario step {i}{context}")
+        check_step_body(step.body, f"Scenario step {i}{context}")
         # A scenario file cannot hold these; a step built in Python can.
         for key, value in (("hold", step.hold), ("max_latency", step.assertions.max_latency)):
             if value is not None and not 0 <= value <= sys.float_info.max:
@@ -372,9 +431,12 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
                 )
             if step.ws != step.path:
                 raise ValueError(f"Scenario step {i}{context} sets 'ws' and a different 'path'")
-            if not step.path.startswith("${"):
-                # ws_connect also takes http(s), and the scenario loader allows it.
-                check_url_scheme(step.path, f" in scenario step {i}{context}", WS_SCHEMES)
+            # ws_connect also takes http(s), and so does this check.
+            where = f" in scenario step {i}{context}"
+            if "${" not in step.path:
+                validate_target_url(step.path, allow_ws=True, context=where)
+            elif not step.path.startswith("${"):
+                check_url_scheme(step.path, where, WS_SCHEMES)
         else:
             if "${" not in step.path:
                 check_url_chars(step.path, f" in scenario step {i} path{context}")
@@ -382,7 +444,7 @@ def check_scenario_steps(config: BenchmarkConfig, context: str = "") -> None:
             # begins with a literal that fixes whether it can stay on the host.
             if not step.path.startswith("${") and not is_same_origin_path(step.path):
                 raise ValueError(f"Scenario step {i} path{context} must start with '/', '?' or '#'")
-    validate_scenario_templates(config.scenario)
+    validate_scenario_templates(scenario, strict_datasets=strict_datasets)
 
 
 T = TypeVar("T")
@@ -940,6 +1002,8 @@ def step_sample_capacity(steps: int) -> int:
 
 
 _MAX_STEP_NAMES = 500
+#: The step that holds the attempts of every name after those.
+_OTHER_STEPS = "[other steps]"
 
 # A coding is a token; one header may list a few. Anything else is the
 # target's text, not ours to print, so it is counted as "other" (#501).
@@ -972,11 +1036,55 @@ def count_content_encoding(counts: "dict[str, int]", encoding: str, n: int = 1) 
     counts[encoding] = counts.get(encoding, 0) + n
 
 
+class DeclaredLengths:
+    """The ``Content-Length`` values that one target declared in one process.
+
+    ``counts`` maps each value to its number of responses, in the order of the
+    first response, so its first key is the reference. A master needs the counts
+    to compare the responses of its nodes with one reference (#661). It holds at
+    most ``MAX_VALUES`` values: a later one still differs from the reference, but
+    is not counted on its own.
+    """
+
+    __slots__ = ("counts",)
+
+    MAX_VALUES = 1000
+
+    def __init__(self, counts: "dict[int, int] | None" = None):
+        self.counts: dict[int, int] = {} if counts is None else counts
+
+    def matches(self, length: int) -> bool:
+        """Count one response; return whether it has the length of the first one."""
+        counts = self.counts
+        if length in counts or len(counts) < self.MAX_VALUES:
+            counts[length] = counts.get(length, 0) + 1
+        return length == next(iter(counts))
+
+
+def _length_errors_between_nodes(all_stats: "list[WorkerStats]") -> int:
+    """What to add to the nodes' own mismatches to count them against one reference.
+
+    Every node compared its responses with its own first one. The reference of a
+    target in the cluster is that of the first node with a response from it. On
+    another node, the responses equal to that node's own reference become
+    mismatches, and those equal to the cluster's reference stop being any.
+    """
+    references: dict[tuple[str, str], int] = {}
+    extra = 0
+    for stats in all_stats:
+        for target, lengths in (stats.declared_lengths or {}).items():
+            if not lengths.counts:
+                continue
+            own = next(iter(lengths.counts))
+            reference = references.setdefault(target, own)
+            extra += lengths.counts[own] - lengths.counts.get(reference, 0)
+    return extra
+
+
 def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
     """Merge a list of WorkerStats into one aggregated WorkerStats.
 
-    Step latencies are capped at _MAX_STEP_NAMES unique keys to prevent
-    unbounded memory growth from dynamic step names, and their samples at
+    Steps are capped by :meth:`WorkerStats.step_key`, and their samples at
     :func:`step_sample_capacity` per step.
     """
     merged = WorkerStats()
@@ -1004,18 +1112,13 @@ def merge_stats(all_stats: "list[WorkerStats]") -> "WorkerStats":
         merged.encoding_unknown_responses += ws.encoding_unknown_responses
         merged.total_wire_bytes += ws.total_wire_bytes
         merged.wire_bytes_responses += ws.wire_bytes_responses
-        for k, v in ws.step_latencies.items():
-            if k not in step_samplers and len(step_samplers) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            step_samplers.setdefault(k, []).append(v)
-        for k, count in ws.step_errors.items():
-            if k not in merged.step_errors and len(merged.step_errors) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            merged.step_errors[k] += count
         for k, count in ws.step_requests.items():
-            if k not in merged.step_requests and len(merged.step_requests) >= _MAX_STEP_NAMES:
-                k = "[other steps]"
-            merged.step_requests[k] += count
+            merged.step_requests[merged.step_key(k)] += count
+        for k, v in ws.step_latencies.items():
+            step_samplers.setdefault(merged.step_key(k), []).append(v)
+        for k, count in ws.step_errors.items():
+            merged.step_errors[merged.step_key(k)] += count
+    merged.content_length_errors += _length_errors_between_nodes(all_stats)
     merged.rps_timeline = bound_timeline(merged.rps_timeline)
     merged.rps_per_second = merge_rps_per_second([ws.rps_per_second for ws in all_stats])
     # Nodes send in parallel, so the cluster's send span is the longest of them.
@@ -1111,6 +1214,8 @@ class WsStats:
     connections_opened: int = 0
     connections_failed: int = 0
     connections_dropped: int = 0
+    #: Handshakes still without an answer when the run ended. Neither opened nor failed.
+    connections_unfinished: int = 0
     reconnects: int = 0
     peak_concurrent: int = 0
     messages_sent: int = 0
@@ -1158,6 +1263,7 @@ def merge_ws_stats(all_stats: "list[WsStats]") -> "WsStats":
         merged.connections_opened += s.connections_opened
         merged.connections_failed += s.connections_failed
         merged.connections_dropped += s.connections_dropped
+        merged.connections_unfinished += s.connections_unfinished
         merged.reconnects += s.reconnects
         merged.messages_sent += s.messages_sent
         merged.messages_received += s.messages_received
@@ -1228,6 +1334,9 @@ class WorkerStats:
     # element-wise sum and fitted to ceil(duration) when the run is finalised.
     rps_per_second: list[int] = field(default_factory=list)
     content_length_errors: int = 0
+    # With --verify-length, the lengths each (method, URL or step path) declared.
+    # Set on the result of a whole process, for a master; None when not recorded.
+    declared_lengths: "dict[tuple[str, str], DeclaredLengths] | None" = None
     # Redirects that left the origin of the request, so the caller's headers,
     # cookie or credential were not sent there (#536).
     redirect_headers_withheld: int = 0
@@ -1255,6 +1364,8 @@ class WorkerStats:
     # template error) has errors but no sample, so neither samples nor errors
     # can stand in for the attempt count that rates are taken over.
     step_requests: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # The names that have a row of their own; see step_key.
+    _step_names: set[str] = field(default_factory=set, repr=False, compare=False)
     breakdowns: ReservoirSampler = field(
         default_factory=lambda: BreakdownSampler(DEFAULT_RESERVOIR_SIZE)
     )
@@ -1266,6 +1377,26 @@ class WorkerStats:
     # every downstream consumer (JSON, HTML, compare, exporters) reaches WS
     # metrics through the same WorkerStats it already handles.
     ws: "WsStats | None" = None
+
+    def step_key(self, name: str) -> str:
+        """The key of step *name* in every ``step_*`` map.
+
+        The first ``_MAX_STEP_NAMES`` names keep their own, and all later ones
+        share ``[other steps]``, so dynamic names cannot grow the maps without
+        bound. One decision for all maps: a map of its own size each would file
+        the request and the error of one attempt under two names (#674).
+        """
+        if name not in self._step_names and name != _OTHER_STEPS:
+            if len(self._step_names) >= _MAX_STEP_NAMES:
+                return _OTHER_STEPS
+            self._step_names.add(name)
+        return name
+
+    def record_latency(self, latency: float) -> None:
+        """Add one latency to the run and, when a streaming export runs, to its interval."""
+        self.latencies.append(latency)
+        if self.window_latencies is not None:
+            self.window_latencies.append(latency)
 
 
 @dataclass
@@ -1426,6 +1557,17 @@ class AutofindConfig:
     otel_endpoint: str | None = None
     prom_remote_write: str | None = None
     export_interval: float | None = None
+    #: 0 to 4, for the requests of every step. See ``BenchmarkConfig.verbosity``.
+    verbosity: int = 0
+
+
+def error_percentage(errors: int, total: int) -> float:
+    """*errors* of *total* in percent, 0.0 for no requests.
+
+    Multiplied first: ``7 / 25 * 100`` is 28.000000000000004, which is above a
+    limit of 28.
+    """
+    return errors * 100 / total if total else 0.0
 
 
 @dataclass
@@ -1700,8 +1842,10 @@ def _validate_step_templates(
             for item in value:
                 walk(item, where)
 
-    for i, step in enumerate(steps):
-        where = f"Step {i} ({step.name or default_step_name(step.method, step.path)})"
+    for i, step in enumerate(steps, 1):
+        where = step.name or default_step_name(step.method, step.path, i)
+        if not where.startswith(f"Step {i}: "):  # the default name has the number
+            where = f"Step {i} ({where})"
         check(step.path, where)
         for header_name, header_value in step.headers.items():
             if not isinstance(header_name, str) or not isinstance(header_value, str):
@@ -1712,19 +1856,25 @@ def _validate_step_templates(
         walk(step.send, where)
 
 
-def validate_scenario_templates(scenario: "Scenario") -> None:
+def validate_scenario_templates(
+    scenario: "Scenario", *, strict_datasets: "bool | None" = None
+) -> None:
     """Re-check a scenario's placeholders once its data sets are final.
 
     Call after merging ``--data`` into a loaded scenario: only then is it known
     whether a ``${dataset.field}`` reference is genuinely undeclared. With
     ``on_template_error: keep_literal`` an undeclared set is allowed, because
-    the text is then sent as written.
+    the text is then sent as written. *strict_datasets* overrides that choice:
+    a file that is being loaded passes False, because ``--data`` may still supply
+    a set that it does not declare.
 
     Raises:
         ValueError: A placeholder names an unknown function, an undeclared data
             set, or a field its data file does not have.
     """
-    strict = scenario.on_template_error != "keep_literal"
+    strict = strict_datasets
+    if strict is None:
+        strict = scenario.on_template_error != "keep_literal"
     _validate_step_templates(scenario.steps, scenario.data, strict_datasets=strict)
 
 
@@ -1737,37 +1887,43 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
     """
     ws_url = step_data["ws"]
     if not isinstance(ws_url, str):
-        raise ValueError(f"Step {index} 'ws' must be a string, got {type(ws_url).__name__}")
+        raise ValueError(
+            f"Scenario step {index} 'ws' must be a string, got {type(ws_url).__name__}"
+        )
     if "path" in step_data and step_data["path"] != ws_url:
-        raise ValueError(f"Step {index} cannot set both 'ws' and a different 'path'")
+        raise ValueError(f"Scenario step {index} cannot set both 'ws' and a different 'path'")
 
     for key in ("method", "body", "assert_status", "assert_body_contains"):
         if key in step_data:
             raise ValueError(
-                f"Step {index} sets '{key}', which describes an HTTP request and "
+                f"Scenario step {index} sets '{key}', which describes an HTTP request and "
                 "does not apply to a 'ws' step"
             )
     # A null value asserts nothing on any step, so only a real rule is refused.
     for key in ("assert_body_regex", "assert_json", "assert_header", "assert_max_latency"):
         if step_data.get(key) is not None:
             raise ValueError(
-                f"Step {index} sets '{key}', which is not evaluated on a 'ws' step; "
+                f"Scenario step {index} sets '{key}', which is not evaluated on a 'ws' step; "
                 "use 'expect_message_contains' to check the reply"
             )
 
     send = step_data.get("send")
     if send is not None and not isinstance(send, str):
-        raise ValueError(f"Step {index} 'send' must be a string, got {type(send).__name__}")
+        raise ValueError(
+            f"Scenario step {index} 'send' must be a string, got {type(send).__name__}"
+        )
 
     expect = step_data.get("expect_message_contains")
     if expect is not None and not isinstance(expect, str):
         raise ValueError(
-            f"Step {index} 'expect_message_contains' must be a string, got {type(expect).__name__}"
+            f"Scenario step {index} 'expect_message_contains' must be a string, "
+            f"got {type(expect).__name__}"
         )
     if expect is not None and send is None:
         raise ValueError(
-            f"Step {index} sets 'expect_message_contains' without 'send'; there is nothing "
-            "to expect a reply to. Use 'hold' to listen to server-pushed messages instead"
+            f"Scenario step {index} sets 'expect_message_contains' without 'send'; there "
+            "is nothing to expect a reply to. Use 'hold' to listen to server-pushed messages "
+            "instead"
         )
 
     hold = step_data.get("hold")
@@ -1776,7 +1932,7 @@ def _normalize_ws_step(step_data: dict, index: int) -> dict:
     if hold is not None and (isinstance(hold, bool) or hold != 0):
         from pywrkr.assertions import parse_duration
 
-        hold = parse_duration(hold, f"Step {index} 'hold'")
+        hold = parse_duration(hold, f"Scenario step {index} 'hold'")
 
     normalized = dict(step_data)
     normalized["path"] = ws_url
@@ -1823,18 +1979,50 @@ def _parse_scenario_content(content: str, ext: str) -> object:
 
 
 def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scenario:
-    """Load a JSON or YAML scenario, skipping data sets replaced by the caller."""
-    logger.debug("Loading scenario from %s", path)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"Scenario file not found: {path}")
+    """Load a scenario from a JSON or YAML file.
 
+    The ``data`` entries named in *skip_data* are ignored and their files are not
+    opened: the caller supplies those data sets itself.
+    """
+    logger.debug("Loading scenario from %s", path)
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-    except UnicodeDecodeError as exc:
-        raise ScenarioParseError(f"not UTF-8 text: {exc}") from None
+        content = read_input_text(path, "Scenario file")
+    except ValueError as exc:
+        raise ScenarioParseError(str(exc)) from None
 
     data = _parse_scenario_content(content, os.path.splitext(path)[1].lower())
+    base_dir = os.path.dirname(os.path.abspath(path))
+    scenario = parse_scenario(data, base_dir, skip_data=skip_data)
+    logger.info(
+        "Loaded scenario %r with %d steps from %s",
+        scenario.name,
+        len(scenario.steps),
+        path,
+    )
+    return scenario
+
+
+def parse_scenario(
+    data: object,
+    base_dir: str = ".",
+    *,
+    skip_data: frozenset[str] = frozenset(),
+    strict_datasets: "bool | None" = False,
+) -> Scenario:
+    """Build a scenario from the content of a scenario file, with every check of the loader.
+
+    The importers use it to check what they are about to write.
+
+    Args:
+        data: The decoded JSON or YAML document.
+        base_dir: The directory that the paths of data files are relative to.
+        skip_data: As for :func:`load_scenario`.
+        strict_datasets: As for :func:`validate_scenario_templates`. The default is
+            not strict, because ``--data`` may still supply a data set.
+
+    Raises:
+        ValueError: The document is not a scenario that pywrkr can run.
+    """
     if not isinstance(data, dict):
         raise ScenarioParseError(
             f"Scenario file must contain a JSON/YAML object, got {type(data).__name__}"
@@ -1847,46 +2035,48 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         raise ValueError("Scenario file must contain at least one step")
 
     steps = []
-    for i, step_data in enumerate(data["steps"]):
+    for i, step_data in enumerate(data["steps"], 1):
         if not isinstance(step_data, dict):
-            raise ValueError(f"Step {i} must be a dict, got {type(step_data).__name__}")
+            raise ValueError(f"Scenario step {i} must be a dict, got {type(step_data).__name__}")
         if "path" not in step_data and "ws" not in step_data:
-            raise ValueError(f"Step {i} must have a 'path' or 'ws' field")
+            raise ValueError(f"Scenario step {i} must have a 'path' or 'ws' field")
         if "ws" in step_data:
             step_data = _normalize_ws_step(step_data, i)
 
         # Validate value types before constructing the step so configuration
         # errors are reported clearly at load time instead of crashing deep in
         # aiohttp at request time.
-        # Use a distinct name so this does not shadow the `path` function
-        # parameter (the scenario file path), which is reused in the trailing
-        # log message after the loop.
         step_path = step_data["path"]
         if not isinstance(step_path, str):
-            raise ValueError(f"Step {i} 'path' must be a string, got {type(step_path).__name__}")
+            raise ValueError(
+                f"Scenario step {i} 'path' must be a string, got {type(step_path).__name__}"
+            )
 
         if "method" in step_data and not isinstance(step_data["method"], str):
             raise ValueError(
-                f"Step {i} 'method' must be a string, got {type(step_data['method']).__name__}"
+                f"Scenario step {i} 'method' must be a string, "
+                f"got {type(step_data['method']).__name__}"
             )
 
         if "headers" in step_data and not isinstance(step_data["headers"], dict):
             raise ValueError(
-                f"Step {i} 'headers' must be an object, got {type(step_data['headers']).__name__}"
+                f"Scenario step {i} 'headers' must be an object, "
+                f"got {type(step_data['headers']).__name__}"
             )
 
         body = step_data.get("body")
         # bool is a subclass of int; reject it explicitly along with int/float.
         if body is not None and not isinstance(body, (str, dict, list)):
             raise ValueError(
-                f"Step {i} 'body' must be a string, object, array, or null, "
+                f"Scenario step {i} 'body' must be a string, object, array, or null, "
                 f"got {type(body).__name__}"
             )
+        name = step_data.get("name")
+        if name is None or name == "":
+            name = default_step_name(step_data.get("method", "GET"), step_path, i)
 
-        check_think_time(step_data.get("think_time"), f"Step {i}")
-
-        extract = parse_extract_spec(step_data.get("extract"), f"Step {i}")
-        assertions = parse_step_assertions(step_data, f"Step {i}")
+        extract = parse_extract_spec(step_data.get("extract"), f"Scenario step {i}")
+        assertions = parse_step_assertions(step_data, f"Scenario step {i}")
 
         steps.append(
             ScenarioStep(
@@ -1897,10 +2087,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
                 assert_status=step_data.get("assert_status"),
                 assert_body_contains=step_data.get("assert_body_contains"),
                 think_time=step_data.get("think_time"),
-                name=step_data.get(
-                    "name",
-                    default_step_name(step_data.get("method", "GET"), step_data["path"], i + 1),
-                ),
+                name=name,
                 extract=extract,
                 assertions=assertions,
                 ws=step_data.get("ws"),
@@ -1910,26 +2097,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
             )
         )
 
-    for i, step in enumerate(steps, 1):
-        if isinstance(step.path, str):
-            if "${" not in step.path:
-                check_url_chars(step.path, f" in scenario step {i} path")
-            if (
-                not step.is_websocket
-                and not step.path.startswith("${")
-                and not is_same_origin_path(step.path)
-            ):
-                raise ValueError(f"Scenario step {i} path must start with '/', '?' or '#'")
-
-    feeders = parse_data_spec(
-        data.get("data"), os.path.dirname(os.path.abspath(path)), skip_data=skip_data
-    )
-    # Not strict about unknown data sets yet: --data may still supply one.
-    _validate_step_templates(steps, feeders, strict_datasets=False)
-
-    check_think_time(data.get("think_time"), "Scenario")
-    if data.get("think_time") is None:
-        data.pop("think_time", None)  # null means not set
+    feeders = parse_data_spec(data.get("data"), base_dir, skip_data=skip_data)
 
     scenario = Scenario(
         name=data.get("name", "Unnamed Scenario"),
@@ -1941,12 +2109,7 @@ def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scen
         session=_parse_choice(data, "session", SESSION_CHOICES),
         data=feeders,
     )
-    logger.info(
-        "Loaded scenario %r with %d steps from %s",
-        scenario.name,
-        len(steps),
-        path,
-    )
+    check_scenario(scenario, strict_datasets=strict_datasets)
     return scenario
 
 

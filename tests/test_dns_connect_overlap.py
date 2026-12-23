@@ -1,3 +1,5 @@
+"""DNS time is not counted again as connect time (#663)."""
+
 import asyncio
 import socket
 import unittest
@@ -12,6 +14,8 @@ from pywrkr.config import BenchmarkConfig, WorkerStats
 from pywrkr.workers import run_benchmark
 
 
+# Connection creation runs from 1 to 5. The lookup is inside it, starts before it,
+# or belongs to another hop of a redirect.
 @pytest.mark.parametrize("start,end,connect", [(2, 4, 2), (0, 2, 3), (5, 7, 4)])
 def test_only_overlapping_dns_time_is_removed(start, end, connect):
     stats = WorkerStats()

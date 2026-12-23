@@ -13,7 +13,6 @@ import os
 import random
 import re
 import socket
-import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -34,6 +33,7 @@ from pywrkr.config import (
     BenchmarkConfig,
     BreakdownSampler,
     BreakdownTotals,
+    DeclaredLengths,
     Interrupt,
     LatencyBreakdown,
     LatencySampler,
@@ -59,10 +59,7 @@ from pywrkr.config import (
     validate_target_url,
 )
 from pywrkr.exit_codes import (
-    EXIT_EXPORT_FAILED,
-    EXIT_FAILED,
     EXIT_INTERRUPTED,
-    combine_exit_codes,
 )
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
@@ -73,16 +70,10 @@ from pywrkr.feeders import (
 )
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.reporting import (
-    all_requests_failed,
-    evaluate_thresholds,
-    preload_baseline,
     print_results,
-    print_threshold_results,
-    rate_verdict,
-    run_baseline_gate,
-    run_observability_exports,
     started_at_now,
 )
+from pywrkr.run_lifecycle import finish_run
 from pywrkr.status_keys import OTHER_STATUS, normalize_status_key
 from pywrkr.streaming import PushFailureLog, push_results
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
@@ -833,6 +824,15 @@ def _serialize_stats(stats: WorkerStats) -> dict:
         "total_bytes": stats.total_bytes,
         "errors": stats.errors,
         "content_length_errors": stats.content_length_errors,
+        # Additive: null without --verify-length; absent from older workers,
+        # whose lengths the master cannot compare with those of other nodes.
+        # Pairs, not an object: the first length is the node's reference.
+        "declared_lengths": None
+        if stats.declared_lengths is None
+        else [
+            [method, target, [list(pair) for pair in lengths.counts.items()]]
+            for (method, target), lengths in stats.declared_lengths.items()
+        ],
         # Additive: absent from older workers, which followed with the headers.
         "redirect_headers_withheld": stats.redirect_headers_withheld,
         "extract_failures": stats.extract_failures,
@@ -899,6 +899,7 @@ _WS_COUNTERS = (
     "connections_opened",
     "connections_failed",
     "connections_dropped",
+    "connections_unfinished",
     "reconnects",
     "peak_concurrent",
     "messages_sent",
@@ -1155,6 +1156,48 @@ def _breakdown_sampler(items: list[LatencyBreakdown], data: dict) -> BreakdownSa
     return sampler
 
 
+def _declared_lengths(
+    data: dict, mismatches: int
+) -> "dict[tuple[str, str], DeclaredLengths] | None":
+    """The lengths a node saw per target, or None when it did not record any.
+
+    *mismatches* is the node's own count. Its lengths must account for no more
+    than that, or the merge could take mismatches of other nodes away.
+    """
+    if data.get("declared_lengths") is None:
+        return None
+    targets: dict[tuple[str, str], DeclaredLengths] = {}
+    differing = 0
+    for entry in _field_sequence(data, "declared_lengths"):
+        if (
+            not isinstance(entry, (list, tuple))
+            or len(entry) != 3
+            or not isinstance(entry[0], str)
+            or not isinstance(entry[1], str)
+            or not isinstance(entry[2], (list, tuple))
+        ):
+            raise ValueError("declared_lengths entry must be [method, target, lengths]")
+        method, target, pairs = entry
+        if (method, target) in targets or len(pairs) > DeclaredLengths.MAX_VALUES:
+            raise ValueError("declared_lengths has a repeated target or too many lengths")
+        counts: dict[int, int] = {}
+        for pair in pairs:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("declared_lengths length must be [length, count]")
+            length, count = pair
+            if isinstance(length, bool) or not isinstance(length, int) or length in counts:
+                raise ValueError("declared_lengths length must be an integer given once")
+            counts[length] = int(_non_negative("count", count, "declared_lengths"))
+        targets[method, target] = DeclaredLengths(counts)
+        differing += sum(list(counts.values())[1:])
+    if differing > mismatches:
+        raise ValueError(
+            f"declared_lengths has {differing} differing lengths, "
+            f"more than the {mismatches} content_length_errors"
+        )
+    return targets
+
+
 def _count_map(data: dict, key: str) -> dict:
     """The mapping at *key* with every value a non-negative integer."""
     return {k: int(_non_negative(k, v, key)) for k, v in _field_mapping(data, key).items()}
@@ -1199,6 +1242,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     ws.content_length_errors = int(
         _non_negative("content_length_errors", data.get("content_length_errors", 0))
     )
+    ws.declared_lengths = _declared_lengths(data, ws.content_length_errors)
     ws.redirect_headers_withheld = int(
         _non_negative("redirect_headers_withheld", data.get("redirect_headers_withheld", 0))
     )
@@ -1417,7 +1461,8 @@ def _serialize_snapshot(snapshot: "Snapshot", seq: int) -> dict:
     Counters are cumulative for the sending worker, so the master must use each
     worker's *latest* message rather than summing every message it has received.
     Raw ``window_samples`` travel because percentiles cannot be merged across
-    nodes by averaging: the master pools the samples and computes its own.
+    nodes by averaging: the master pools the samples and computes its own. They
+    are capped, so the number of latencies and their extremes travel as well.
     """
     return {
         "type": MSG_PROGRESS,
@@ -1430,6 +1475,9 @@ def _serialize_snapshot(snapshot: "Snapshot", seq: int) -> dict:
         "window_requests": snapshot.window_requests,
         "window_errors": snapshot.window_errors,
         "window_samples": [round(x, 6) for x in snapshot.window_samples],
+        "window_sample_count": snapshot.window_sample_count,
+        "window_min": snapshot.window_latency.get("min"),
+        "window_max": snapshot.window_latency.get("max"),
         "active_users": snapshot.active_users,
         "final": snapshot.final,
     }
@@ -1448,6 +1496,10 @@ class WorkerProgress:
     window_requests: int
     window_errors: int
     window_samples: list[float] = field(default_factory=list)
+    #: Latencies of the interval, of which ``window_samples`` is a selection.
+    window_sample_count: int = 0
+    window_min: "float | None" = None
+    window_max: "float | None" = None
     active_users: "int | None" = None
     received_at: float = 0.0
 
@@ -1482,6 +1534,7 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
                 and math.isfinite(x)
             ):
                 samples.append(float(x))
+    low, high = _num("window_min", None), _num("window_max", None)
     users = data.get("active_users")
     if not isinstance(users, int) or isinstance(users, bool) or not 0 <= users <= _MAX_WIRE_NUMBER:
         users = None
@@ -1495,6 +1548,9 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
         window_requests=int(_num("window_requests")),
         window_errors=int(_num("window_errors")),
         window_samples=samples,
+        window_sample_count=int(_num("window_sample_count")),
+        window_min=low if low is None or low >= 0 else None,
+        window_max=high if high is None or high >= 0 else None,
         active_users=users,
         received_at=received_at,
     )
@@ -1546,7 +1602,7 @@ class ProgressAggregator:
 
     def build(self, now: float, elapsed: float, final: bool = False) -> "Snapshot | None":
         """One cluster snapshot, or None when no worker has reported yet."""
-        from pywrkr.streaming import Snapshot, window_percentiles
+        from pywrkr.streaming import Snapshot, pooled_window
 
         if not self._latest:
             return None
@@ -1556,7 +1612,7 @@ class ProgressAggregator:
         total_errors = sum(p.total_errors for p in self._latest.values())
         total_bytes = sum(p.total_bytes for p in self._latest.values())
 
-        samples: list[float] = []
+        current: list[WorkerProgress] = []
         window_requests = 0
         window_errors = 0
         window_seconds = 0.0
@@ -1567,10 +1623,21 @@ class ProgressAggregator:
                 # traffic that did not happen in this interval.
                 continue
             self._consumed_seq[index] = progress.seq
-            samples.extend(progress.window_samples)
+            current.append(progress)
             window_requests += progress.window_requests
             window_errors += progress.window_errors
             window_seconds = max(window_seconds, progress.window_seconds)
+
+        percentiles, latency = pooled_window(
+            # A worker of an older version sends no count of its latencies.
+            [(p.window_samples, p.window_sample_count or p.window_requests) for p in current]
+        )
+        if latency:
+            # The capped samples can miss a worker's fastest or slowest request.
+            lows = [p.window_min for p in current if p.window_min is not None]
+            highs = [p.window_max for p in current if p.window_max is not None]
+            latency["min"] = min([latency["min"], *lows])
+            latency["max"] = max([latency["max"], *highs])
 
         return Snapshot(
             elapsed=elapsed,
@@ -1580,17 +1647,11 @@ class ProgressAggregator:
             window_seconds=window_seconds or self.interval,
             window_requests=window_requests,
             window_errors=window_errors,
-            window_percentiles=window_percentiles(samples),
-            window_latency=_window_latency_of(samples),
+            window_percentiles=percentiles,
+            window_latency=latency,
             active_users=_sum_active_users(self._latest, stale),
             final=final,
         )
-
-
-def _window_latency_of(samples: list[float]) -> dict[str, float]:
-    from pywrkr.streaming import _window_latency
-
-    return _window_latency(samples)
 
 
 def _sum_active_users(latest: dict[int, WorkerProgress], stale: "set[int]") -> "int | None":
@@ -1802,6 +1863,38 @@ def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
 DEFAULT_WORKER_WAIT_TIMEOUT = 300.0
 
 
+#: Seconds between two looks at the connected workers while the master waits.
+_WAIT_CHECK_SECONDS = 0.5
+#: Pause between the last worker's arrival and the last look before the run.
+_SETTLE_SECONDS = 0.05
+
+
+#: Seconds of silence before the system asks whether a worker's host is still
+#: there, seconds between two such probes, and the probes without an answer after
+#: which it closes the connection: about two minutes in all.
+_KEEPALIVE = (60, 15, 4)
+
+
+def _watch_for_lost_host(writer: asyncio.StreamWriter) -> None:
+    """Have the system close the connection when the other host disappears.
+
+    A worker sends nothing during a run. Without this, one that lost its power or
+    its network looks the same as one that is still working.
+    """
+    sock = writer.get_extra_info("socket")
+    # macOS calls the first of the three TCP_KEEPALIVE.
+    idle = "TCP_KEEPIDLE" if hasattr(socket, "TCP_KEEPIDLE") else "TCP_KEEPALIVE"
+    with contextlib.suppress(OSError, AttributeError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in zip((idle, "TCP_KEEPINTVL", "TCP_KEEPCNT"), _KEEPALIVE):
+            sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
+def _peer_gone(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
+    """Whether the other side has closed or lost this idle connection."""
+    return reader.at_eof() or reader.exception() is not None or writer.is_closing()
+
+
 async def _wait_or_interrupt(
     event: asyncio.Event, timeout: float, interrupt: "Interrupt | None"
 ) -> bool:
@@ -1990,7 +2083,12 @@ async def run_master(
     *expect_workers* workers to connect and authenticate; if they have not by
     then, it logs the window it waited, closes the workers that did connect,
     and returns None. A worker still authenticating then is closed, not
-    admitted.
+    admitted. A worker that disconnects during the wait gives its place back,
+    with a warning, and another one can take it.
+
+    With a duration, the master waits for the results for three times the
+    duration plus 120 seconds. A run without one has no known length, so the
+    master waits for each worker until its connection ends.
 
     If *worker_secret* is set, each connecting worker must complete an
     HMAC-SHA256 challenge-response before it is admitted.  Workers that fail
@@ -2101,20 +2199,46 @@ async def run_master(
             return False
         return True
 
+    # Set when the wait ends, for a run or without one: nobody is admitted after it.
     wait_over = asyncio.Event()
 
-    async def handle_worker(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        # Reject any connection beyond expect_workers so a late/stale/retrying
-        # peer that lands in the race window cannot linger in the connection
-        # list and later stall result collection on a recv that never replies.
-        if len(worker_connections) >= expect_workers:
-            addr = writer.get_extra_info("peername")
-            logger.warning("  Rejecting surplus worker connection: %s", addr)
+    def drop_gone_workers() -> None:
+        """Give the place of a worker that disconnected during the wait to another one."""
+        for connection in [c for c in worker_connections if _peer_gone(*c)]:
+            worker_connections.remove(connection)
+            writer = connection[1]
+            logger.warning(
+                "  Worker %s disconnected before the run started (%s/%s connected)",
+                writer.get_extra_info("peername"),
+                len(worker_connections),
+                expect_workers,
+            )
             writer.close()
+
+    def reject_surplus(writer: asyncio.StreamWriter) -> bool:
+        """Close a connection beyond expect_workers; return True if it was one.
+
+        A late, stale or retrying peer must not linger in the connection list
+        and later stall result collection on a recv that never replies.
+        """
+        if not wait_over.is_set():
+            drop_gone_workers()
+        if len(worker_connections) < expect_workers:
+            return False
+        addr = writer.get_extra_info("peername")
+        logger.warning("  Rejecting surplus worker connection: %s", addr)
+        writer.close()
+        return True
+
+    async def handle_worker(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        if reject_surplus(writer):
             return
         if worker_secret:
             if not await _authenticate_worker(reader, writer):
                 writer.close()
+                return
+            # Others may have taken the last place during the handshake.
+            if reject_surplus(writer):
                 return
         if wait_over.is_set():
             # The wait window closed while this worker was authenticating: the
@@ -2127,6 +2251,7 @@ async def run_master(
             writer.close()
             return
         addr = writer.get_extra_info("peername")
+        _watch_for_lost_host(writer)
         worker_connections.append((reader, writer))
         logger.info(
             "  Worker connected: %s:%s (%s/%s)",
@@ -2143,18 +2268,37 @@ async def run_master(
         # Signal that the listener is bound and accepting connections.
         ready.set()
     server_closed = False
+    wait_deadline = time.monotonic() + worker_wait_timeout
     try:
-        # Wait for all workers with a timeout
-        try:
-            if await _wait_or_interrupt(ready_event, worker_wait_timeout, interrupt):
-                logger.warning("Master: interrupted while waiting for workers.")
-                # A worker still authenticating must not be admitted and then
-                # left waiting for a config that never comes.
-                wait_over.set()
-                for _, w in worker_connections:
-                    await _close_peer(w)
-                return await _report_interrupted_without_results(config, expect_workers)
-        except asyncio.TimeoutError:
+        # Wait for all workers with a timeout. A worker sends nothing until it
+        # has its config, so an end of stream here means that it is gone: look
+        # for that regularly, and once more before the run starts.
+        while True:
+            wait_left = max(wait_deadline - time.monotonic(), 0.0)
+            try:
+                if await _wait_or_interrupt(
+                    ready_event, min(wait_left, _WAIT_CHECK_SECONDS), interrupt
+                ):
+                    logger.warning("Master: interrupted while waiting for workers.")
+                    # A worker still authenticating must not be admitted and then
+                    # left waiting for a config that never comes.
+                    wait_over.set()
+                    for _, w in worker_connections:
+                        await _close_peer(w)
+                    return await _report_interrupted_without_results(config, expect_workers)
+            except asyncio.TimeoutError:
+                drop_gone_workers()
+                if time.monotonic() < wait_deadline:
+                    continue
+            else:
+                # The loop has to read a connection once to see that it is closed.
+                await asyncio.sleep(_SETTLE_SECONDS)
+                drop_gone_workers()
+                if len(worker_connections) >= expect_workers:
+                    wait_over.set()
+                    break
+                ready_event.clear()
+                continue
             wait_over.set()
             logger.error(
                 "Master: timed out after %ss waiting for workers (%s/%s connected); "
@@ -2235,8 +2379,17 @@ async def run_master(
         # worker cannot block reads from already-finished workers and the
         # timeout is an overall budget rather than per-worker (N * timeout).
         loop = asyncio.get_event_loop()
-        collect_budget = float(config.duration * 3 + 120 if config.duration else 600)
-        deadline = loop.time() + collect_budget
+        # Without a duration nobody knows how long the run takes: a fixed budget
+        # threw away the results of healthy workers after ten minutes.
+        run_start = loop.time()
+        collect_budget = float(config.duration * 3 + 120) if config.duration else None
+
+        def longest_run() -> float:
+            """No result can cover more seconds than this; it bounds what a peer may claim."""
+            if collect_budget is not None:
+                return collect_budget
+            return max(600.0, loop.time() - run_start + 60)
+
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
         all_have_ws = True
@@ -2257,9 +2410,10 @@ async def run_master(
             nonlocal all_have_per_second, all_have_ws
             try:
                 while True:
-                    msg = await asyncio.wait_for(
-                        _recv_msg(reader), timeout=max(0.0, deadline - loop.time())
-                    )
+                    left = None
+                    if collect_budget is not None:
+                        left = max(0.0, run_start + collect_budget - loop.time())
+                    msg = await asyncio.wait_for(_recv_msg(reader), timeout=left)
                     if msg.get("type") != MSG_PROGRESS:
                         break
                     if aggregator is not None:
@@ -2291,7 +2445,7 @@ async def run_master(
                     )
                 elif msg.get("type") == "result":
                     try:
-                        ws = _deserialize_stats(msg["stats"], max_span=collect_budget)
+                        ws = _deserialize_stats(msg["stats"], max_span=longest_run())
                         # A value that slipped past validation fails here and
                         # is charged to this worker, not to the whole merge.
                         merge_worker_stats([ws])
@@ -2317,7 +2471,7 @@ async def run_master(
                                 "version?); min, max and the connection counts are estimates.",
                                 idx,
                             )
-                        reported = _reported_duration(msg.get("duration"), collect_budget)
+                        reported = _reported_duration(msg.get("duration"), longest_run())
                         if reported is not None:
                             worker_durations.append(reported)
                         elif msg.get("duration") is not None:
@@ -2326,7 +2480,7 @@ async def run_master(
                                 "it must be a number from 0 to %ss",
                                 idx,
                                 msg.get("duration"),
-                                f"{collect_budget:g}",
+                                f"{longest_run():g}",
                             )
                         # Only a real true counts: a result from before the
                         # field existed has none, and anything else is noise.
@@ -2347,7 +2501,10 @@ async def run_master(
                         "  Worker %s: unexpected message type: %s", idx, _peer_repr(msg.get("type"))
                     )
             except (asyncio.TimeoutError, ConnectionError, OSError) as e:
-                logger.error("  Worker %s: error receiving results: %s", idx, e)
+                if isinstance(e, TimeoutError) and not str(e):  # the budget, not the network
+                    logger.error("  Worker %s: no result within %gs", idx, collect_budget)
+                else:
+                    logger.error("  Worker %s: error receiving results: %s", idx, e)
             finally:
                 # A misbehaving peer may have already reset the connection, or
                 # stopped reading; neither may crash or hang the collection.
@@ -2442,6 +2599,14 @@ async def run_master(
         # reports bucket rps_timeline instead for this run.
         merged.rps_per_second = []
 
+    if config.verify_content_length and any(
+        s.declared_lengths is None and s.total_requests for s in all_stats
+    ):
+        logger.warning(
+            "Master: a worker did not send the lengths it saw (an older version?); "
+            "--verify-length cannot compare its responses with those of the other workers."
+        )
+
     if merged.ws is not None and not all_have_ws:
         logger.warning(
             "Master: a worker did not send WebSocket statistics (an older version?); "
@@ -2450,204 +2615,90 @@ async def run_master(
         merged.ws = None
 
     logger.info("Master: %s worker(s) reported. Merged results:", len(all_stats))
-    # Override _quiet for printing
-    report_config = BenchmarkConfig(
-        url=config.url,
-        connections=config.connections * len(all_stats),
-        duration=config.duration,
-        # The cluster's -n total, not a node's share.
-        num_requests=config.num_requests,
-        method=config.method,
-        keepalive=config.keepalive,
-        http2=config.http2,
-        read_body=config.read_body,
-        session_cookies=config.session_cookies,
-        scenario=config.scenario,
-        # Recorded in the merged JSON and baseline, so they must be the run's
-        # values, not the defaults.
-        threads=config.threads,
-        timeout_sec=config.timeout_sec,
-        users=config.users,
-        ramp_up=config.ramp_up,
-        think_time=config.think_time,
-        think_time_jitter=config.think_time_jitter,
-        csv_output=config.csv_output,
-        json_output=config.json_output,
-        html_output=config.html_output,
-        html_report=config.html_report,
-        # How many nodes actually reported rides along with the numbers, so a
-        # partial run stays identifiable in JSON output and in whatever the
-        # metrics landed in -- not only in the exit code.
+    # The report covers every node that reported. -c and -u are per worker, while
+    # -n is the cluster's total. How many nodes reported rides along with the
+    # numbers, so a partial run stays identifiable in JSON output and in whatever
+    # the metrics landed in -- not only in the exit code.
+    reported = len(all_stats)
+    report_config = replace(
+        config,
+        connections=config.connections * reported,
+        users=None if config.users is None else config.users * reported,
+        rate_nodes=reported,
         tags={
             **config.tags,
-            "workers_reported": str(len(all_stats)),
+            "workers_reported": str(reported),
             "workers_expected": str(expect_workers),
         },
-        otel_endpoint=config.otel_endpoint,
-        prom_remote_write=config.prom_remote_write,
-        thresholds=config.thresholds,
-        rate=config.rate,
-        rate_ramp=config.rate_ramp,
-        # The profile decides the average the cluster was asked for; without it
-        # the master judged a shaped run against the flat --rate. Absolute
-        # levels run in full on every worker, so the node count scales them.
-        traffic_profile=config.traffic_profile,
-        rate_nodes=len(all_stats),
-        # The floor travels with the merged report so the master's verdict, its
-        # JSON and its console warning all describe the same gate (#451).
-        fail_on_rate=config.fail_on_rate,
-        # The gate belongs to the merged cluster result, not to any one worker
-        # (each of which saw only its own share of the load).
-        baseline=config.baseline,
-        save_baseline=config.save_baseline,
-        fail_on=config.fail_on,
-        strict_config=config.strict_config,
-        compare_format=config.compare_format,
+        _quiet=False,
     )
-    # Worker timelines are rebased to per-worker [0, duration) offsets in
-    # merge_worker_stats, so the master buckets them from start=0.0 rather than
-    # against its own (unrelated) monotonic clock.
-    # The workers no longer export (see run_worker_node), so the merged result
-    # is exported here -- with or without --export-interval -- before the report
-    # so a failure reaches the footer and the --json file. Off the loop thread:
-    # the HTTP is synchronous.
-    export_errors = master_exporter.export_errors() if master_exporter is not None else []
-    export_errors += await asyncio.to_thread(
-        run_observability_exports,
-        merged,
-        actual_duration,
-        report_config.connections,
-        report_config,
-        None,
-        extra_tags={"role": "master"},
-    )
-    # Read before print_results writes --json: a baseline glob must not match this run.
-    preloaded = preload_baseline(report_config)
-    outputs_ok = print_results(
-        merged,
-        actual_duration,
-        report_config.connections,
-        0.0,
-        report_config,
-        started_at=started_at,
-        export_errors=export_errors,
-        interrupted=interrupted,
-    )
-
-    exit_code = 0
-    failure = None if outputs_ok else "an output file could not be written"
+    # As in a single run: with -u the concurrency is the number of users, and the
+    # connection pool is recorded on its own (``pool_size``).
+    concurrency = report_config.connections if report_config.users is None else report_config.users
 
     # A worker that refused the run, timed out, or sent something unusable was
     # only ever logged. As long as one node reported, the master merged the
     # partial set and exited 0 -- so a 4-node CI gate where 3 nodes failed
     # passed on a quarter of the intended load.
-    reported = len(all_stats)
-    if interrupted_workers:
-        logger.warning(
-            "Master: %s of %s workers were interrupted; the report covers the load they "
-            "applied before they stopped.",
-            len(interrupted_workers),
-            expect_workers,
-        )
-    if master_interrupted:
-        logger.warning(
-            "Master: interrupted; reporting the results of %s of %s workers.",
-            reported,
-            expect_workers,
-        )
-    elif reported < expect_workers:
-        if config.allow_partial:
+    missing = reported < expect_workers and not master_interrupted
+    failure = (
+        f"only {reported} of {expect_workers} workers returned results"
+        if missing and not config.allow_partial
+        else None
+    )
+
+    def report_workers() -> None:
+        if interrupted_workers:
             logger.warning(
-                "Master: %s of %s workers returned results; "
-                "reporting the partial run because --allow-partial was given",
+                "Master: %s of %s workers were interrupted; the report covers the load they "
+                "applied before they stopped.",
+                len(interrupted_workers),
+                expect_workers,
+            )
+        if master_interrupted:
+            logger.warning(
+                "Master: interrupted; reporting the results of %s of %s workers.",
                 reported,
                 expect_workers,
             )
-        else:
+        elif failure is not None:
             logger.error(
                 "Master: only %s of %s workers returned results -- the run carried "
                 "less load than asked for. Pass --allow-partial to accept this.",
                 reported,
                 expect_workers,
             )
-            exit_code = 1
-            failure = f"only {reported} of {expect_workers} workers returned results"
+        elif missing:
+            logger.warning(
+                "Master: %s of %s workers returned results; "
+                "reporting the partial run because --allow-partial was given",
+                reported,
+                expect_workers,
+            )
+        if merged.crashed_workers:
+            logger.error(
+                "Master: %d connection(s) or virtual user(s) crashed on the workers; "
+                "see the workers' logs.",
+                merged.crashed_workers,
+            )
 
-    # Evaluate SLO thresholds
-    if config.thresholds:
-        th_results = evaluate_thresholds(config.thresholds, merged, actual_duration)
-        print_threshold_results(
-            th_results,
-            file=sys.stdout,
-            known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
-        )
-        if any(not passed for _, _, passed in th_results):
-            exit_code = 2
-
-    # Baseline gate on the merged cluster result. As in single-node mode, an
-    # absolute threshold breach (2) outranks a relative regression (3).
-    baseline_code = run_baseline_gate(
+    # The workers export and judge nothing (see run_worker_node): the gates and
+    # exports belong to the merged result. Worker timelines are rebased to
+    # [0, duration) offsets in merge_worker_stats, hence start_time=0.0 rather
+    # than the master's own (unrelated) monotonic clock.
+    exit_code = await finish_run(
         merged,
         actual_duration,
-        report_config.connections,
+        concurrency,
         report_config,
+        start_time=0.0,
         started_at=started_at,
         interrupted=interrupted,
+        export_errors=master_exporter.export_errors() if master_exporter is not None else [],
+        export_tags={"role": "master"},
         failure=failure,
-        preloaded=preloaded,
+        after_report=report_workers,
     )
-    exit_code = combine_exit_codes(exit_code, baseline_code)
-
-    if all_requests_failed(merged):
-        logger.warning(
-            "Master: every request failed (%d/%d); exiting non-zero.",
-            merged.errors,
-            merged.total_requests,
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # As in a single run: a crashed connection or virtual user on any node means
-    # load was silently dropped.
-    if merged.crashed_workers:
-        logger.error(
-            "Master: %d connection(s) or virtual user(s) crashed on the workers; "
-            "see the workers' logs.",
-            merged.crashed_workers,
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # --fail-on-rate, against the merged cluster stats and the cluster's own
-    # --rate. Without this the master exited 0 while every worker and the report
-    # said the target was missed (#451 review).
-    rate_check = rate_verdict(
-        report_config,
-        merged.total_requests,
-        actual_duration,
-        interrupted=interrupted,
-        send_span=merged.rate_span,
-    )
-    if rate_check is not None and rate_check.floor_failed:
-        logger.error(
-            "Master: achieved %.2f rps of the %.2f target, below the --fail-on-rate %s%% floor.",
-            rate_check.achieved_rps,
-            rate_check.target_rps,
-            f"{rate_check.fail_on_rate:g}",
-        )
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # An unwritable output file was reported by print_results; it fails the
-    # run only after the gates above.
-    if not outputs_ok:
-        exit_code = combine_exit_codes(exit_code, EXIT_FAILED)
-
-    # Weakest signal: it only decides an otherwise clean run (see exit_codes).
-    if export_errors:
-        exit_code = combine_exit_codes(exit_code, EXIT_EXPORT_FAILED)
-
-    # Outranks the rest: the numbers are partial (a signal cut the master's wait
-    # or a worker's run), so a pass means nothing.
-    if interrupted:
-        exit_code = combine_exit_codes(exit_code, EXIT_INTERRUPTED)
 
     return merged, exit_code
 

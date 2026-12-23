@@ -1,4 +1,4 @@
-"""CLI data replacements are selected before scenario files are opened."""
+"""``--data`` replaces a data set without opening the file it replaces (#675)."""
 
 import json
 
@@ -48,3 +48,31 @@ def test_malformed_replacement_is_rejected(tmp_path, scenario_args, capsys):
     message = capsys.readouterr().err
     assert "Invalid --data" in message
     assert "replacement.csv" in message
+
+
+def test_replacement_without_the_needed_column_is_rejected(tmp_path, scenario_args, capsys):
+    # The replaced file has the column, which must not help.
+    (tmp_path / "old.csv").write_text("id\n1\n")
+    (tmp_path / "replacement.csv").write_text("name\nAlice\n")
+    with pytest.raises(SystemExit) as exc:
+        parse(scenario_args)
+    assert exc.value.code == 64
+    assert "users.id" in capsys.readouterr().err
+
+
+def test_the_file_is_still_needed_without_a_replacement(tmp_path, scenario_args, capsys):
+    other = [*scenario_args[:-1], f"other={tmp_path / 'replacement.csv'}"]
+    (tmp_path / "replacement.csv").write_text("id\n123\n")
+    for argv in (scenario_args[:-2], other):
+        with pytest.raises(SystemExit) as exc:
+            parse(argv)
+        assert exc.value.code == 64
+        assert "old.csv" in capsys.readouterr().err
+
+
+def test_the_last_replacement_wins_and_keeps_its_strategy(tmp_path, scenario_args):
+    (tmp_path / "replacement.csv").write_text("id\n123\n")
+    missing = f"users={tmp_path / 'missing.csv'}"
+    argv = [*scenario_args[:-2], "--data", missing, *scenario_args[-2:]]
+    feeder = parse([*argv, "--data-strategy", "users=random"]).scenario.data["users"]
+    assert (feeder.rows, feeder.strategy) == (({"id": "123"},), "random")

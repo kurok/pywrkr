@@ -23,19 +23,23 @@ from pywrkr.compare import (
     _PERCENT,
     _RATE,
     _SECONDS,
-    SCHEMA_VERSION,
+    RESULT_COUNTERS,
     ComparisonReport,
-    _num,
+    _percentage,
     config_value,
     format_value,
     is_autofind_result,
+    is_measurement,
+    malformed_counter,
     malformed_result_field,
     metric_unit,
     metric_value,
     percentile_sample_note,
+    schema_version_error,
     step_metric_value,
 )
 from pywrkr.config import Threshold
+from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
 from pywrkr.reporting import (
     CUT_OFF_LEGEND,
@@ -130,14 +134,22 @@ def _endpoint_label(index: int, endpoint: dict) -> str:
     return " ".join(str(part) for part in parts if part)
 
 
-def _validate_run_fields(result: dict, label: str) -> None:
-    """Check counters and metric blocks shared by single runs and endpoints."""
-    for name in _SUMMED_METRICS:
-        if name != "total_requests" and name not in result:
-            continue
-        count = metric_value(result, name)
-        if count is None or count < 0 or not count.is_integer():
-            raise ValueError(f"{label}: expected a non-negative integer for {name}")
+def _check_run(result: dict, label: str) -> None:
+    """Refuse a single-run document whose fields could give a wrong verdict.
+
+    Both a single-run file and each endpoint of a ``--url-file`` file go through
+    here. Older reports may omit every counter but the request count, and the
+    latency blocks.
+
+    Raises:
+        ValueError: The document is malformed. The message starts with *label*.
+    """
+    malformed = malformed_result_field(result)
+    if malformed is not None:
+        raise ValueError(f"{label}: has a malformed {malformed!r}")
+    counter = malformed_counter(result)
+    if counter is not None:
+        raise ValueError(f"{label}: expected a non-negative integer for {counter}")
     for name in ("latency", "percentiles"):
         if name in result and not isinstance(result[name], dict):
             raise ValueError(f"{label}: expected a JSON object for {name}")
@@ -164,10 +176,10 @@ def endpoint_outcomes(
     for index, endpoint in enumerate(endpoints, 1):
         if not isinstance(endpoint, dict):
             raise ValueError(f"endpoint #{index}: expected a JSON object")
-        malformed = malformed_result_field(endpoint)
-        if malformed is not None:
-            raise ValueError(f"endpoint #{index}: has a malformed {malformed!r}")
-        _validate_run_fields(endpoint, f"endpoint #{index}")
+        unsupported = schema_version_error(endpoint)
+        if unsupported is not None:
+            raise ValueError(f"endpoint #{index}: {unsupported}")
+        _check_run(endpoint, f"endpoint #{index}")
         rows.append((_endpoint_label(index, endpoint), evaluate_from_results(endpoint, wanted)))
     return rows
 
@@ -272,7 +284,7 @@ def summary_outputs(results: dict, outcomes: "Sequence[ThresholdOutcome]") -> di
 
 
 #: Counters that add up across the endpoints of a --url-file run.
-_SUMMED_METRICS = frozenset({"total_requests", "total_errors", "total_bytes"})
+_SUMMED_METRICS = frozenset(RESULT_COUNTERS)
 
 #: Rates of a --url-file run, as the counter they divide by the summed duration.
 _RATE_NUMERATORS = {"rps": "total_requests", "transfer_rate": "total_bytes"}
@@ -304,7 +316,7 @@ def _multi_url_metric(results: dict, metric: str) -> "float | None":
     if metric == "error_rate":
         requests = _multi_url_metric(results, "total_requests")
         errors = _multi_url_metric(results, "total_errors")
-        return None if not requests or errors is None else errors / requests * 100
+        return None if not requests or errors is None else _percentage(errors, requests)
     worst = [v for v in values if v is not None]
     return max(worst) if worst else None
 
@@ -609,62 +621,83 @@ def _verdict_line(
     return "_No thresholds or baseline configured — reporting only._"
 
 
-def _validate_autofind(data: dict, path: str) -> None:
-    """Validate ramp values before rendering Markdown or publishing outputs."""
-    steps = data["steps"]
-    if not isinstance(steps, list):
-        raise ValueError(f"{path}: steps must be an array")
-    maximum = data["max_sustainable_users"]
-    if maximum is not None and (type(maximum) is not int or maximum < 1):
-        raise ValueError(f"{path}: max_sustainable_users must be a positive integer or null")
-    if "interrupted" in data and not isinstance(data["interrupted"], bool):
-        raise ValueError(f"{path}: interrupted must be a boolean")
-    if "config" in data and not isinstance(data["config"], dict):
-        raise ValueError(f"{path}: config must be an object")
+def _check_autofind(result: dict, label: str) -> None:
+    """Refuse an ``--autofind`` document that would give a wrong verdict or a crash.
+
+    Keys that older versions did not write may be missing: all but the step list,
+    the result, and ``users``, ``total_requests`` and ``passed`` of each step.
+
+    Raises:
+        ValueError: The document is malformed. The message starts with *label*.
+    """
+
+    def need(ok: bool, where: str, what: str) -> None:
+        if not ok:
+            raise ValueError(f"{label}: {where} must be {what}")
+
+    def is_count(value: Any, least: int = 0) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+    steps = result["steps"]
+    need(isinstance(steps, list), "steps", "an array")
+    need(isinstance(result.get("config") or {}, dict), "config", "an object")
+    need(isinstance(result.get("interrupted", False), bool), "interrupted", "true or false")
+    step_duration = result.get("step_duration")
+    need(step_duration is None or is_measurement(step_duration), "step_duration", "a number >= 0")
+    errors = result.get("export_errors") or []
+    need(
+        isinstance(errors, list) and all(isinstance(error, dict) for error in errors),
+        "export_errors",
+        "an array of objects",
+    )
+
     passed = set()
-    for index, step in enumerate(steps):
-        label = f"{path}: steps[{index}]"
-        if not isinstance(step, dict):
-            raise ValueError(f"{label} must be an object")
-        for name in ("users", "total_requests", "total_errors", "latency_samples"):
-            if name in ("total_errors", "latency_samples") and name not in step:
-                continue
-            value = step.get(name)
-            if type(value) is not int or value < (1 if name == "users" else 0):
-                raise ValueError(f"{label}: invalid {name} count")
-        for name in ("passed", "interrupted", "measured"):
-            if name == "passed" or name in step:
-                if not isinstance(step.get(name), bool):
-                    raise ValueError(f"{label}: {name} must be a boolean")
-        for name in ("p50", "p95", "p99", "rps", "error_rate"):
-            value = step.get(name)
-            if value is None:
-                continue
-            number = _num(value)
-            if number is None or number < 0:
-                raise ValueError(f"{label}: invalid {name} measurement")
+    for i, step in enumerate(steps):
+        at = f"steps[{i}]"
+        need(isinstance(step, dict), at, "an object")
+        need(is_count(step.get("users"), 1), f"{at}.users", "a whole number >= 1")
+        need(is_count(step.get("total_requests")), f"{at}.total_requests", "a whole number >= 0")
+        need(isinstance(step.get("passed"), bool), f"{at}.passed", "true or false")
+        for key in ("interrupted", "measured"):
+            need(isinstance(step.get(key, False), bool), f"{at}.{key}", "true or false")
+        for key in ("rps", "p50", "p95", "p99", "error_rate"):
+            value = step.get(key)
+            need(value is None or is_measurement(value), f"{at}.{key}", "a number >= 0")
         if step["passed"] and not step.get("interrupted") and step.get("measured", True):
             passed.add(step["users"])
-    if maximum is not None and (maximum not in passed or data.get("interrupted")):
-        raise ValueError(f"{path}: max_sustainable_users must identify a passing step")
+
+    found = result["max_sustainable_users"]
+    if found is not None:
+        need(is_count(found, 1), "max_sustainable_users", "a whole number >= 1 or null")
+        need(
+            not result.get("interrupted"), "max_sustainable_users", "null after an interrupted ramp"
+        )
+        need(found in passed, "max_sustainable_users", "the users of a step that passed")
 
 
 def load_results(path: str) -> dict:
-    """Read a results file written by ``--json``."""
-    with open(path, "r", encoding="utf-8") as handle:
-        data: Any = json.load(handle)
+    """Read a results file written by ``--json``.
+
+    Raises:
+        OSError: The file cannot be read.
+        ValueError: It is not JSON, has an unsupported ``schema_version`` or a
+            malformed field. The endpoints of a ``--url-file`` file are checked
+            by :func:`endpoint_outcomes`.
+    """
+    data: Any = json.loads(read_input_text(path, "Results file"))
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
-    version = data.get("schema_version", SCHEMA_VERSION)
-    if type(version) is not int or not 1 <= version <= SCHEMA_VERSION:
-        raise ValueError(f"{path}: unsupported schema_version {version!r}")
+    unsupported = schema_version_error(data)
+    if unsupported is not None:
+        raise ValueError(f"{path}: {unsupported}")
     if data.get("mode") != "multi_url" and not is_autofind_result(data):
-        _validate_run_fields(data, path)
+        _check_run(data, path)
+        return data
     malformed = malformed_result_field(data)
     if malformed is not None:
         raise ValueError(f"{path}: has a malformed {malformed!r}")
     if is_autofind_result(data):
-        _validate_autofind(data, path)
+        _check_autofind(data, path)
     return data
 
 

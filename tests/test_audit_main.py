@@ -103,6 +103,7 @@ class TestAutofindExitCode(unittest.TestCase):
             think_time=0.0,
             think_jitter=0.5,
             random_param=False,
+            verbosity=0,
             timeout=5,
             json=None,
         )

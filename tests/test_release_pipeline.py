@@ -8,7 +8,11 @@ version and hash rather than resolved from the index at release time.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -159,3 +163,111 @@ def test_macos_tests_run_the_full_suite_only_when_called():
 
 def test_pull_requests_do_not_wait_for_a_macos_runner():
     assert "macos" not in str(_workflow("python-package.yml")["jobs"])
+
+
+# --- the tag must name the version of the package (#684) --------------------------------------
+
+CHECK = "check_release_tag.py"
+TAG_WORKFLOWS = ["release.yml", "publish.yml", "docker-publish.yml"]
+
+
+def _check_step(workflow: str) -> tuple[str, int, dict]:
+    """The job, position and step that check the tag in *workflow*."""
+    ((job, position, step),) = [
+        (name, i, step)
+        for name, job in _workflow(workflow)["jobs"].items()
+        for i, step in enumerate(job.get("steps", []))
+        if CHECK in str(step.get("run", ""))
+    ]
+    return job, position, step
+
+
+@pytest.mark.parametrize("workflow", TAG_WORKFLOWS)
+@pytest.mark.parametrize(
+    ("tag", "passes"),
+    [
+        ("v6.0.0", True),
+        ("v6.0.1", False),
+        ("v6.0", False),
+        ("v6", False),  # an alias, although it points to this version
+        ("6.0.0", False),
+        ("v6.0.0-hotfix", False),
+        ("", False),
+    ],
+)
+def test_the_check_step_accepts_only_the_tag_of_the_version(workflow, tag, passes, tmp_path):
+    scripts = tmp_path / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(REPO_ROOT / ".github" / "scripts" / CHECK, scripts)
+    # Another version field first: only the one of the project counts.
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.other]\nversion = "6.0.1"\n[project]\nname = "pywrkr"\nversion = "6.0.0"\n'
+    )
+    _, _, step = _check_step(workflow)
+    assert step["env"] == {"TAG_NAME": "${{ github.ref_name }}"}
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={"PATH": path, "TAG_NAME": tag},
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    assert ("::error::" in done.stdout) is not passes
+
+
+def test_the_tag_check_reads_this_repository():
+    version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
+    command = [sys.executable, f".github/scripts/{CHECK}", f"v{version}"]
+    done = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_nothing_is_published_before_the_tag_is_checked():
+    # The GitHub release: the check and the release are steps of one job.
+    job, position, step = _check_step("release.yml")
+    uses = [str(s.get("uses", "")) for s in _workflow("release.yml")["jobs"][job]["steps"]]
+    release = next(i for i, name in enumerate(uses) if name.startswith("softprops/action-gh-rel"))
+    assert position < release and "if" not in step
+
+    # PyPI: every other job waits for the job with the check, directly or not.
+    job, _, step = _check_step("publish.yml")
+    jobs = _workflow("publish.yml")["jobs"]
+    assert "if" not in step
+    for name in set(jobs) - {job}:
+        waits_for, todo = set(), [name]
+        while todo:
+            new = set(_needs(jobs[todo.pop()])) - waits_for
+            waits_for |= new
+            todo += new
+        assert job in waits_for, f"{name} does not wait for the tag check"
+
+    # The images: before the first login, so also before any push.
+    job, position, step = _check_step("docker-publish.yml")
+    assert job == "build-and-push"
+    uses = [str(s.get("uses", "")) for s in _workflow("docker-publish.yml")["jobs"][job]["steps"]]
+    assert position < min(i for i, name in enumerate(uses) if name.startswith("docker/"))
+
+
+def test_a_failed_tag_check_cannot_be_ignored():
+    for workflow in TAG_WORKFLOWS:
+        job, _, step = _check_step(workflow)
+        assert "continue-on-error" not in step
+        for later in _workflow(workflow)["jobs"][job]["steps"]:
+            assert not re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(later.get("if", "")))
+
+
+def test_an_alias_starts_no_release_workflow():
+    for workflow in TAG_WORKFLOWS:
+        # YAML 1.1 reads the key "on" as True.
+        assert _workflow(workflow)[True]["push"]["tags"] == ["v*.*.*"], workflow
+
+
+def test_main_and_manual_images_keep_their_policy():
+    """Only a version tag has a version to check. main and `-f tag=nightly` do not."""
+    triggers = _workflow("docker-publish.yml")[True]
+    assert triggers["push"]["branches"] == ["main"]
+    assert "tag" in triggers["workflow_dispatch"]["inputs"]
+    _, _, step = _check_step("docker-publish.yml")
+    assert step["if"] == "github.ref_type == 'tag' && contains(github.ref_name, '.')"

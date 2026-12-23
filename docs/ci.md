@@ -175,10 +175,13 @@ The full output starts with a table of every metric with `Baseline`, `Current`, 
 ### Config differences
 
 pywrkr warns when the runs differ in `mode`, `connections`, `users`, `pool_size`, `duration`,
-`num_requests`, `rate`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. With `-u`,
-`connections` is the number of users and `pool_size` is `-c`. A field that one file did not record is
-skipped. `--strict-config` turns the warning into exit `1`, even when a rule also
-fired.
+`num_requests`, `rate`, `rate_ramp`, `traffic_profile`, `ramp_up`, `think_time`, `think_time_jitter`,
+`message_interval`, `http2`, `url_host`, `read_body`, `keep_alive`, `threads` or `timeout_sec`. See
+[the `config` block](output.md#the-config-block) for their meaning. With `-u`, `connections` is the
+number of users and `pool_size` is `-c`. A field that one file did not record is skipped.
+`--strict-config` turns the warning into exit `1`, even when a rule also fired.
+
+What is requested is not compared: the path, method, headers, body and the steps of a scenario.
 
 ```text
   WARNING: config differs -- connections: baseline 10 vs current 3
@@ -186,7 +189,8 @@ fired.
 
 ### Missing or invalid baseline
 
-- A file that exists but is not a usable results file exits `64` before any request.
+- A file that exists but is not a usable results file exits `64` before any request. A pipe, such as
+  `<(cmd)`, is read after the run, so an unusable one exits `1`.
 - A missing file, or a glob that matches nothing, is reported after the run and exits `1`
   (`Baseline pattern matched no files: ...`). `--save-baseline` still writes, so a rolling job
   works from its second run.
@@ -236,9 +240,9 @@ pywrkr compare 'baselines/*.json' current.json --fail-on "p95 > +10%"
 - The glob is read before the current run writes anything, so a run is never part of its own
   average.
 - Each value is a mean of the per-run values, percentiles included.
-- The overall error rate gives each measured run equal weight. Runs with zero requests have
-  no measured rate and are excluded. When all runs are empty, the rate is unmeasured.
-- A step's error rate pools total errors over total attempts.
+- `error_rate` is pooled instead, for the run and for each step: total errors over total requests. A
+  run with 1 failed request of 1 and a run with 0 of 99 give 1%, not 50%. Runs without a request do
+  not change it.
 - A step or percentile that only some files have is averaged over those files. The output notes
   steps with fewer runs.
 - Files that disagree on a config field are reported, and fail under `--strict-config`.
@@ -323,7 +327,11 @@ Trimmed output:
 
 Exit codes: `0` passed, `2` a threshold failed, `3` a rule fired or could not be evaluated, `4` the
 results file records a failed metrics export and nothing else failed, `64` a bad command line or
-input. `summary` does not fail a file only because every request in it failed; check the exit code
+input. A results file that pywrkr did not write in this form is bad input: a newer
+`schema_version`, no `total_requests`, or a request, error or byte count that is negative or not a
+whole number. `summary` writes no report and no outputs for it.
+
+`summary` does not fail a file only because every request in it failed; check the exit code
 of the benchmark run as well. It has no `--strict-config`; config differences appear as warnings.
 
 `--github-output` writes `p50`, `p95`, `p99`, `rps`, `error_rate`, `total_requests` and `passed`.
@@ -344,6 +352,8 @@ exit code is `0` when a sustainable user count was found (or the ramp was interr
 none was. The outputs also include `max_sustainable_users`. The latencies, `rps` and `error_rate`
 are those of the step at that count, `total_requests` is the sum over the steps, and `passed` is
 `true` only when a count was found.
+A file with a malformed step, or with a count that does not belong to a step that passed, is refused
+with `64` and nothing is written.
 
 ## Baselines with --url-file
 
@@ -418,7 +428,15 @@ report with `pywrkr summary`, writes the job summary and can comment on the pull
 - run: echo "p95 was ${{ steps.perf.outputs.p95 }}s at ${{ steps.perf.outputs.rps }} req/s"
 ```
 
-The baseline file must exist: `summary` rejects a missing one (verdict `usage-error`).
+The baseline file must exist: `summary` rejects a missing one (verdict `usage-error`). `fail-on` rules
+with an empty `baseline` are rejected in the same way. If an earlier step finds the baseline and there
+may be none yet, leave out the rules too:
+
+```yaml
+    baseline: ${{ steps.find.outputs.path }}
+    fail-on: ${{ steps.find.outputs.path != '' && 'p95 > +10%' || '' }}
+```
+
 `comment-pr` needs the permission `pull-requests: write`.
 
 ### Inputs
@@ -428,8 +446,8 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `url` | `""` | Target URL, starting with `http://`, `https://`, `ws://` or `wss://`. Omit only when `args` supplies the target |
 | `args` | `""` | Other pywrkr options, for example `-c 50 -d 30 --rate 200`. Split with shell-like quoting, never run by a shell |
 | `thresholds` | `""` | Thresholds, one per line |
-| `baseline` | `""` | Results file or glob to compare with. It must not name or match `save-baseline` or `results-file` |
-| `fail-on` | `""` | Regression rules, one per line. A nonblank rule requires a baseline (exit 64 otherwise) |
+| `baseline` | `""` | Results file or glob to compare with. It must not name or match a file that this run writes |
+| `fail-on` | `""` | Regression rules, one per line. Needs `baseline` |
 | `save-baseline` | `""` | Also write this run's results here. Skipped under the [save rules](#when-the-save-is-skipped) |
 | `version` | `latest` | pywrkr version to install (for example `6.0.0`), `latest`, or `local` for the checked-out tree |
 | `comment-pr` | `false` | Post or update the report on the pull request |
@@ -441,6 +459,10 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `summary-file` | `pywrkr-report.md` | Where the markdown report goes |
 | `title` | `pywrkr performance report` | Report heading |
 | `job-summary` | `true` | Append the report to the job summary |
+
+`results-file`, `summary-file`, `html-report`, `save-baseline`, `baseline`, and the same files in
+`args`, must be different files. The step checks this before the benchmark and fails when two are
+the same, also through a symlink or a hard link.
 
 The `version` input picks the pywrkr release, independently of the `uses:` tag. Pin it for
 reproducible runs.

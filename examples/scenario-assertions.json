@@ -1,0 +1,67 @@
+{
+  "name": "Response assertions",
+  "base_url": "https://api.example.com",
+  "think_time": 0.0,
+  "steps": [
+    {
+      "name": "GET /users",
+      "path": "/users",
+      "method": "GET",
+      "assert_status": 200,
+      "think_time": 0.08
+    },
+    {
+      "name": "GET /users/42",
+      "path": "/users/42",
+      "method": "GET",
+      "assert_status": 200,
+      "think_time": 0.21,
+      "assert_body_contains": "id",
+      "assert_json": {
+        "$.id": "*",
+        "$.name": "*"
+      },
+      "assert_header": {
+        "Content-Type": {
+          "regex": "^application/json"
+        }
+      },
+      "assert_max_latency": "500ms"
+    },
+    {
+      "name": "POST /users",
+      "path": "/users",
+      "method": "POST",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "name": "Alice",
+        "email": "alice@example.com"
+      },
+      "assert_status": 201,
+      "think_time": 0.35,
+      "assert_body_regex": "\"(id|status)\"",
+      "assert_max_latency": "1s"
+    },
+    {
+      "name": "PUT /users/42",
+      "path": "/users/42",
+      "method": "PUT",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "name": "Alice Updated"
+      },
+      "assert_status": 200,
+      "think_time": 0.3
+    },
+    {
+      "name": "DELETE /users/42",
+      "path": "/users/42",
+      "method": "DELETE",
+      "assert_status": 204
+    }
+  ]
+}

@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
-from pywrkr.config import parse_extract_spec
+from pywrkr.config import parse_extract_spec, parse_scenario
 from pywrkr.templating import (
     ExtractError,
     TemplateError,
@@ -141,6 +141,27 @@ class TestParseJsonPath(unittest.TestCase):
         for expr in ("$.a[*]", "$.a[1:2]", "$..a", "$.a[", "$.a]"):
             with self.assertRaises(ValueError, msg=expr):
                 parse_json_path(expr)
+
+    def test_dotted_wildcard_rejected(self):
+        for expr in ("$.*", "*", "$.items.*", "$.*.id", "$.items[0].*", "  $.*  "):
+            with self.subTest(expr), self.assertRaisesRegex(ValueError, "wildcard"):
+                parse_json_path(expr)
+
+    def test_a_quoted_star_is_a_key(self):
+        for expr in ('$["*"]', "$['*']", '["*"]'):
+            self.assertEqual(parse_json_path(expr), ("*",))
+        self.assertEqual(resolve_json_path({"a": {"*": 1}}, parse_json_path('$.a["*"]')), 1)
+        # Part of a longer name, a star is an ordinary character.
+        self.assertEqual(parse_json_path("$.a*b"), ("a*b",))
+
+    def test_a_scenario_with_a_wildcard_does_not_load(self):
+        for rule in (
+            {"assert_json": {"$.items.*": 1}},
+            {"extract": {"v": {"json": "$.*"}}},
+        ):
+            with self.subTest(rule), self.assertRaisesRegex(ValueError, "wildcard"):
+                parse_scenario({"steps": [{"path": "/", **rule}]})
+        parse_scenario({"steps": [{"path": "/", "assert_json": {'$["*"]': 1}}]})
 
 
 class TestResolveJsonPath(unittest.TestCase):
@@ -467,7 +488,7 @@ class TestScenarioLoadingWithExtract(unittest.TestCase):
             self._load(
                 {"steps": [{"path": "/"}, {"path": "/x", "extract": {"t": {"regex": "no-group"}}}]}
             )
-        self.assertIn("Step 1", str(ctx.exception))
+        self.assertIn("Scenario step 2", str(ctx.exception))
 
 
 # ---------------------------------------------------------------------------

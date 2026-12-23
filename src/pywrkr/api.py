@@ -24,7 +24,6 @@ import copy
 import dataclasses
 import json
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -41,6 +40,7 @@ from pywrkr.config import (
     check_basic_auth,
     check_scenario_steps,
     check_verbosity,
+    error_percentage,
     validate_target_url,
 )
 from pywrkr.exit_codes import (
@@ -52,10 +52,16 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import validate_unique_capacity
 from pywrkr.reporting import (
+    RunStatistics,
     build_results_dict,
     evaluate_thresholds,
     parse_threshold,
     started_at_now,
+)
+from pywrkr.run_checks import (
+    check_export_options,
+    check_load_options,
+    check_step_thresholds,
 )
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
@@ -202,8 +208,7 @@ class Result:
     @property
     def error_rate(self) -> float:
         """Errors as a percentage of requests."""
-        total = self.total_requests
-        return (self.total_errors / total * 100) if total else 0.0
+        return error_percentage(self.total_errors, self.total_requests)
 
     @property
     def total_bytes(self) -> int:
@@ -327,58 +332,16 @@ class Result:
 
 def _coerce_thresholds(raw: "Iterable[str | Threshold] | None") -> list[Threshold]:
     """Accept threshold expressions as strings or already-parsed objects."""
+    if isinstance(raw, (str, Threshold)):
+        raise TypeError(f"thresholds must be a list, got {raw!r}")
     parsed: list[Threshold] = []
     for item in raw or ():
-        parsed.append(item if isinstance(item, Threshold) else parse_threshold(item))
+        if isinstance(item, str):
+            item = parse_threshold(item)
+        elif not isinstance(item, Threshold):
+            raise TypeError(f"A threshold must be a string or a Threshold, got {item!r}")
+        parsed.append(item)
     return parsed
-
-
-def _check_load_options(config: BenchmarkConfig) -> None:
-    """Refuse load settings that cannot work, by the rules the CLI applies.
-
-    Without this, ``duration=0`` never ends, ``threads=0`` divides by zero and
-    ``connections=0`` returns an empty run that counts as passed.
-
-    Raises:
-        ValueError: A value is out of range, or nothing ends the run.
-    """
-    for name in ("connections", "threads", "users", "num_requests"):
-        value = getattr(config, name)
-        if value is not None and not 1 <= value < math.inf:
-            raise ValueError(f"{name} must be finite and at least 1, got {value}")
-    for name in ("duration", "timeout_sec", "rate", "rate_ramp", "export_interval"):
-        value = getattr(config, name)
-        if value is not None and not 0 < value < math.inf:
-            raise ValueError(f"{name} must be finite and greater than 0, got {value}")
-    for name in ("ramp_up", "think_time"):
-        value = getattr(config, name)
-        if not 0 <= value < math.inf:
-            raise ValueError(f"{name} must be finite and >= 0, got {value}")
-    if config.fail_on_rate is not None:
-        if config.rate is None:
-            raise ValueError("fail_on_rate requires rate")
-        if not 0 < config.fail_on_rate <= 100:
-            raise ValueError(f"fail_on_rate must be in (0, 100], got {config.fail_on_rate}")
-    if config.rate_ramp is not None:
-        if config.rate is None:
-            raise ValueError("rate_ramp requires rate")
-        if config.duration is None:
-            raise ValueError("rate_ramp requires duration")
-    if config.traffic_profile is not None:
-        if config.rate is None:
-            raise ValueError("traffic_profile requires rate")
-        if config.duration is None:
-            raise ValueError("traffic_profile requires duration")
-        if config.rate_ramp is not None:
-            raise ValueError("traffic_profile cannot be combined with rate_ramp")
-    if not 0.0 <= config.think_time_jitter <= 1.0:
-        raise ValueError(
-            f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
-        )
-    if config.users is not None and config.num_requests is not None:
-        raise ValueError("users cannot be combined with num_requests")
-    if config.duration is None and config.num_requests is None and config.users is None:
-        raise ValueError("Set duration or num_requests: nothing would end the run")
 
 
 def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> BenchmarkConfig:
@@ -396,8 +359,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             # Untouched default: the environment applies, as for a bare URL.
             # An explicitly set ssl_config is used as given.
             config.ssl_config = SSLConfig.from_env()
-        if thresholds:
-            config.thresholds = thresholds
+        # Strings in the Config are parsed as well: without this the run would
+        # end in an AttributeError and lose the result. The caller's list is kept.
+        config.thresholds = thresholds or _coerce_thresholds(config.thresholds)
     else:
         if not isinstance(target, str):
             raise TypeError("The first argument must be a target URL or a pywrkr.Config")
@@ -428,7 +392,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
-    _check_load_options(config)
+    check_load_options(config)
+    check_export_options(config)
+    check_step_thresholds(config)
     if config.scenario is not None and config.scenario.data:
         validate_unique_capacity(
             config.scenario.data,
@@ -468,8 +434,8 @@ async def arun(
         on_tick: Called about once a second with a :class:`LiveStats` snapshot.
             An exception from it is logged and the run continues.
         **kwargs: Any :class:`Config` field, when *target* is a URL.
-            ``thresholds`` also accepts expression strings such as
-            ``"p95 < 300ms"``.
+            ``thresholds``, here or in the :class:`Config`, also accepts
+            expression strings such as ``"p95 < 300ms"``.
 
     Returns:
         A :class:`Result` whose ``to_dict()`` matches the CLI's JSON output.
@@ -477,8 +443,9 @@ async def arun(
     Raises:
         TypeError: The target or an option is not usable.
         ValueError: The target URL is not usable (blank, a scheme other than
-            http or https, no host, or a port outside 1-65535), or a load
-            option is out of range (for example ``duration=0``).
+            http or https, no host, or a port outside 1-65535), an option is
+            out of range (for example ``duration=0``) or lacks another one that
+            it needs, or a metrics endpoint is not usable.
         InsecureCredentialsError: Credentials (basic auth, cookies, credential
             headers, URL userinfo) would go to an https target without
             verification. Verify (``PYWRKR_SSL_VERIFY=1`` is read when no
@@ -553,7 +520,8 @@ def build_result(
     want the typed result object.
     """
     concurrency = connections if connections is not None else (config.users or config.connections)
-    evaluated = evaluate_thresholds(config.thresholds, stats, duration)
+    measured = RunStatistics(stats, duration)
+    evaluated = evaluate_thresholds(config.thresholds, stats, duration, measured)
     data = build_results_dict(
         stats,
         duration,
@@ -562,6 +530,7 @@ def build_result(
         started_at=started_at,
         export_errors=export_errors,
         threshold_results=evaluated,
+        measured=measured,
     )
     verdicts = tuple(
         ThresholdVerdict(

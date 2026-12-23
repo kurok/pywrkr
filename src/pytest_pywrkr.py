@@ -169,6 +169,8 @@ class PywrkrPlugin:
     def __init__(self, config: pytest.Config) -> None:
         self.config = config
         self.records: list[BenchRecord] = []
+        #: The summary lines of an xdist worker, which has no terminal.
+        self.worker_lines: list[str] = []
 
     # -- collection --------------------------------------------------------
 
@@ -186,11 +188,23 @@ class PywrkrPlugin:
 
     # -- reporting ---------------------------------------------------------
 
+    def pytest_sessionfinish(self) -> None:
+        """In an xdist worker (``-n 1``), hand the summary to the main process."""
+        output = getattr(self.config, "workeroutput", None)
+        if output is not None and self.records:
+            output["pywrkr_summary"] = format_summary(self.records)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: Any) -> None:
+        """An xdist worker has ended: take its summary."""
+        self.worker_lines += (getattr(node, "workeroutput", None) or {}).get("pywrkr_summary", [])
+
     def pytest_terminal_summary(self, terminalreporter) -> None:
-        if not self.records:
+        lines = format_summary(self.records) if self.records else self.worker_lines
+        if not lines:
             return
         terminalreporter.write_sep("=", "pywrkr benchmarks")
-        for line in format_summary(self.records):
+        for line in lines:
             terminalreporter.write_line(line)
 
 
@@ -222,14 +236,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def xdist_worker_count(config: pytest.Config) -> int:
     """How many xdist workers this session will use, 0 when xdist is not in play.
 
-    Read defensively: xdist may not be installed, and the option is spelled
-    differently on the controller (``numprocesses``) than on a worker (which
-    carries ``workerinput`` instead).
+    Read defensively: xdist may not be installed. The controller and its workers
+    must agree on the number: when only a worker refuses to start, xdist replaces
+    it with another one that refuses too, without end (#681).
     """
     if hasattr(config, "workerinput"):
-        # xdist sends the actual pool size to each worker. Stay conservative
-        # with older versions that omit the count.
         return config.workerinput.get("workercount", 2)
+    # xdist turns -n and --maxprocesses into --tx, which can also be given directly.
+    specs = config.getoption("tx", default=None)
+    if specs and config.getoption("dist", default="no") != "no":
+        counts = [re.match(r"(\d+)\*", spec) for spec in specs]
+        return sum(int(count[1]) if count else 1 for count in counts)
     count = config.getoption("numprocesses", default=None)
     if count in (None, 0, "0", "no"):
         return 0
@@ -246,7 +263,8 @@ def pytest_configure(config: pytest.Config) -> None:
         # every number produced would be wrong in a way nothing downstream
         # could detect. Refusing is the only honest option.
         raise pytest.UsageError(
-            "pywrkr: --pywrkr-run cannot be combined with pytest-xdist. Benchmarks "
+            "pywrkr: --pywrkr-run cannot be combined with pytest-xdist workers that run "
+            "in parallel. Benchmarks "
             "running in parallel contend for CPU and for the target, so the numbers "
             "they report are not the load they think they applied. Run the "
             "benchmarks in their own non-parallel invocation, e.g. "

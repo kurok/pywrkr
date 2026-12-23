@@ -43,8 +43,7 @@ steps:
 - YAML needs the `yaml` extra: `pip install "pywrkr[yaml]"`.
 - A file that cannot be parsed or does not validate stops the run before any request, with exit
   code 64 (see [exit codes](cli-reference.md#exit-codes)).
-- Most validation messages number steps from 0 (`Step 0` is the first step). Path and URL messages
-  number them from 1.
+- Validation messages number the steps from 1, as the report does.
 
 **Unknown keys are ignored without a message.** A misspelled key such as `asert_status` or
 `thinktime` does nothing. Check the spelling when a setting seems to have no effect.
@@ -69,8 +68,8 @@ steps:
 | `path` | required unless `ws` | Path, query and fragment to request. |
 | `method` | `GET` | HTTP method. |
 | `headers` | none | Object of header names and values (strings). |
-| `body` | none | String, object or array. |
-| `name` | `Step N: METHOD /path` | Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
+| `body` | none | String, object or array of JSON values. |
+| `name` | `Step N: METHOD /path` | String. Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
 | `think_time` | scenario value | Pause after this step, in seconds (a number, 0 or more). |
 | `extract` | none | [Extraction rules](#extraction-and-correlation). |
 | `assert_status`, `assert_body_contains`, `assert_body_regex`, `assert_json`, `assert_header`, `assert_max_latency` | none | [Assertions](#assertions). |
@@ -81,6 +80,10 @@ Give each step a unique `name`. Two steps with the same name share one row in th
 A `body` that is an object or array is sent as JSON, with `Content-Type: application/json` added.
 A content type that you set yourself, in any casing, is kept. A string `body` is sent as written,
 so set `Content-Type` yourself.
+
+In YAML, put quotes around a name that looks like a number (`"404"`) and around a date in a `body`
+(`arrival: "2026-12-22"`). Without quotes YAML makes them a number and a date, and pywrkr exits with
+code 64 before the first request.
 
 ## How a run works
 
@@ -242,7 +245,7 @@ Extraction also runs on responses with an error status.
 
 `$.a.b[0].c`, `$["quoted key"]` and negative indices are supported. `$` selects the whole document.
 The leading `$.` may be omitted. Wildcards, slices, filters and recursive descent are not supported
-and are rejected when the file loads.
+and are rejected when the file loads. For a key with the name `*`, write `$["*"]`.
 
 ### Variable scope
 
@@ -348,7 +351,8 @@ split into separate slices, one per worker.
 
 - A file ending in `.json` must hold a list of flat objects, all with the same fields.
 - Any other file is read as CSV with a header row. Blank lines are skipped. Quoted values may span
-  lines. Every row needs as many values as the header.
+  lines, and a quote inside one is written as `""`. Every row needs as many values as the header. A
+  quoted value that is not closed, or has text after its closing quote, is an error (exit code 64).
 - All values are strings. JSON values keep their JSON spelling.
 - A column name with a space, `.`, `{`, `}`, `(` or `)` cannot be referenced.
 - A relative `file` is resolved from the scenario file's directory.
@@ -362,9 +366,8 @@ pywrkr http://localhost:8080/ --scenario flow.yaml --data users=users.csv --data
 
 `--data NAME=FILE` adds a data set or replaces one of the same name. The path is relative to the
 current directory. Its strategy is `loop` unless you also pass `--data-strategy NAME=...`, even if
-the replaced set declared another one. The replaced file is never opened.
-`--data-strategy` alone changes the strategy of a set the
-file declares.
+the replaced set declared another one. The replaced file is not opened, so it does not have to exist.
+`--data-strategy` alone changes the strategy of a set the file declares.
 
 A placeholder for a data set that neither the file nor `--data` declares, or for a column that a
 declared set does not have, is reported before the run. With `on_template_error: keep_literal` an
@@ -445,7 +448,8 @@ The report shows each step separately, because a combined percentile mixes fast 
 `requests_per_sec`, `error_rate` (percent), `min`, `max`, `mean`, `median`, `stdev`, `p50`, `p75`,
 `p90`, `p95`, `p99` (seconds), plus `p99.9` and `p99.99` with 1,000 and 10,000 samples. A step that
 never got a response has no latency fields. The HTML report has a table too, and distributed runs
-merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`. In a long
+merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`,
+with all their requests, errors and latencies. In a long
 run the percentiles of a step are estimates from 10,000 to 80,000 samples; the other values cover
 every request.
 

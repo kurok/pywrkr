@@ -3,7 +3,7 @@
   "steps": [
     {
       "name": "listWidgets",
-      "path": "/widgets?limit=25&cursor=${cursor}",
+      "path": "/v1/widgets?limit=25&cursor=${cursor}",
       "method": "GET",
       "headers": {
         "Authorization": "Bearer ${token}"
@@ -12,10 +12,11 @@
     },
     {
       "name": "createWidget",
-      "path": "/widgets",
+      "path": "/v1/widgets",
       "method": "POST",
       "headers": {
-        "Authorization": "Bearer ${token}"
+        "Authorization": "Bearer ${token}",
+        "Content-Type": "application/json"
       },
       "body": {
         "sku": "ABC-123",
@@ -27,7 +28,7 @@
     },
     {
       "name": "getWidget",
-      "path": "/widgets/${widgetId}",
+      "path": "/v1/widgets/${widgetId}",
       "method": "GET",
       "headers": {
         "Authorization": "Bearer ${token}"
@@ -35,5 +36,5 @@
       "assert_status": 200
     }
   ],
-  "base_url": "https://api.example.com/v1"
+  "base_url": "https://api.example.com"
 }

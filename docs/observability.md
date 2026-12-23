@@ -176,11 +176,16 @@ In a snapshot:
 
 - `requests_total` and `errors_total` are cumulative.
 - `requests_per_sec` and all latency values describe the interval only.
+- Latency includes requests that failed or timed out, as in the end-of-run export.
 - `duration_sec` is the time since the start.
 - `transfer_bytes_per_sec` is always `0`. Only the end-of-run export carries it.
 - Latency metrics are absent if no request finished in the interval.
 
 Ctrl-C or SIGTERM still sends the closing snapshot and the end-of-run export.
+
+An interval keeps a random sample of at most 10,000 latencies, so that a snapshot does not hold up the
+load at a high request rate. Its percentiles and median come from that sample. Minimum, maximum, mean
+and standard deviation cover every request.
 
 A slow collector does not slow the load. Sending runs apart from sampling, with a queue of 8
 snapshots. When the queue is full, new snapshots are dropped and counted. At the end pywrkr prints
@@ -215,8 +220,9 @@ the workers.
 - With `--export-interval`, the master asks the workers for progress and streams a cluster-wide
   snapshot on its own clock. The workers need no extra option.
 - Totals are the sum of each worker's latest report, so they never go down.
-- Percentiles come from the pooled samples of the workers (at most 1,000 per worker per report),
-  not from averaged percentiles.
+- Percentiles, mean, median and standard deviation come from the pooled samples of the workers (at
+  most 1,000 per worker per report), not from averaged percentiles. Each worker counts by its number
+  of requests in the interval, as in the final report. Minimum and maximum are exact.
 - A worker with no report for three intervals is left out of the current window, with a warning.
   Its earlier requests stay in the totals.
 - `workers_reporting` is a label, so a change in its value starts a new series.

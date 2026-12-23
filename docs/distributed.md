@@ -32,7 +32,8 @@ pywrkr --worker 127.0.0.1:9220     # run this twice, in two other terminals
 ```
 
 `-v` on the master applies to the workers too, so `-v 3` and `-v 4` print request lines on each
-worker's stderr.
+worker's stderr. A worker takes no option but `--worker-secret`: everything else comes from the
+master.
 
 The master and the workers print warnings and errors only. A worker that succeeds prints nothing.
 The master prints the merged report when the run ends.
@@ -119,7 +120,8 @@ To refuse non-public targets, set `PYWRKR_DENY_PRIVATE_TARGETS` on the worker. S
 ## Results
 
 The master pools the latency samples of all workers, weighted by the requests of each worker, and
-computes percentiles from them. Min, max, mean, stdev and connection counts cover every request. The
+computes percentiles from them. Virtual users (`-u`) and connections (`-c`) are the sums over the
+workers that reported. Min, max, mean, stdev and connection counts cover every request. The
 duration is the longest duration that a worker measured, and requests per second is total requests
 divided by it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`, `--csv` and
 `--html-report` apply to the merged result on the master.
@@ -172,10 +174,16 @@ for. The master still prints the merged report, and exits 1. `--allow-partial` a
 `workers_reported` and `workers_expected` tags identify a partial run in both cases.
 
 A worker is missing when it refused the run, sent something invalid, lost its connection or did not
-answer in time. The master waits for results for three times `-d` plus 120 seconds, or 600 seconds
-for a run without `-d`.
+answer in time. The master waits for results for three times `-d` plus 120 seconds. A run without `-d`
+has no such limit, because its length is not known: the master waits for every worker that is still
+connected. Press Ctrl-C to stop such a run and get the results so far.
 
-If not all workers connect within `--worker-wait-timeout`, no load runs and the master exits 1.
+If not all workers connect within `--worker-wait-timeout`, no load runs and the master exits 1. A
+worker that disconnects during this wait gives its place back, with a warning, so a restarted worker
+can connect. The run starts only when all workers are connected.
+
+When the host of a worker loses its power or its network, the connection is not closed. The master
+then notices the loss after about two minutes without an answer from that host.
 
 ## Exit codes
 

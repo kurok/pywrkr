@@ -93,7 +93,7 @@ class TestSingleUrlExitCode(unittest.IsolatedAsyncioTestCase):
         config = BenchmarkConfig(
             url=closed_port_url(), num_requests=3, connections=1, duration=None, _quiet=True
         )
-        with patch("pywrkr.workers.run_baseline_gate", return_value=3):
+        with patch("pywrkr.run_lifecycle.run_baseline_gate", return_value=3):
             _, code = await run_benchmark(config)
         self.assertEqual(code, 3)
 

@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 
 from pywrkr.config import BenchmarkConfig, WorkerStats
 
+#: The methods a URL file can name. The reader refuses any other word before a
+#: URL, so the importers must not write one.
 HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 
 

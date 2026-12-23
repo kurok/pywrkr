@@ -74,7 +74,7 @@ any logging setup Python writes them to stderr.
 | `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
 | `tags` | `{}` | Metadata added to results |
 | `otel_endpoint`, `prom_remote_write`, `export_interval` | `None` | Metric export, see [observability.md](observability.md) |
-| `thresholds` | `[]` | See [thresholds](ci.md#thresholds). `run()` also accepts strings |
+| `thresholds` | `[]` | A list, see [thresholds](ci.md#thresholds). Strings such as `"p95 < 300ms"` work in a `Config` and as a keyword of `run()` |
 | `verbosity` | `0` | 0 to 4 |
 
 The remaining fields belong to the CLI's output and baseline handling: `json_output`,
@@ -92,7 +92,9 @@ Notes:
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
   before the run, by the same rules as on the command line. So does an option without the one it
-  needs, such as `rate_ramp` or `fail_on_rate` without `rate`.
+  needs, such as `rate_ramp` or `fail_on_rate` without `rate`, `users` with `duration=None`, or
+  `export_interval` without an endpoint. `ramp_up` must be shorter than `duration`,
+  `export_interval` must be at least 1 second, and a metrics endpoint must be a usable URL.
 
 Scenarios need a `Config` or the `scenario` keyword:
 
@@ -295,9 +297,9 @@ test_down                  3,940    1,968.0     2.50ms     2.76ms     2.99ms  10
 
 ### pytest-xdist
 
-`--pywrkr-run` with more than one xdist worker (`-n 2`, `-n auto`) is a usage error. Parallel
-benchmarks compete for CPU and load the target together, so their numbers are wrong. Run them
-separately:
+`--pywrkr-run` with more than one xdist worker (`-n 2`, `-n auto`, `--tx '2*popen'`) is a usage
+error. `-n 0` and `-n 1` work. Parallel benchmarks compete for CPU and load the target together, so
+their numbers are wrong. Run them separately:
 
 ```bash
 pytest -n auto -m "not pywrkr"                # fast tests in parallel

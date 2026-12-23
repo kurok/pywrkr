@@ -4,32 +4,21 @@
   "think_time": 0.0,
   "steps": [
     {
-      "name": "GET /users",
+      "name": "Step 1: GET /users",
       "path": "/users",
       "method": "GET",
       "assert_status": 200,
       "think_time": 0.08
     },
     {
-      "name": "GET /users/42",
+      "name": "Step 2: GET /users/42",
       "path": "/users/42",
       "method": "GET",
       "assert_status": 200,
-      "think_time": 0.21,
-      "assert_body_contains": "id",
-      "assert_json": {
-        "$.id": "*",
-        "$.name": "*"
-      },
-      "assert_header": {
-        "Content-Type": {
-          "regex": "^application/json"
-        }
-      },
-      "assert_max_latency": "500ms"
+      "think_time": 0.21
     },
     {
-      "name": "POST /users",
+      "name": "Step 3: POST /users",
       "path": "/users",
       "method": "POST",
       "headers": {
@@ -40,26 +29,17 @@
         "email": "alice@example.com"
       },
       "assert_status": 201,
-      "think_time": 0.35,
-      "assert_body_regex": "\"(id|status)\"",
-      "assert_max_latency": "1s"
+      "think_time": 0.45
     },
     {
-      "name": "GET /styles/main.css",
-      "path": "/styles/main.css",
-      "method": "GET",
-      "assert_status": 200,
-      "think_time": 0.05
-    },
-    {
-      "name": "GET /logo.png",
+      "name": "Step 4: GET /logo.png",
       "path": "/logo.png",
       "method": "GET",
       "assert_status": 200,
       "think_time": 0.87
     },
     {
-      "name": "PUT /users/42",
+      "name": "Step 5: PUT /users/42",
       "path": "/users/42",
       "method": "PUT",
       "headers": {
@@ -72,7 +52,7 @@
       "think_time": 0.3
     },
     {
-      "name": "DELETE /users/42",
+      "name": "Step 6: DELETE /users/42",
       "path": "/users/42",
       "method": "DELETE",
       "assert_status": 204

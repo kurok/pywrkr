@@ -125,7 +125,7 @@ class TestValidateParameters(unittest.TestCase):
             "USERS": ["10\nmax_workers_per_region = 1000", "10\n", "-1", "1e3", ""],
             "MASTER_CPU": ["1024\n worker_count = 40", "1000", "1024 }"],
             "TEST_DURATION": ["301", "0", "60.5"],
-            "WORKER_COUNT_PER_REGION": ["11", "0"],
+            "WORKER_COUNT_PER_REGION": ["5", "10", "11", "0"],
             "CONNECTIONS": ["0"],
             "THRESHOLDS": ["-x", "p95 < 500ms,--fail", "p95 < 1\nx"],
             "SCENARIO_FILE": ["/scenarios/../etc/passwd", "scenarios/a.json", "/etc/passwd"],
@@ -150,6 +150,31 @@ class TestValidateParameters(unittest.TestCase):
                     self.assertEqual(status, 1, err)
                     self.assertIn(f"{name}:", err)
 
+    def test_the_worker_limit_is_the_one_of_terraform(self):
+        module = _load_script()
+        assert module is not None
+        zones = re.search(r"az_count:\s+(\d+),", _JENKINSFILE.read_text())
+        per_zone = re.search(
+            r"config\.worker_count <= config\.az_count \* (\d+)", _VARIABLES.read_text()
+        )
+        assert zones and per_zone
+        self.assertEqual(module._MAX_WORKERS, int(zones[1]) * int(per_zone[1]))
+
+    def test_a_size_that_fargate_does_not_have_is_refused(self):
+        for role in ("MASTER", "WORKER"):
+            for cpu, memory, limits in (
+                ("4096", "512", "8192 to 30720 in steps of 1024"),
+                ("1024", "2049", "2048 to 8192 in steps of 1024"),
+                ("8192", "18432", "16384 to 61440 in steps of 4096"),
+                ("256", "3072", "512, 1024 or 2048"),
+            ):
+                with self.subTest(role=role, cpu=cpu, memory=memory):
+                    status, err = _run(**{f"{role}_CPU": cpu, f"{role}_MEMORY": memory})
+                    self.assertEqual(status, 1)
+                    self.assertEqual(
+                        err.strip(), f"{role}_MEMORY: must be {limits} for this {role}_CPU"
+                    )
+
     def test_production_gate_compares_the_host(self):
         for url in ("https://shop10.com/", "https://victim.test/?x=example.com"):
             with self.subTest(url=url, confirm="no"):
@@ -167,7 +192,9 @@ class TestValidateParameters(unittest.TestCase):
             {"THRESHOLDS": "step:Step 1: GET /x:p95 < 500ms"},
             {"THRESHOLDS": ""},
             {"OTEL_ENDPOINT": "https://otel.example.org:4318"},
-            {"MASTER_CPU": "16384", "TEST_DURATION": "300", "WORKER_COUNT_PER_REGION": "10"},
+            {"TEST_DURATION": "300", "WORKER_COUNT_PER_REGION": "4"},
+            {"MASTER_CPU": "16384", "MASTER_MEMORY": "122880"},
+            {"WORKER_CPU": "256", "WORKER_MEMORY": "512"},
             {"TARGET_URL": "http://svc.internal/", "INTERNAL_TARGET_HOSTS": "svc.internal"},
         ):
             with self.subTest(overrides=overrides):

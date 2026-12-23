@@ -5,7 +5,8 @@ chooses where it leads. Both libraries repeat custom headers to a new host:
 aiohttp drops only ``Authorization``, ``Cookie`` and ``Proxy-Authorization``,
 httpx only ``Authorization`` and ``Cookie``. The hooks here run before every hop
 and, once a hop leaves the scheme, host or port of the first request, remove the
-caller's headers for the rest of the chain. Cookies are left to the library.
+caller's headers for the rest of the chain. Cookies are left to aiohttp; for httpx,
+:func:`httpx_cookie_hook` does what aiohttp does.
 
 Each redirect that leaves the origin this way is counted in
 ``WorkerStats.redirect_headers_withheld``, so the report can say so.
@@ -53,6 +54,9 @@ _AIOHTTP_DEFAULTS = {
 #: Key of the chain in an httpx request's extensions, which redirects carry over.
 HTTPX_CHAIN = "pywrkr_redirect_chain"
 
+#: Key of the caller's own ``Cookie`` header there.
+HTTPX_COOKIE = "pywrkr_cookie"
+
 
 class RedirectChain:
     """One request and the redirects it leads to."""
@@ -65,6 +69,11 @@ class RedirectChain:
         self._origin: "tuple | None" = None
         self._left = False
         self._authorization: "str | None" = None
+
+    @property
+    def left_origin(self) -> bool:
+        """True once a redirect has left the origin of the first request."""
+        return self._left
 
     def apply(
         self,
@@ -158,3 +167,28 @@ def httpx_redirect_hook(defaults: Mapping[str, str]):
             chain.apply((url.scheme, url.raw_host, url.port), request.headers, defaults)
 
     return hook
+
+
+async def httpx_cookie_hook(request) -> None:
+    """An httpx ``request`` event hook that sends the caller's cookies next to the jar's.
+
+    httpx leaves its cookie store out of a request that has a ``Cookie`` header,
+    and drops that header at a redirect (#666). So the header travels in the
+    extensions, and *request* holds only the cookies of the store. As on aiohttp,
+    the store wins for a name in both, and a redirect to another origin gets only
+    the store's cookies. Must run after :func:`httpx_redirect_hook`.
+    """
+    own = request.extensions.get(HTTPX_COOKIE)
+    chain = request.extensions.get(HTTPX_CHAIN)
+    if own is None or (chain is not None and chain.left_origin):
+        return
+    stored = request.headers.get("Cookie")
+    if stored:
+        names = {_cookie_name(pair) for pair in stored.split(";")}
+        kept = [pair.strip() for pair in own.split(";") if _cookie_name(pair) not in names]
+        own = "; ".join([*filter(None, kept), stored])
+    request.headers["Cookie"] = own
+
+
+def _cookie_name(pair: str) -> str:
+    return pair.partition("=")[0].strip()

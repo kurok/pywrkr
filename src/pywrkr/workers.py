@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import ipaddress
 import json
 import logging
@@ -26,10 +27,11 @@ from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend, header_value
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
-    _MAX_STEP_NAMES,
+    _MAX_STEP_NAMES,  # noqa: F401 -- still importable from here
     ActiveUsers,
     AutofindConfig,
     BenchmarkConfig,
+    DeclaredLengths,
     Interrupt,
     RequestCounter,
     StepResult,
@@ -38,19 +40,13 @@ from pywrkr.config import (
     _relay_interrupt,
     count_content_encoding,
     default_step_name,
+    error_percentage,
     fit_rps_per_second,
     is_same_origin_path,
     loggable_url,
     merge_stats,
     normalize_content_encoding,
     rps_slot_duration,
-)
-from pywrkr.exit_codes import (
-    EXIT_EXPORT_FAILED,
-    EXIT_FAILED,
-    EXIT_INTERRUPTED,
-    EXIT_THRESHOLD,
-    combine_exit_codes,
 )
 from pywrkr.feeders import DataRuntime
 from pywrkr.reporting import (
@@ -61,21 +57,18 @@ from pywrkr.reporting import (
     _redact_urls,
     _url_host,
     aggregate_breakdowns,
-    all_requests_failed,
     compute_percentiles,
-    describe_session_mode,
-    evaluate_thresholds,
     format_bytes,
     format_duration,
     output_write_message,
-    preload_baseline,
     print_autofind_summary,
-    print_results,
-    print_threshold_results,
-    rate_verdict,
-    run_baseline_gate,
-    run_observability_exports,
     started_at_now,
+)
+from pywrkr.run_lifecycle import (
+    finish_run,
+    log_run_settings,
+    report_crashes,
+    run_with_own_interrupt,
 )
 from pywrkr.status_keys import status_code_key, status_code_name, status_label
 from pywrkr.streaming import Snapshot, StreamingExporter
@@ -228,40 +221,24 @@ def _normalize_config_duration(config: BenchmarkConfig) -> float | None:
 
 
 def _record_step_latency(stats: WorkerStats, step_name: str, latency: float) -> None:
-    """Record a latency sample for a named step, with bounded keys.
-
-    If the number of unique step names exceeds ``_MAX_STEP_NAMES``, new
-    step names are folded into a catch-all ``[other steps]`` bucket to
-    prevent unbounded memory growth from dynamic step names.
-    """
-    if step_name in stats.step_latencies:
-        stats.step_latencies[step_name].append(latency)
-    elif len(stats.step_latencies) < _MAX_STEP_NAMES:
-        stats.step_latencies[step_name].append(latency)
-    else:
-        stats.step_latencies["[other steps]"].append(latency)
+    """Record a latency sample for a named step (see :meth:`WorkerStats.step_key`)."""
+    stats.step_latencies[stats.step_key(step_name)].append(latency)
 
 
 def _record_step_request(stats: WorkerStats, step_name: str) -> None:
-    """Count one attempt at a named step, obeying the same key cap.
+    """Count one attempt at a named step.
 
     Called wherever ``total_requests`` is incremented for a step, so the step's
     error rate and request rate are taken over attempts: HTTP errors already
     have a latency sample, while a WebSocket failure, a header-injection error
     and a template error have none.
     """
-    if step_name in stats.step_requests or len(stats.step_requests) < _MAX_STEP_NAMES:
-        stats.step_requests[step_name] += 1
-    else:
-        stats.step_requests["[other steps]"] += 1
+    stats.step_requests[stats.step_key(step_name)] += 1
 
 
 def _record_step_error(stats: WorkerStats, step_name: str) -> None:
-    """Attribute one error to a named step, obeying the same key cap."""
-    if step_name in stats.step_errors or len(stats.step_errors) < _MAX_STEP_NAMES:
-        stats.step_errors[step_name] += 1
-    else:
-        stats.step_errors["[other steps]"] += 1
+    """Attribute one error to a named step."""
+    stats.step_errors[stats.step_key(step_name)] += 1
 
 
 def _record_extract_failures(
@@ -303,6 +280,10 @@ def _record_extract_failures(
 # ---------------------------------------------------------------------------
 
 
+#: Latencies that a refresh of the dashboard looks at, whatever the length of the run.
+_LIVE_SAMPLES = 5_000
+
+
 class LiveDashboard:
     """Real-time terminal dashboard using rich library."""
 
@@ -322,15 +303,28 @@ class LiveDashboard:
         # it conveys relative load instead of always rendering full.
         self._peak_rps = 0.0
 
+    @classmethod
+    def warm_up(cls, config: BenchmarkConfig) -> None:
+        """Import rich and draw one panel, so that the first refresh does not stop the load.
+
+        Call it before the clock of the run starts.
+        """
+        if not config.live_dashboard or not RICH_AVAILABLE or config._quiet:
+            return
+        from rich.console import Console
+        from rich.live import Live  # noqa: F401 -- loaded here for run()
+
+        panel = cls([WorkerStats()], config, time.monotonic())._build_display()
+        Console(file=io.StringIO()).print(panel)
+
     def _build_display(
         self,
         pct_pairs: "list[tuple[int, float]] | None" = None,
     ) -> "Panel":  # noqa: F821
         """Build the rich Panel for the current dashboard state.
 
-        ``pct_pairs`` is a pre-computed list of (percentile, value) tuples
-        produced by ``compute_percentiles``.  Callers that run the sort in an
-        executor pass the result here; passing ``None`` renders a placeholder.
+        ``pct_pairs`` is a list of (percentile, value) tuples produced by
+        ``compute_percentiles``; ``None`` renders a placeholder.
         """
         from rich.markup import escape
         from rich.panel import Panel
@@ -342,7 +336,7 @@ class LiveDashboard:
         rps = total_req / elapsed if elapsed > 0 else 0.0
         total_bytes = sum(ws.total_bytes for ws in self.all_stats)
         transfer_rate = total_bytes / elapsed if elapsed > 0 else 0.0
-        error_rate = (total_err / total_req * 100) if total_req > 0 else 0.0
+        error_rate = error_percentage(total_err, total_req)
 
         status_codes: dict[int, int] = {}
         for ws in self.all_stats:
@@ -415,15 +409,24 @@ class LiveDashboard:
         return Panel(table, title="pywrkr Live Dashboard", border_style="green")
 
     def _sample_percentiles(self) -> "list[tuple[int, float]] | None":
-        """Gather all latency samples and compute percentiles.
+        """Percentiles of the latencies so far, from a bounded random sample.
 
-        Intentionally a plain (non-async) method so it can be dispatched to a
-        thread-pool executor, keeping the sort off the asyncio event loop.
+        Sorting every latency of the run would stop the load, from a thread too:
+        ``list.sort()`` holds the interpreter lock until it is done (#712). Each
+        connection gives a share in proportion to its requests. The final report
+        does not use this sample.
         """
-        all_latencies: list[float] = []
+        total = sum(ws.latencies.total_seen for ws in self.all_stats)
+        sample: list[float] = []
         for ws in self.all_stats:
-            all_latencies.extend(ws.latencies)
-        return compute_percentiles(all_latencies) if all_latencies else None
+            if total <= _LIVE_SAMPLES:
+                sample += ws.latencies
+            elif ws.latencies:
+                # Rounded up or down at random, so that connections with less
+                # than one value to give are still represented.
+                share = int(_LIVE_SAMPLES * ws.latencies.total_seen / total + random.random())
+                sample += random.choices(ws.latencies, k=share)
+        return compute_percentiles(sample) if sample else None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """Update the dashboard every 0.5s until stop_event is set."""
@@ -435,7 +438,7 @@ class LiveDashboard:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop_event.wait(), timeout=0.5)
                     break
-                pct_pairs = await asyncio.to_thread(self._sample_percentiles)
+                pct_pairs = self._sample_percentiles()
                 live.update(self._build_display(pct_pairs))
 
 
@@ -625,7 +628,7 @@ async def _execute_request(
     stats: WorkerStats,
     config: BenchmarkConfig,
     trace_ctx: dict[str, object] | None,
-    expected_length_ref: list[int | None],
+    lengths: DeclaredLengths,
     step_name: str | None = None,
     assertions: "StepAssertions | None" = None,
     log_prefix: str = "",
@@ -697,9 +700,7 @@ async def _execute_request(
                     pass
                 else:
                     stats.wire_bytes_responses += 1
-        stats.latencies.append(latency)
-        if stats.window_latencies is not None:
-            stats.window_latencies.append(latency)
+        stats.record_latency(latency)
         stats.status_codes[status_code_key(resp.status)] += 1
         stats.http_versions[resp.http_version] += 1
         if step_name:
@@ -726,9 +727,7 @@ async def _execute_request(
                     # and kill the worker.
                     stats.content_length_errors += 1
                 else:
-                    if expected_length_ref[0] is None:
-                        expected_length_ref[0] = declared
-                    if declared != expected_length_ref[0]:
+                    if not lengths.matches(declared):
                         stats.content_length_errors += 1
 
         # Assertion checks (scenario mode). Every failed rule gets its own key
@@ -779,7 +778,7 @@ async def _execute_request(
         result.cancelled = True
         if tail is not None and tail.over:
             waited = time.monotonic() - req_start
-            stats.latencies.append(waited)
+            stats.record_latency(waited)
             if waited < timeout:
                 tail.cut_waits.append(waited)
             else:
@@ -798,16 +797,10 @@ async def _execute_request(
         stats.total_requests += 1
         stats.errors += 1
         stats.error_types[error_name] += 1
-        stats.latencies.append(latency)
-        if stats.window_latencies is not None:
-            stats.window_latencies.append(latency)
+        stats.record_latency(latency)
         if step_name:
             _record_step_request(stats, step_name)
             _record_step_error(stats, step_name)
-            # Go through the helper so the error path obeys the same
-            # `_MAX_STEP_NAMES` cap as the success path. Appending directly
-            # let a long-running benchmark with many distinct error step
-            # names grow `step_latencies` without bound.
             _record_step_latency(stats, step_name, latency)
         logger.warning(
             "%sRequest error: %s: %s", log_prefix, error_name, safe_text(_redact_urls(str(e)))
@@ -892,7 +885,7 @@ async def _cancel_task(task: "asyncio.Task | None") -> None:
 
 # One reference per configured endpoint per run. Use the scenario path template,
 # so generated parameters cannot grow the mapping with every request.
-_LengthRefs = defaultdict[tuple[str, str], list[int | None]]
+_LengthRefs = defaultdict[tuple[str, str], DeclaredLengths]
 
 
 async def worker(
@@ -933,8 +926,8 @@ async def worker(
 
     req_headers = _build_request_headers(config)
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
-    expected_length_ref = length_refs[config.method, config.url]
+        length_refs = _LengthRefs(DeclaredLengths)
+    lengths = length_refs[config.method, config.url]
     read_body = needs_body(config)
     client_timeout = config.timeout_sec
 
@@ -978,7 +971,7 @@ async def worker(
                 stats,
                 config,
                 trace_ctx,
-                expected_length_ref,
+                lengths,
                 read_body=read_body,
                 transport_errors=backend.transport_errors,
             )
@@ -1028,8 +1021,8 @@ async def user_worker(
         deadline = _run_deadline(config, start_time)
     req_headers = _build_request_headers(config)
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
-    expected_length_ref = length_refs[config.method, config.url]
+        length_refs = _LengthRefs(DeclaredLengths)
+    lengths = length_refs[config.method, config.url]
     read_body = needs_body(config)
     active_users.count += 1
     client_timeout = config.timeout_sec
@@ -1075,7 +1068,7 @@ async def user_worker(
                     stats,
                     config,
                     trace_ctx,
-                    expected_length_ref,
+                    lengths,
                     read_body=read_body,
                     log_prefix=f"User {user_id} ",
                     transport_errors=backend.transport_errors,
@@ -1357,7 +1350,7 @@ async def scenario_worker(
     parsed = urlparse(config.url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     if length_refs is None:
-        length_refs = _LengthRefs(lambda: [None])
+        length_refs = _LengthRefs(DeclaredLengths)
     client_timeout = config.timeout_sec
     interval_start = start_time
     interval_count = 0
@@ -1556,9 +1549,7 @@ async def scenario_worker(
                         record_throughput()
                         _record_step_request(stats, step_name)
                         _record_step_latency(stats, step_name, outcome.latency)
-                        stats.latencies.append(outcome.latency)
-                        if stats.window_latencies is not None:
-                            stats.window_latencies.append(outcome.latency)
+                        stats.record_latency(outcome.latency)
                         if step.extract:
                             values, failures = apply_extractors(step.extract, outcome.body, {})
                             variables.update(values)
@@ -1966,6 +1957,7 @@ async def _finalize_run(
     started_at: str | None = None,
     interrupt: "Interrupt | None" = None,
     tail: StepTail | None = None,
+    length_refs: _LengthRefs | None = None,
 ) -> tuple[WorkerStats, int]:
     """Await workers, merge stats, print results, and evaluate thresholds.
 
@@ -2002,10 +1994,7 @@ async def _finalize_run(
         # _execute_request only catches network errors; any other exception
         # escaping a worker would otherwise be discarded here, masking dropped
         # load as a clean, successful run.
-        for i, r in enumerate(results):
-            if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
-                crashed_workers += 1
-                logger.error("Worker %d crashed: %s: %s", i, type(r).__name__, _redact_urls(str(r)))
+        crashed_workers = report_crashes(results, "Worker", logger)
 
         # Signal all workers to stop before accessing shared stats to avoid
         # race conditions where a still-running worker mutates stats during merge.
@@ -2038,6 +2027,8 @@ async def _finalize_run(
     # what a distributed worker reports to its master.
     merged.rate_span = rate_limiter.send_span() if rate_limiter is not None else None
     merged.crashed_workers = crashed_workers
+    if config.verify_content_length and length_refs is not None:
+        merged.declared_lengths = dict(length_refs)
     merged.rps_per_second = fit_rps_per_second(
         merged.rps_per_second, rps_slot_duration(config.duration, actual_duration)
     )
@@ -2049,133 +2040,34 @@ async def _finalize_run(
         len(merged.breakdowns),
     )
 
-    # Observability exports run first so a failure can be shown in the report
-    # footer and recorded in --json. The report is still printed in full.
-    # Off the loop thread: these do synchronous HTTP with a 10s timeout each,
-    # and _finalize_run is a coroutine. Blocking here stalls the streaming
-    # exporter and, in distributed mode, the worker connections that the same
-    # loop is still servicing.
-    final_errors = await asyncio.to_thread(
-        run_observability_exports, merged, actual_duration, concurrency, config, rate_limiter
-    )
-    export_errors = streaming_errors + final_errors
-    # Library callers (api.arun) read this; the CLI reads the return value.
-    config._export_errors = export_errors  # type: ignore[attr-defined]
-
-    # Evaluated once: the verdicts the JSON records are the ones that gate the
-    # exit code, and the latency list is sorted only here.
-    th_results = (
-        evaluate_thresholds(config.thresholds, merged, actual_duration)
-        if config.thresholds
-        else None
-    )
-    # Read before print_results writes --json: a baseline glob must not match this run.
-    preloaded = preload_baseline(config)
-    outputs_ok = True
-    if not quiet:
-        outputs_ok = print_results(
-            merged,
-            actual_duration,
-            concurrency,
-            start_time,
-            config,
-            rate_limiter,
-            started_at=started_at,
-            export_errors=export_errors,
-            interrupted=interrupted,
-            threshold_results=th_results,
-        )
-        summary = streaming.summary() if streaming is not None else None
-        if summary:
+    def report_streaming() -> None:
+        if streaming is None:
+            return
+        summary = streaming.summary()
+        if summary and not quiet:
             print(f"\n  {summary}", file=sys.stdout)
-    if streaming is not None and not streaming.all_delivered:
-        logger.warning(
-            "Streaming export incomplete: %d failed, %d never delivered, %d dropped. "
-            "The collector was unreachable or could not keep up.",
-            streaming.failed,
-            streaming.undelivered,
-            streaming.dropped,
-        )
-
-    codes: list[int] = []
-    if th_results is not None:
-        if not quiet:
-            print_threshold_results(
-                th_results,
-                file=sys.stdout,
-                known_steps=merged.step_requests.keys() | merged.step_latencies.keys(),
-                target=f"{config.method} {loggable_url(config.url, keep_query_names=True)}",
+        if not streaming.all_delivered:
+            logger.warning(
+                "Streaming export incomplete: %d failed, %d never delivered, %d dropped. "
+                "The collector was unreachable or could not keep up.",
+                streaming.failed,
+                streaming.undelivered,
+                streaming.dropped,
             )
-        if any(not passed for _, _, passed in th_results):
-            codes.append(EXIT_THRESHOLD)
 
-    # Baseline gate. Precedence among the gates is decided once, in
-    # combine_exit_codes: threshold (2) > regression (3) > failed (1) > export (4).
-    codes.append(
-        run_baseline_gate(
-            merged,
-            actual_duration,
-            concurrency,
-            config,
-            rate_limiter,
-            started_at=started_at,
-            interrupted=interrupted,
-            failure=None if outputs_ok else "an output file could not be written",
-            preloaded=preloaded,
-        )
-    )
-
-    # No threshold needed: a run in which every request failed never reached
-    # the target, so a CI gate must not see it as a pass.
-    if all_requests_failed(merged):
-        logger.warning(
-            "Every request to %s failed (%d/%d); exiting non-zero.",
-            loggable_url(config.url),
-            merged.errors,
-            merged.total_requests,
-        )
-        codes.append(EXIT_FAILED)
-
-    # A crashed worker means load/data was silently dropped.
-    if merged.crashed_workers:
-        codes.append(EXIT_FAILED)
-
-    # --fail-on-rate: the run carried less load than asked for, so the numbers
-    # describe a load that was never applied. Off unless the caller opts in —
-    # combine_exit_codes puts a threshold breach (2) above it, so a specific SLO
-    # verdict still wins. The assessment is shared with the report and the JSON,
-    # so the number that fails the run is the number on screen (#451).
-    rate_check = rate_verdict(
-        config,
-        merged.total_requests,
+    exit_code = await finish_run(
+        merged,
         actual_duration,
+        concurrency,
+        config,
+        start_time=start_time,
+        started_at=started_at,
         interrupted=interrupted,
-        send_span=merged.rate_span,
+        quiet=quiet,
+        rate_limiter=rate_limiter,
+        export_errors=streaming_errors,
+        after_report=report_streaming,
     )
-    if rate_check is not None and rate_check.floor_failed:
-        logger.error(
-            "Achieved %.2f rps of the %.2f %starget, below the --fail-on-rate %s%% floor.",
-            rate_check.achieved_rps,
-            rate_check.target_rps,
-            "average " if rate_check.target_rps != config.rate else "",
-            f"{rate_check.fail_on_rate:g}",
-        )
-        codes.append(EXIT_FAILED)
-
-    # An unwritable --json/--csv/--html-report was reported by print_results;
-    # it fails the run only after the gates above have had their say.
-    if not outputs_ok:
-        codes.append(EXIT_FAILED)
-
-    # A dead collector is the weakest signal: it ranks below every verdict about
-    # the target, so it only decides the exit code of an otherwise clean run.
-    if export_errors:
-        codes.append(EXIT_EXPORT_FAILED)
-    # Outranks every verdict above: the numbers are partial, so a pass means
-    # nothing, and a caller must see that the run was cut short.
-    if interrupted:
-        codes.append(EXIT_INTERRUPTED)
-    exit_code = combine_exit_codes(*codes)
 
     if on_complete is not None:
         on_complete(merged, actual_duration, concurrency)
@@ -2226,22 +2118,18 @@ async def run_benchmark(
         False.
     """
     if interrupt is None:
-        # No shared state from a caller: this run owns its signal handlers (unless
-        # a library caller asked for none) and tears them down when it ends.
-        own_interrupt = Interrupt()
-        uninstall = own_interrupt.install() if install_signal_handlers else None
-        try:
-            return await run_benchmark(
+        # No shared state from a caller: this run owns its signal handlers.
+        return await run_with_own_interrupt(
+            lambda own: run_benchmark(
                 config,
                 on_tick=on_tick,
                 install_signal_handlers=False,
                 on_complete=on_complete,
                 on_snapshot=on_snapshot,
-                interrupt=own_interrupt,
-            )
-        finally:
-            if uninstall is not None:
-                uninstall()
+                interrupt=own,
+            ),
+            install_signal_handlers=install_signal_handlers,
+        )
     # Sub-runs (distributed workers, autofind steps) and library callers set
     # _quiet: they own the reporting, so this one stays silent.
     quiet = getattr(config, "_quiet", False)
@@ -2249,28 +2137,11 @@ async def run_benchmark(
     mode_str = (
         f"{config.num_requests} requests" if config.num_requests else f"{config.duration}s duration"
     )
-    logger.info("Running benchmark: %s", loggable_url(config.url))
-    logger.info(
-        "  %d worker groups, %d connections, %s", config.threads, config.connections, mode_str
+    log_run_settings(
+        config,
+        "Running benchmark",
+        [f"{config.threads} worker groups, {config.connections} connections, {mode_str}"],
     )
-    logger.info(
-        "  Method: %s, Timeout: %ss, Keep-Alive: %s",
-        config.method,
-        config.timeout_sec,
-        "yes" if config.keepalive else "no",
-    )
-    if config.rate is not None:
-        rate_str = f"{config.rate:,.0f} req/s"
-        if config.rate_ramp is not None:
-            rate_str += f" -> {config.rate_ramp:,.0f} req/s (ramp)"
-        logger.info("  Rate Limit: %s", rate_str)
-    if config.random_param:
-        logger.info("  Cache-Buster: random _cb= parameter per request")
-    if config.basic_auth:
-        logger.info("  Auth: Basic (user=%s)", config.basic_auth.split(":")[0])
-    if config.cookies:
-        logger.info("  Cookies: %d", len(config.cookies))
-    logger.info("")
 
     # Per run, because the run's own deadline sets stop_event too and that is not
     # an interrupt. The relay copies a signal onto them.
@@ -2294,12 +2165,13 @@ async def run_benchmark(
 
     all_stats: list[WorkerStats] = []
     tasks = []
+    LiveDashboard.warm_up(config)
     start_time = time.monotonic()
     started_at = started_at_now()
     deadline = _run_deadline(config, start_time)
     # One runtime for the whole run so row cursors and counters are shared.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
-    length_refs = _LengthRefs(lambda: [None])
+    length_refs = _LengthRefs(DeclaredLengths)
 
     backend = create_backend(config, config.connections)
 
@@ -2399,6 +2271,7 @@ async def run_benchmark(
             deadline_task=deadline_task,
             started_at=started_at,
             interrupt=interrupt,
+            length_refs=length_refs,
         )
     finally:
         # Normal finalization drains the exporter. Cancellation can skip or
@@ -2447,56 +2320,33 @@ async def run_user_simulation(
         in :func:`run_benchmark`.
     """
     if interrupt is None:
-        # No shared state from a caller: this run owns its signal handlers (unless
-        # a library caller asked for none) and tears them down when it ends.
-        own_interrupt = Interrupt()
-        uninstall = own_interrupt.install() if install_signal_handlers else None
-        try:
-            return await run_user_simulation(
+        # No shared state from a caller: this run owns its signal handlers.
+        return await run_with_own_interrupt(
+            lambda own: run_user_simulation(
                 config,
                 on_tick=on_tick,
                 install_signal_handlers=False,
                 on_complete=on_complete,
                 on_snapshot=on_snapshot,
-                interrupt=own_interrupt,
+                interrupt=own,
                 tail=tail,
-            )
-        finally:
-            if uninstall is not None:
-                uninstall()
+            ),
+            install_signal_handlers=install_signal_handlers,
+        )
     num_users = config.users
     duration = config.duration or 60.0
     quiet = getattr(config, "_quiet", False)
 
-    if not quiet:
-        logger.info("Running user simulation: %s", loggable_url(config.url))
-        logger.info("  %d virtual users, %s duration", num_users, format_duration(duration))
-        logger.info(
-            "  Ramp-up: %s, Think time: %s (jitter: %s)",
-            format_duration(config.ramp_up),
-            format_duration(config.think_time),
-            f"{config.think_time_jitter:.0%}",
-        )
-        logger.info(
-            "  Method: %s, Timeout: %ss, Keep-Alive: %s",
-            config.method,
-            config.timeout_sec,
-            "yes" if config.keepalive else "no",
-        )
-        if config.rate is not None:
-            rate_str = f"{config.rate:,.0f} req/s"
-            if config.rate_ramp is not None:
-                rate_str += f" -> {config.rate_ramp:,.0f} req/s (ramp)"
-            logger.info("  Rate Limit: %s", rate_str)
-        if config.random_param:
-            logger.info("  Cache-Buster: random _cb= parameter per request")
-        logger.info("  Sessions: %s", describe_session_mode(config))
-        if config.scenario is not None and config.scenario.data:
-            for name, feeder in config.scenario.data.items():
-                logger.info(
-                    "  Data: %s -- %d rows, strategy=%s", name, len(feeder.rows), feeder.strategy
-                )
-        logger.info("")
+    log_run_settings(
+        config,
+        "Running user simulation",
+        [
+            f"{num_users} virtual users, {format_duration(duration)} duration",
+            f"Ramp-up: {format_duration(config.ramp_up)}, "
+            f"Think time: {format_duration(config.think_time)} "
+            f"(jitter: {config.think_time_jitter:.0%})",
+        ],
+    )
 
     # Per run, because the run's own deadline sets stop_event too and that is not
     # an interrupt. The relay copies a signal onto them.
@@ -2531,6 +2381,7 @@ async def run_user_simulation(
     all_stats: list[WorkerStats] = []
     tasks = []
     active_users = ActiveUsers()
+    LiveDashboard.warm_up(config)
     start_time = time.monotonic()
     started_at = started_at_now()
     deadline = start_time + duration
@@ -2538,7 +2389,7 @@ async def run_user_simulation(
     # One runtime for the whole run: row cursors are shared so `unique` is unique
     # across users, and counter() is monotonic across the run rather than per user.
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
-    length_refs = _LengthRefs(lambda: [None])
+    length_refs = _LengthRefs(DeclaredLengths)
 
     # Ramp-up: stagger user launches
     ramp_delay = config.ramp_up / num_users if config.ramp_up > 0 and num_users > 1 else 0
@@ -2641,6 +2492,7 @@ async def run_user_simulation(
             started_at=started_at,
             interrupt=interrupt,
             tail=tail,
+            length_refs=length_refs,
         )
     except BaseException:
         # Cancellation (or any other failure) before/within _finalize_run:
@@ -2696,9 +2548,12 @@ def _extract_step_result(
     export_errors: "Sequence[Mapping[str, str]] | None" = None,
     tail: StepTail | None = None,
 ) -> StepResult:
-    """Extract a StepResult from merged WorkerStats."""
+    """Extract a StepResult from merged WorkerStats.
+
+    *duration* is the measured one, as in the report of a ``-u`` run.
+    """
     rps = stats.total_requests / duration if duration > 0 else 0.0
-    error_rate = (stats.errors / stats.total_requests * 100) if stats.total_requests > 0 else 0.0
+    error_rate = error_percentage(stats.errors, stats.total_requests)
 
     pct_map = dict(compute_percentiles(stats.latencies)) if stats.latencies else {}
     p50 = pct_map.get(50, 0.0)
@@ -2819,16 +2674,25 @@ async def _run_autofind(
             otel_endpoint=config.otel_endpoint,
             prom_remote_write=config.prom_remote_write,
             export_interval=config.export_interval,
+            verbosity=config.verbosity,
             # step_users makes the ramp legible in a live dashboard: each step's
             # series is separable instead of one smeared line.
             tags={**config.tags, "step_users": str(num_users)},
             _quiet=True,
         )
         tail = StepTail(config.max_p95, config.timeout_sec)
-        stats, _ = await run_user_simulation(bench_config, interrupt=interrupt, tail=tail)
+        measured = config.step_duration
+
+        def capture(_stats: WorkerStats, duration: float, _concurrency: int) -> None:
+            nonlocal measured
+            measured = duration
+
+        stats, _ = await run_user_simulation(
+            bench_config, interrupt=interrupt, tail=tail, on_complete=capture
+        )
         step_result = _extract_step_result(
             stats,
-            config.step_duration,
+            measured,
             num_users,
             config,
             getattr(bench_config, "_export_errors", None),
@@ -2972,13 +2836,14 @@ def _write_autofind_json(
         # null (inconclusive), and the last step is partial.
         "interrupted": any(s.interrupted for s in steps),
         "steps": [
+            # Unrounded, so that a reader sees the numbers that decided the step.
             {
                 "users": s.users,
-                "rps": round(s.rps, 2),
-                "p50": round(s.p50, 4),
-                "p95": round(s.p95, 4),
-                "p99": round(s.p99, 4),
-                "error_rate": round(s.error_rate, 2),
+                "rps": s.rps,
+                "p50": s.p50,
+                "p95": s.p95,
+                "p99": s.p99,
+                "error_rate": s.error_rate,
                 "total_requests": s.total_requests,
                 "total_errors": s.total_errors,
                 "passed": s.passed,

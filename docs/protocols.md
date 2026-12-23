@@ -105,7 +105,7 @@ only while the scheme, host and port stay those of the first request. A change f
 the chain, even if a later hop returns to the first origin.
 
 - `Content-Type` is always kept.
-- Cookies behave as the client library handles them.
+- `-C` cookies follow the same rule. Cookies that a server set are sent to the hosts they belong to.
 - A body that a `307` or `308` repeats is still sent to the new host.
 
 The report counts the affected redirects, and JSON has `redirect_headers_withheld` (always present,
@@ -158,7 +158,7 @@ before `-d`.
   `--traffic-profile`, `--http2`, `--latency-breakdown`, `--autofind`, `--url-file`, `--scenario`
   and `--master`.
 - `--export-interval` and `--live` are rejected. Metrics are exported once, at the end.
-- `-t`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
+- `-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
   `--no-read-body` have no effect, so a value other than the default is rejected.
 - A `--ws-*` option on an HTTP target is rejected, unless it repeats the default value.
 - `--follow-redirects` follows a redirected handshake. See [Redirects](#redirects). The `Location`
@@ -166,7 +166,11 @@ before `-d`.
   as `ws_NonHttpUrlRedirectClientError`.
 
 Ctrl-C or SIGTERM closes the sockets, prints the report marked `interrupted` and exits 130. Sockets
-are closed with a close frame. The time spent closing is not part of the duration.
+are closed with a close frame. The time spent closing is not part of the duration. A second signal
+stops waiting for the server's close frames.
+
+A handshake that has no answer when the run ends is abandoned. It counts as `unfinished`, not as
+opened or failed.
 
 ### What the numbers mean
 
@@ -196,7 +200,7 @@ after that reply is given up:
 - When the run stops, a message in flight gets at most one more second for its reply. Without one it
   is a `ws_reply_timeout` error.
 
-The run exits 1 when no socket could be opened and at least one handshake failed. All other
+The run exits 1 when no socket could be opened and at least one handshake failed or was unfinished. All other
 [exit codes](cli-reference.md#exit-codes) work as in an HTTP run.
 
 ### Output

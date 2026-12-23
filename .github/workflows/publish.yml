@@ -1,4 +1,4 @@
-# Publishes to PyPI on v* tag push or when a GitHub Release is published.
+# Publishes to PyPI on a version tag push or when a GitHub Release is published.
 # Triggered by tag push because the Auto Release workflow creates releases
 # using GITHUB_TOKEN, which does not emit release events to other workflows.
 
@@ -6,8 +6,9 @@ name: Upload Python Package
 
 on:
   push:
+    # Full versions only: moving a major tag such as v2 publishes nothing.
     tags:
-      - "v*"
+      - "v*.*.*"
   release:
     types: [published]
 
@@ -19,10 +20,25 @@ permissions:
   contents: read
 
 jobs:
-  # First, and before the build: nothing is built or published unless it passes,
-  # and its dependencies never run next to the finished distributions. If no
-  # runner picks it up, re-run the failed jobs of this workflow run.
+  # First: every other job depends on it, so a tag that does not name the version
+  # of the package is neither tested nor built nor published. The Auto Release
+  # workflow has the same check, but it cannot stop this one.
+  check-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+
+      - name: Verify the tag matches pyproject.toml
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: python3 .github/scripts/check_release_tag.py "$TAG_NAME"
+
+  # Before the build: nothing is built or published unless it passes, and its
+  # dependencies never run next to the finished distributions. If no runner
+  # picks it up, re-run the failed jobs of this workflow run.
   macos-tests:
+    needs:
+      - check-tag
     uses: ./.github/workflows/macos-tests.yml
 
   release-build:

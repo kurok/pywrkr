@@ -17,6 +17,7 @@ import shutil
 import ssl
 import subprocess  # nosec B404 - runs the local openssl binary with fixed arguments
 import unittest
+import warnings
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -227,6 +228,37 @@ class TestTlsHandshake(unittest.IsolatedAsyncioTestCase):
             )
             config, _ = _parse_and_validate_args(parser, args)
         self.assertRefusedByCertificate(await self._run(config.ssl_config))
+
+    # -- --http2 trusts the same CAs (#707) --------------------------------
+
+    async def test_both_backends_trust_the_same_certificates(self):
+        """``SSL_CERT_FILE`` stands in for the CA store of the system."""
+        ours, other = str(self.ca_pem), str(self.other_ca_pem)
+        for system, bundle, trusted in (
+            (ours, None, True),
+            (ours, other, True),
+            (other, ours, True),
+            (other, None, False),
+            (other, other, False),
+        ):
+            for http2 in (False, True):
+                with self.subTest(system=Path(system).name, bundle=bundle, http2=http2):
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": system}):
+                        stats = await self._run(
+                            SSLConfig(verify=True, ca_bundle=bundle), http2=http2
+                        )
+                    self.assertEqual(stats.total_requests, 3)
+                    self.assertEqual(stats.errors, 0 if trusted else 3, dict(stats.error_types))
+
+    async def test_http2_verification_details(self):
+        ours = SSLConfig(verify=True, ca_bundle=str(self.ca_pem))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            self.assertEqual((await self._run(ours, http2=True)).errors, 0)
+        unverified = await self._run(SSLConfig(), http2=True)
+        self.assertEqual(unverified.errors, 0, dict(unverified.error_types))
+        wrong_name = await self._run(ours, url=f"https://localhost:{self.port}/", http2=True)
+        self.assertEqual(wrong_name.errors, 3)
 
 
 if __name__ == "__main__":

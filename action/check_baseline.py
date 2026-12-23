@@ -1,8 +1,9 @@
 """Check the output paths of a pywrkr Action run before publishing results.
 
 The Action reads ``baseline`` after the benchmark, when ``results-file`` and
-``save-baseline`` already hold this run. This check runs before any request, so
-it also has to recognise files that the benchmark has yet to create.
+``save-baseline`` already hold this run, and writes ``summary-file`` last. This
+check runs before any request, so it also has to recognise files that the
+benchmark has yet to create.
 """
 
 from __future__ import annotations
@@ -53,87 +54,125 @@ def _baseline_reads(baseline: str, target: str) -> bool:
     return any(_pattern_will_match(baseline, path) for path in {target, os.path.realpath(target)})
 
 
+def _is_device(path: str) -> bool:
+    """True for ``/dev/null`` and the like, which several reports may share."""
+    return os.path.exists(path) and not os.path.isfile(path)
+
+
 def validate_baseline_paths(
     baseline: str,
     save_baseline: str,
     results_file: str,
+    *,
     summary_file: str = "",
     html_report: str = "",
+    csv: str = "",
 ) -> str | None:
     """Check the Action's path inputs before the benchmark.
 
     Args:
         baseline: The ``baseline`` input, a path or a glob.
         save_baseline: The ``save-baseline`` input.
-        results_file: The results-file input.
-        summary_file: Markdown destination for both normal and fallback reports.
-        html_report: The HTML report destination.
+        results_file: The ``results-file`` input.
+        summary_file: The ``summary-file`` input. The Markdown report goes there,
+            and so does the short one that explains a failed summary.
+        html_report: The ``html-report`` input.
+        csv: The ``--csv`` file from the ``args`` input.
 
     Returns:
-        An error message when *baseline* names or matches one of the files this
-        run writes, otherwise None.
+        An error message when two of the files are the same, or when *baseline*
+        names or matches one of the files this run writes, otherwise None.
     """
     resolved_results = os.path.realpath(results_file) if results_file else ""
     if os.path.lexists(resolved_results) and not os.path.isfile(resolved_results):
         return f"results-file {results_file!r} must name a regular file."
+    data = {"save-baseline": save_baseline, "results-file": results_file}
+    reports = {"summary-file": summary_file, "html-report": html_report, "--csv": csv}
     outputs = {
-        "save-baseline": save_baseline,
-        "results-file": results_file,
-        "summary-file": summary_file,
-        "html-report": html_report,
+        label: path
+        for label, path in (data | reports).items()
+        if path and not (label in reports and _is_device(path))
     }
-    for (left, a), (right, b) in combinations(outputs.items(), 2):
-        if a and b and _same_file(a, b):
-            return f"{left} and {right} name the same file. Use different files."
+    for (first, one), (second, other) in combinations(outputs.items(), 2):
+        if _same_file(one, other):
+            return f"{first} and {second} name the same file. Use different files."
     if not baseline:
         return None
     for label, target in outputs.items():
-        if target and _baseline_reads(baseline, target):
+        if _baseline_reads(baseline, target):
+            reason = (
+                "so this run would be compared with itself"
+                if label in data
+                else "which is a report and not pywrkr results"
+            )
             return (
-                f"baseline {baseline!r} includes the {label} file {target!r}, so this run "
-                f"would be compared with itself. Use a different {label} path."
+                f"baseline {baseline!r} includes the {label} file {target!r}, {reason}. "
+                f"Use a different {label} path."
             )
     return None
 
 
-def _cli_baseline_paths(raw_args: str) -> tuple[str, str]:
-    """Read the path options the Action's staged --json would hide from pywrkr."""
+#: The path options of pywrkr that matter here, each with the shortest prefix
+#: that argparse still accepts for it.
+_PATH_OPTIONS = {
+    "--baseline": "--base",
+    "--save-baseline": "--sa",
+    "--html-report": "--html-",
+    "--csv": "--cs",
+}
+
+
+def _cli_paths(raw_args: str) -> dict[str, str]:
+    """Read the path options in ``args``.
+
+    pywrkr checks these against each other, but it cannot know the final path of
+    the results, which the Action stages, or the Markdown report.
+    """
+    found = dict.fromkeys(_PATH_OPTIONS, "")
     try:
         tokens = iter(shlex.split(raw_args))
     except ValueError:
         # The run step reports tokenization errors.
-        return "", ""
+        return found
 
-    baseline = save_baseline = ""
     for token in tokens:
         if token == "--":
             break
+        if token.startswith("-e"):  # Short for --csv, as `-e FILE` or `-eFILE`.
+            found["--csv"] = token[2:].removeprefix("=") or next(tokens, "")
+            continue
         flag, separator, value = token.partition("=")
-        if flag.startswith("--base") and "--baseline".startswith(flag):
-            baseline = value if separator else next(tokens, "")
-        elif flag.startswith("--sa") and "--save-baseline".startswith(flag):
-            save_baseline = value if separator else next(tokens, "")
-    return baseline, save_baseline
+        for option, shortest in _PATH_OPTIONS.items():
+            if flag.startswith(shortest) and option.startswith(flag):
+                found[option] = value if separator else next(tokens, "")
+                break
+    return found
 
 
 def main() -> int:
     """Check the inputs in the environment; return 64 (usage error) on an overlap."""
-    baseline, save_baseline = _cli_baseline_paths(os.environ.get("PYWRKR_ARGS", ""))
-    save_baseline = os.environ.get("SAVE_BASELINE", "") or save_baseline
+    cli = _cli_paths(os.environ.get("PYWRKR_ARGS", ""))
     results_file = os.environ.get("RESULTS_FILE", "")
     summary_file = os.environ.get("SUMMARY_FILE", "")
+    # The input comes last on the command line, so it wins over the same option in `args`.
     error = validate_baseline_paths(
         os.environ.get("BASELINE", ""),
-        save_baseline,
+        os.environ.get("SAVE_BASELINE", "") or cli["--save-baseline"],
         results_file,
-        summary_file,
-        os.environ.get("HTML_REPORT", ""),
+        summary_file=summary_file,
+        html_report=os.environ.get("HTML_REPORT", "") or cli["--html-report"],
+        csv=cli["--csv"],
     )
     # pywrkr reads a --baseline from `args` before it writes anything, so a glob
-    # that matches an output is fine there. Only the same file is refused.
-    for label, target in (("results-file", results_file), ("summary-file", summary_file)):
-        if error is None and baseline and target and _same_file(baseline, target):
-            error = f"--baseline in args and {label} name the same file. Use different files."
+    # that matches an output is fine there. Only the same file is refused. The
+    # Markdown report is no result: it would spoil the set for the next run.
+    baseline = cli["--baseline"]
+    if error is None and baseline:
+        if results_file and _same_file(baseline, results_file):
+            error = "--baseline in args and results-file name the same file. Use different files."
+        elif summary_file and not _is_device(summary_file):
+            if _baseline_reads(baseline, summary_file):
+                error = "--baseline in args names or matches summary-file. Use a different file."
     if error:
         print(f"::error::{error}")
         return 64

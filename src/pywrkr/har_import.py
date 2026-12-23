@@ -12,6 +12,7 @@ import bisect
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -25,8 +26,13 @@ from pywrkr.config import (
     default_step_name,
     encode_url_chars,
     loggable_url,
+    parse_scenario,
+    validate_target_url,
 )
+from pywrkr.credential_names import is_credential_name
+from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
+from pywrkr.templating import iter_placeholders
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -47,6 +53,8 @@ class HarEntry:
     status: int = 0
     time_ms: float = 0.0
     started_datetime: str = ""  # ISO 8601 timestamp from HAR startedDateTime
+    #: The recording has form parameters that could not be turned into ``body``.
+    form_lost: bool = False
 
 
 @dataclass
@@ -161,38 +169,57 @@ def _matches_patterns(url: str, patterns: list[re.Pattern[str]]) -> bool:
     return False
 
 
+_CHARSET_RE = re.compile(r"\bcharset\s*=\s*\"?([\w.:-]+)", re.IGNORECASE)
+
+
 def _encode_form_params(params: object, content_type: object) -> str | None:
-    if not (
-        isinstance(content_type, str)
-        and content_type.partition(";")[0].strip().lower() == "application/x-www-form-urlencoded"
-        and isinstance(params, list)
-    ):
+    """The URL-encoded body that a recording lists as ``postData.params``.
+
+    Order and repeated names are kept. None when *params* cannot be sent this
+    way: another content type, such as multipart, an uploaded file, or an
+    entry that is not a name with a text value.
+    """
+    if not isinstance(content_type, str) or not isinstance(params, list):
         return None
+    media_type, _, options = content_type.partition(";")
+    if media_type.strip().lower() != "application/x-www-form-urlencoded":
+        return None
+    charset = _CHARSET_RE.search(options)
     pairs = []
     for param in params:
-        if not isinstance(param, dict) or "fileName" in param:
+        if not isinstance(param, dict) or param.get("fileName"):
             return None
-        name, value = param.get("name"), param.get("value", "")
+        name, value = param.get("name"), param.get("value")
+        value = "" if value is None else value
         if not isinstance(name, str) or not isinstance(value, str):
             return None
         pairs.append((name, value))
-    return urlencode(pairs)
+    try:
+        return urlencode(pairs, encoding=charset[1] if charset else "utf-8", errors="strict")
+    except (LookupError, UnicodeError):  # unknown charset, or text it cannot hold
+        return None
+
+
+def _text(value: object) -> str:
+    """A field that HAR defines as text, when an exporter wrote another JSON type."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 def parse_har(path: str) -> list[HarEntry]:
     """Parse a HAR file and return a list of HarEntry objects.
 
-    Raises FileNotFoundError if the file doesn't exist, ValueError if the
-    file is not valid HAR JSON.
+    Raises FileNotFoundError if the file doesn't exist, another OSError if it
+    cannot be read, ValueError if the file is not valid HAR JSON.
     """
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"HAR file not found: {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        try:
-            data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in HAR file: {e}")
+    text = read_input_text(path, "HAR file")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON in HAR file: {e}")
+    except RecursionError:
+        raise ValueError("Invalid HAR file: it is nested too deeply") from None
 
     if not isinstance(data, dict) or "log" not in data:
         raise ValueError("Invalid HAR file: missing 'log' key")
@@ -218,11 +245,18 @@ def parse_har(path: str) -> list[HarEntry]:
             response = {}
 
         url = request.get("url", "")
-        if not url:
+        if not url or not isinstance(url, str):
+            continue
+        try:
+            urlsplit(url).port  # noqa: B018 - reading it checks the port
+        except ValueError as exc:
+            # The address is not quoted: without its parts it cannot be redacted.
+            logger.warning("Skipping a recorded URL that cannot be a target: %s", safe_text(exc))
             continue
 
-        method = request.get("method", "GET").upper()
-        if not _HTTP_TOKEN.fullmatch(method):
+        raw_method = request.get("method", "GET")
+        method = _text(raw_method).upper()
+        if not isinstance(raw_method, str) or not _HTTP_TOKEN.fullmatch(method):
             logger.warning(
                 "Skipping HAR entry with an invalid HTTP method: %s",
                 safe_text(method, max_length=64),
@@ -238,8 +272,8 @@ def parse_har(path: str) -> list[HarEntry]:
             for h in raw_headers:
                 if not isinstance(h, dict):
                     continue
-                name = h.get("name", "")
-                value = h.get("value", "")
+                name = _text(h.get("name"))
+                value = _text(h.get("value"))
                 # An HTTP/2 recording also lists the pseudo-headers (:authority,
                 # :method, :path, :scheme). They are not header fields (RFC 9113
                 # section 8.3), and a server refuses a request that carries them.
@@ -268,13 +302,14 @@ def parse_har(path: str) -> list[HarEntry]:
         # different payload from the one the browser sent.
         body = None
         content_type = None
+        form_lost = False
         post_data = request.get("postData")
         # A well-formed HAR records postData as an object; some exporters emit
         # a bare string/list. Guard so a non-dict postData is ignored rather
         # than crashing on post_data.get(...).
         if isinstance(post_data, dict):
-            text = post_data.get("text")
-            content_type = post_data.get("mimeType", "")
+            text = _text(post_data.get("text"))
+            content_type = _text(post_data.get("mimeType"))
             if text and post_data.get("encoding") == "base64":
                 try:
                     raw = base64.b64decode(text, validate=True)
@@ -286,16 +321,12 @@ def parse_har(path: str) -> list[HarEntry]:
                         safe_text(loggable_url(url)),
                         exc,
                     )
-            elif isinstance(text, str):
-                body = text
-            elif post_data.get("params"):
+            elif not text and post_data.get("params"):
+                # The spec has either text or params. Text is what was sent, so it wins.
                 body = _encode_form_params(post_data["params"], content_type)
-                if body is None:
-                    logger.warning(
-                        "Cannot replay HAR form parameters for %r %s as a URL-encoded body",
-                        method,
-                        safe_text(loggable_url(url)),
-                    )
+                form_lost = body is None
+            else:
+                body = text
 
         # Response status. Some exporters emit status as a string ("200");
         # coerce to int so HarEntry.status matches its int annotation and
@@ -303,7 +334,7 @@ def parse_har(path: str) -> list[HarEntry]:
         raw_status = response.get("status", 0)
         try:
             status = int(raw_status)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             status = 0
 
         # Timing.
@@ -318,7 +349,7 @@ def parse_har(path: str) -> list[HarEntry]:
         raw_time = entry.get("time", 0.0)
         try:
             time_ms = float(raw_time)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             time_ms = 0.0
 
         raw_started = entry.get("startedDateTime", "")
@@ -331,6 +362,7 @@ def parse_har(path: str) -> list[HarEntry]:
                 headers=headers,
                 body=body if body else None,
                 content_type=content_type,
+                form_lost=form_lost,
                 status=status,
                 time_ms=time_ms,
                 started_datetime=started_datetime,
@@ -582,6 +614,75 @@ def _compute_think_times(
     return think_times
 
 
+#: Steps named in one warning; the rest are counted.
+_MAX_LISTED_STEPS = 10
+
+
+def _load_problem(step: dict) -> str | None:
+    """Why the scenario loader would refuse *step*, or None.
+
+    Recorded text with ``${...}`` in it is a template to the loader, and one that
+    calls an unknown function or names a data set stops the whole scenario.
+    """
+    try:
+        parse_scenario({"steps": [{**step, "name": "request"}]}, strict_datasets=True)
+    except ValueError as exc:
+        return str(exc).removeprefix("Step 1 (request): ")
+    return None
+
+
+def _template_kinds(value: object) -> set[str]:
+    """Which kinds of live placeholder *value* holds: ``name``, ``call``, or both."""
+    if isinstance(value, str):
+        return {"call" if m.group("func") else "name" for m in iter_placeholders(value)}
+    if isinstance(value, dict):
+        return _template_kinds([*value.keys(), *value.values()])
+    if isinstance(value, list):
+        return set().union(*map(_template_kinds, value))
+    return set()
+
+
+def _warn_on_recorded_templates(steps: list[dict]) -> None:
+    """Name the steps whose recorded text the scenario runner will treat as a template.
+
+    The recording is data, but a scenario has no escape for a literal ``${name}``.
+    Only the step and the place are printed, never the text.
+    """
+    affected: list[str] = []
+    kinds: set[str] = set()
+    for step in steps:
+        places = []
+        for place, key in (("path", "path"), ("header", "headers"), ("body", "body")):
+            found = _template_kinds(step.get(key))
+            if found:
+                places.append(place)
+                kinds |= found
+        if places:
+            affected.append(f"{step['name']} ({', '.join(places)})")
+    if not affected:
+        return
+    shown = "; ".join(affected[:_MAX_LISTED_STEPS])
+    if len(affected) > _MAX_LISTED_STEPS:
+        shown += f"; and {len(affected) - _MAX_LISTED_STEPS} more"
+    advice = []
+    if "name" in kinds:
+        advice.append(
+            "An unknown ${name} stops the step: supply the value, or set "
+            '"on_template_error": "keep_literal" in the scenario to send the text as recorded.'
+        )
+    if "call" in kinds:
+        advice.append(
+            "A function such as ${uuid()} is always replaced, so the server gets another "
+            "value than the recorded one."
+        )
+    logger.warning(
+        "Recorded text with ${...} becomes a live template in %d step(s): %s. %s",
+        len(affected),
+        safe_text(shown),
+        " ".join(advice),
+    )
+
+
 def har_to_scenario(
     entries: list[HarEntry],
     config: HarImportConfig,
@@ -594,6 +695,10 @@ def har_to_scenario(
     """
     if not entries:
         raise ValueError("No HAR entries to convert (all filtered out?)")
+    if not 0 <= config.think_time_multiplier < math.inf:
+        raise ValueError(
+            f"think_time_multiplier must be finite and >= 0, got {config.think_time_multiplier}"
+        )
 
     # The scenario format derives a single base_url (scheme + host) and emits
     # bare per-step paths that the runner concatenates onto it. If the HAR spans
@@ -646,7 +751,7 @@ def har_to_scenario(
         else [0.0] * len(entries)
     )
 
-    steps = []
+    steps: list[dict] = []
     for i, entry in enumerate(entries):
         parts = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
@@ -661,7 +766,7 @@ def har_to_scenario(
             # (and step: threshold) is keyed by it, which merged them into one
             # row. The 1-based index keeps the names unique, the same way the
             # scenario loader names an unnamed step (#455).
-            "name": default_step_name(entry.method, path, i + 1),
+            "name": default_step_name(entry.method, path, len(steps) + 1),
             "path": path,
             "method": entry.method,
         }
@@ -672,6 +777,13 @@ def har_to_scenario(
             step["headers"] = headers
 
         # Body
+        if entry.form_lost:
+            logger.warning(
+                "%s has no body: the recording lists form parameters that cannot be sent as a "
+                "URL-encoded form (a multipart form, a file, or a value that is not text). "
+                "Add the body to the scenario by hand.",
+                safe_text(step["name"]),
+            )
         if entry.body:
             # Try to parse as JSON for cleaner output, but only adopt the
             # parsed value when it is structured (dict/list). A plain-text
@@ -690,11 +802,24 @@ def har_to_scenario(
         if think_times[i] > 0:
             step["think_time"] = think_times[i]
 
+        reason = _load_problem(step)
+        if reason:
+            logger.warning(
+                "Skipping a recorded request that a scenario cannot hold, %s: %s",
+                safe_text(f"{entry.method} {loggable_url(entry.url)}"),
+                safe_text(reason),
+            )
+            continue
         steps.append(step)
+
+    if not steps:
+        raise ValueError("Nothing to write: a scenario cannot hold any of the recorded requests")
+    _warn_on_recorded_templates(steps)
 
     # Derive base_url from the first entry's scheme + host
     first_parsed = urlparse(entries[0].url)
     base_url = f"{first_parsed.scheme}://{first_parsed.netloc}"
+    validate_target_url(base_url, context=" in the recording")
 
     scenario: dict = {"name": name, "base_url": base_url}
     if config.add_think_time:
@@ -717,11 +842,11 @@ def har_to_url_file(
         The url-file format cannot carry request bodies, so recorded
         POST/PUT payloads are dropped. Use ``--format scenario`` to preserve
         bodies. URLs containing control characters are skipped to prevent
-        line injection. Methods that ``--url-file`` does not read, such as
-        PROPFIND, are skipped with a warning.
+        line injection. So are methods that a URL file cannot name, such as
+        PROPFIND, with a warning.
 
     Raises:
-        ValueError: There are no entries, or no entry has a usable method.
+        ValueError: There is no entry that a URL file can hold.
     """
     if not entries:
         raise ValueError("No HAR entries to convert (all filtered out?)")
@@ -752,27 +877,28 @@ def har_to_url_file(
             )
             continue
         if entry.method.upper() not in HTTP_METHODS:
-            # load_url_file refuses the whole file over one such line.
             unsupported[entry.method] += 1
             continue
         key = (entry.method, entry.url)
         if key in seen:
             continue
         seen.add(key)
+        try:
+            validate_target_url(encode_url_chars(entry.url))
+        except ValueError as exc:
+            logger.warning("Skipping a recorded URL that cannot be a target: %s", exc)
+            continue
         if entry.method == "GET":
             lines.append(encode_url_chars(entry.url))
         else:
             lines.append(f"{entry.method} {encode_url_chars(entry.url)}")
 
     if unsupported:
-        counts = ", ".join(f"{method}: {n}" for method, n in sorted(unsupported.items()))
-        note = (
-            f"{unsupported.total()} HAR entries have a method that a url-file cannot hold "
-            f"({safe_text(counts)}). Use --format scenario to keep them."
-        )
+        methods = ", ".join(f"{name!r} ({n})" for name, n in sorted(unsupported.items()))
+        reason = f"a url-file cannot hold these methods: {methods}. Use --format scenario."
         if not lines:
-            raise ValueError(f"No requests remained. {note}")
-        logger.warning("Skipped: %s", note)
+            raise ValueError(f"Nothing to write: {reason}")
+        logger.warning("%d HAR entries skipped: %s", unsupported.total(), reason)
     return "\n".join(lines) + "\n"
 
 
@@ -785,61 +911,6 @@ def har_to_url_file(
 # the scenario. They are not stripped, because scenarios are
 # often replayed against the same environment and an existing test asserts
 # Authorization survives -- so the user is told instead.
-_CREDENTIAL_HEADER_NAMES = frozenset(
-    {
-        "authorization",
-        "cookie",
-        "proxy-authorization",
-        "x-api-key",
-        "x-auth-token",
-        "x-csrf-token",
-    }
-)
-# Which field names look like a credential.
-#
-# The base is the substring rule token|key|secret|password|sig, widened
-# with pass/pwd/session ids, applied to the lower-cased name with separators
-# removed, so "passWord", "x-api-keys" and "apikeyid" all match. The only names
-# it deliberately stops flagging are the ordinary words below: each is cut out
-# of the name before the match, so "monkey" is quiet but "monkey_api_key" is
-# not. Leaning towards warning is intended -- a missed credential is committed
-# silently, a spurious warning costs a glance.
-_ORDINARY_WORDS = tuple(
-    sorted(
-        {
-            # ...key
-            "monkey", "donkey", "turkey", "hockey", "jockey", "whiskey", "turnkey",
-            "keyboard", "keyword", "keynote", "keyframe", "keystroke", "hotkey",
-            "sortkey", "cachekey", "idempotencykey", "partitionkey", "foreignkey",
-            "publickey", "dedupkey",
-            # ...sig
-            "design", "signup", "signin", "signout", "signal", "assign", "assignee",
-            "assigned", "assignment", "consign",
-            "resign", "insight",
-            # ...secret
-            "secretary",
-            # ...pass
-            "passport", "passenger", "passage", "passive", "passed", "passing",
-            "passes", "compass", "bypass", "surpass", "trespass", "overpass",
-            "underpass", "passthrough",
-            # ...token: counts and pagination cursors, not secrets
-            "maxtokens", "maxnewtokens", "prompttokens", "completiontokens",
-            "totaltokens", "inputtokens", "outputtokens", "stoptokens", "numtokens",
-            "tokencount", "tokenizer", "nexttoken", "pagetoken", "nextpagetoken",
-            "continuationtoken",
-        },
-        key=len,
-        reverse=True,
-    )
-)  # fmt: skip
-_CREDENTIAL_COMPACT_RE = re.compile(
-    r"token|key|secret|pass|pwd|sig|credential|sessid|sessionid|jwt"
-)
-_NAME_SEGMENT_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
-# Short words that are a credential only as a whole segment ("sid", "otp"), and
-# ones that are only as the last segment ("card_pin", but not "pin_code_hint").
-_CREDENTIAL_NAME_SEGMENTS = frozenset({"sid", "otp", "bearer", "authorization"})
-_CREDENTIAL_LAST_SEGMENTS = frozenset({"pin", "auth"})
 # Free text has no field names, so only whole words count there. The letter
 # boundaries are case-sensitive so "accessToken" matches but "Secretary" and
 # "tokenizer" do not; long base64-like runs are skipped, since random data
@@ -867,45 +938,6 @@ _FORM_BODY_RE = re.compile(r"[^=&\s]{1,64}=[^&\s]*(?:&[^=&\s]{1,64}=[^&\s]*)*")
 # Deeper JSON than this is kept as a string: encoding it again recurses once
 # per level and overflows the stack on some Python versions.
 _MAX_JSON_DEPTH = 200
-# Longer field names are treated as values, not judged.
-_MAX_NAME_LENGTH = 256
-
-
-def _is_credential_name(name: str) -> bool:
-    """Whether a header, query, form or JSON field name looks like a credential."""
-    if len(name) > _MAX_NAME_LENGTH:
-        # A "name" this long is a value (a base64 blob posted as a form body,
-        # whose "+" the form parser has already turned into spaces), so it is
-        # not judged; the body's own text check still runs when no field is
-        # found.
-        return False
-    segments = [seg.lower() for seg in _NAME_SEGMENT_RE.findall(name)]
-    compact = "".join(segments)
-    # An ordinary word is cut out only where it lines up with the name's own
-    # segment boundaries: "sortKey" and "max_tokens" go quiet, but "common_key"
-    # (not "monkey"), "presignedUrl" (not "resign") and "login_by_password"
-    # (not "bypass") still count.
-    bounds = {0}
-    pos = 0
-    for seg in segments:
-        pos += len(seg)
-        bounds.add(pos)
-    masked = list(compact)
-    for word in _ORDINARY_WORDS:
-        start = compact.find(word)
-        while start != -1:
-            end = start + len(word)
-            if start in bounds and end in bounds:
-                masked[start:end] = "|" * len(word)
-            start = compact.find(word, start + 1)
-    if _CREDENTIAL_COMPACT_RE.search("".join(masked)):
-        return True
-    if any(seg in _CREDENTIAL_NAME_SEGMENTS for seg in segments):
-        return True
-    if any(a == "session" and b == "id" for a, b in zip(segments, segments[1:])):
-        return True
-    words = [seg for seg in segments if not seg.isdigit()]
-    return bool(words) and words[-1] in _CREDENTIAL_LAST_SEGMENTS
 
 
 def _text_mentions_credential(text: str) -> bool:
@@ -949,12 +981,7 @@ def _text_mentions_credential(text: str) -> bool:
 
 def _credential_headers(headers: dict[str, str]) -> list[str]:
     """Header names that look like they carry a credential."""
-    found = [
-        name
-        for name in headers
-        if name.lower() in _CREDENTIAL_HEADER_NAMES or _is_credential_name(name)
-    ]
-    return sorted(found, key=str.lower)
+    return sorted(filter(is_credential_name, headers), key=str.lower)
 
 
 def _display_name(name: str) -> str:
@@ -981,9 +1008,9 @@ def _credential_form_fields(encoded: str) -> set[str]:
     found = {
         _display_name(name)
         for name, _ in parse_qsl(pairs, keep_blank_values=True)
-        if _is_credential_name(name)
+        if is_credential_name(name)
     }
-    if any("=" not in part and _is_credential_name(unquote_plus(part)) for part in parts):
+    if any("=" not in part and is_credential_name(unquote_plus(part)) for part in parts):
         found.add(_UNNAMED)
     return found
 
@@ -1048,7 +1075,7 @@ def _credential_body_fields(entry: HarEntry) -> tuple[set[str], bool]:
             node = stack.pop()
             if isinstance(node, dict):
                 for key, value in node.items():
-                    if _is_credential_name(key):
+                    if is_credential_name(key):
                         names.add(_display_name(key))
                     stack.append(value)
             elif isinstance(node, list):
@@ -1065,7 +1092,7 @@ def _credential_body_fields(entry: HarEntry) -> tuple[set[str], bool]:
             return fields, False
     elif "multipart/" in content_type:
         fields = {
-            _display_name(n) for n in _MULTIPART_NAME_RE.findall(body) if _is_credential_name(n)
+            _display_name(n) for n in _MULTIPART_NAME_RE.findall(body) if is_credential_name(n)
         }
         if fields:
             return fields, False
@@ -1146,12 +1173,6 @@ def _warn_on_credentials(
     )
 
 
-#: Header names whose removal usually means "this scenario will not authenticate".
-_CREDENTIAL_HEADERS = frozenset(
-    {"cookie", "authorization", "proxy-authorization", "x-api-key", "x-auth-token"}
-)
-
-
 def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -> None:
     """Say which request headers --preserve-headers left out, and why once.
 
@@ -1177,7 +1198,7 @@ def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -
     # A skipped header that carries a session is worth a warning rather than an
     # info line: the generated scenario would replay unauthenticated, and nothing
     # in the file says so. Only names are ever printed.
-    carriers = sorted(name for name in dropped if name.lower() in _CREDENTIAL_HEADERS)
+    carriers = sorted(filter(is_credential_name, dropped))
     if carriers:
         logger.warning(
             "Skipped request header(s) that usually carry a session: %s. "
@@ -1215,6 +1236,8 @@ def convert_har(
         config = HarImportConfig()
 
     entries = parse_har(har_path)
+    if not entries:
+        raise ValueError("The HAR file has no usable request")
     filtered, unsupported, had_http = _filter_entries(entries, config)
     skipped = ""
     if unsupported:
@@ -1278,7 +1301,7 @@ def convert_har(
         # The url-file format cannot carry request bodies. If any filtered
         # entry recorded a body, warn so the user knows POST/PUT payloads are
         # dropped (and can switch to --format scenario to preserve them).
-        dropped = sum(1 for e in filtered if e.body)
+        dropped = sum(1 for e in filtered if e.body or e.form_lost)
         if dropped > 0:
             logger.warning(
                 "%d HAR entries with request bodies were dropped; "
@@ -1287,6 +1310,8 @@ def convert_har(
                 dropped,
             )
         content = har_to_url_file(filtered)
+        if not content.strip():
+            raise ValueError("Nothing to write: no recorded URL can be a target")
     else:
         raise ValueError(
             f"Unknown output format: {output_format!r} (expected 'scenario' or 'url-file')"

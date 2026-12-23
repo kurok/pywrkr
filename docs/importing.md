@@ -36,7 +36,7 @@ choose "Save all as HAR with content". Proxies such as Charles and Fiddler also 
 | `--skip-headers NAME` | none | Add a header to the skip list (repeatable, one name each). |
 | `--keep-header NAME` | none | Remove a header from the skip list (repeatable). |
 | `--no-think-time` | off | Do not derive pauses from the recording. |
-| `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. |
+| `--think-time-multiplier X` | `1.0` | Multiply the derived pauses. At least 0. |
 | `--assert-status` | off | Add `assert_status` for recorded 2xx and 3xx responses. |
 
 Filter rules:
@@ -51,7 +51,8 @@ Filter rules:
 Dropped:
 
 - Entries that are not `http` or `https`. `ws`, `wss` and `ftp` entries are counted in a warning.
-  `data:` and similar are dropped silently. Entries with an invalid method are skipped.
+  `data:` and similar are dropped silently.
+- Entries with an invalid method or URL, with a warning.
 - Static assets, unless `--include-static`. The extension of the URL path decides: `.css`, `.js`,
   `.map`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.ico`, `.webp`, `.avif`, `.woff`, `.woff2`,
   `.ttf`, `.eot`, `.otf`, `.mp4`, `.webm`, `.mp3`, `.ogg`.
@@ -71,17 +72,24 @@ Headers:
   always dropped, also with `--keep-header`. A server refuses a request that carries them.
 
 Recorded text that contains `${...}` is treated as a [template](scenarios.md#templates) when the
-scenario runs.
+scenario runs. A request with a template that pywrkr cannot fill, such as `${price(1)}` or
+`${foo.bar}`, is left out of the scenario with a warning, because the file would not load.
+For the others, a warning names the steps and the place (path, header or body):
+
+- An unknown `${name}` stops the step. Supply the value, or set `"on_template_error": "keep_literal"`
+  in the scenario to send the text as recorded.
+- A function such as `${uuid()}` is always replaced, so the server gets another value than the
+  recorded one. There is no way to send that text as it is.
 
 ### Scenario output
 
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
 - A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
-  headers. JSON object and array bodies are written as JSON. URL-encoded forms stored as
-  `postData.params` keep their field order and repeated names. Recorded text takes precedence.
-  The importer warns if the parameters cannot be represented as a URL-encoded body.
-  Steps are named `Step N: METHOD /path`.
+  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+- A URL-encoded form that the recording lists as parameters (`postData.params`) becomes the body, with
+  the order and repeated names kept. The recorded text wins if there is one. For a multipart form or a
+  file listed this way, the step has no body and pywrkr warns.
 - The pause on a step runs after its request. It is the time between the end of this request and the
   start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
   Without timestamps, this request's duration is used. A zero pause is not written, and the last
@@ -91,10 +99,8 @@ scenario runs.
 
 One `METHOD URL` line per request (`GET` lines have only the URL). Duplicates are removed. Hosts may
 differ. **Headers, bodies, pauses and assertions are not carried.** pywrkr warns when bodies are
-dropped.
-
-A request with a method that `--url-file` does not read, such as `PROPFIND`, is skipped with a
-warning. The import fails when no other request is left.
+dropped, and when it skips a request whose method a [URL file](load-modes.md#url-file-format) cannot hold, such as
+`PROPFIND`. The import fails if no request is left.
 
 ### Recorded credentials
 
@@ -148,8 +154,8 @@ needs `pip install "pywrkr[yaml]"`. Swagger 2.0 is rejected; convert it first.
 | `--tag TAG`, `--tag-filter TAG` | all | Keep operations with this tag, ignoring case (repeatable). |
 | `--base-url URL` | first usable `servers[].url` | Target URL to write. |
 | `--assert-status` | off | Assert the lowest documented 2xx status. |
-| `--think-time SECONDS` | none | Scenario `think_time`. `0` means no pause. |
-| `--timeout SECONDS` | `30` | Timeout for fetching the spec. |
+| `--think-time SECONDS` | none | Scenario `think_time`, at least 0. `0` means no pause. |
+| `--timeout SECONDS` | `30` | Timeout for fetching the spec, above 0. |
 | `--ssl-verify` | off | Verify the spec host's certificate (`PYWRKR_SSL_VERIFY`). |
 | `--ca-bundle FILE` | none | Trust this CA; implies `--ssl-verify` (`PYWRKR_CA_BUNDLE`). |
 | `--allow-insecure-credentials` | off | Send URL credentials without verification (`PYWRKR_ALLOW_INSECURE_CREDENTIALS`). |
@@ -164,10 +170,14 @@ To add write operations, name all the methods you want: `--method GET --method P
 pywrkr does not invent data such as ids.
 
 - A schema value comes from `example`, then `examples[0]`, `default`, the first `enum` value or
-  `const`. A parameter's or request body's own `example` wins. For `allOf`, `anyOf` and `oneOf`,
+  `const`. A parameter's or request body's own `example` wins, then the first entry with a `value` in
+  its `examples`. For `allOf`, `anyOf` and `oneOf`,
   only the first option is read.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
 - An optional parameter with no such value is left out. Cookie parameters are not written.
+- Arrays and objects follow the parameter's `style` and `explode`. By default a query array repeats the
+  name (`?tag=red&tag=blue`), and a path or header array is comma-separated. The report names a value
+  that its style cannot hold, such as a nested array.
 - A request body is generated only for JSON content types. Every property is filled, required or
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
@@ -179,11 +189,13 @@ pywrkr does not invent data such as ids.
   schema's type is not `string`. For other types, such as `application/x-ndjson`, a string is always
   sent as written.
 - A body example or default that is null or empty is sent as `null` only when the schema allows null.
-  Otherwise it counts as not given.
-- `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
-  every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
+  Otherwise it counts as not given. This also applies to each property and array item.
+- The `components.securitySchemes` that an operation needs become headers of its step. These are the
+  ones in its own `security`, or in the top-level `security` if it has none. `security: []` means
+  public, so such a step (a login, for example) gets no auth header. If the spec has no `security`
+  at all, every step gets all schemes. HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
-  the report. Per-operation `security` is not read. No credentials are written.
+  the report. No credentials are written.
 
 Steps are named after `operationId`, or `METHOD /path`.
 
@@ -207,6 +219,9 @@ A placeholder such as `${widgetId}` is a plain variable. Set it with an `extract
 to `${set.column}` and add a [data set](scenarios.md#data-sets). `--data` cannot set a plain
 variable.
 
+Characters that a placeholder name cannot have become `_`. If two parameters of an operation, such as
+`user-id` and `user_id`, would then get the same name, one of them gets a number: `${user_id_2}`.
+
 Which `POST` produces the id a later `GET` needs is not inferred. When nothing matches, pywrkr
 writes a scenario with no steps, which cannot be run.
 
@@ -215,8 +230,13 @@ writes a scenario with no steps, which cannot be run.
 - A path in the server URL is part of each step. With `https://api.example.com/v1`, `base_url` is
   `https://api.example.com` and the steps request `/v1/widgets`. If you pass another URL when you
   run, only its scheme, host and port are used ([target host rules](scenarios.md#target-host-rules)).
-- With no usable `servers[].url` (relative or templated) and no `--base-url`, pass the URL when you
+- A relative `servers[].url`, such as `/api/v1`, also becomes part of each step. The host comes from
+  `--base-url`, or from the URL that you imported the spec from. With neither, pass the URL when you
   run.
+- In a templated `servers[].url`, such as `https://{region}.example.com/v2`, the `default` of each
+  variable is used. If one has none, the entry is ignored and listed under Skipped.
+- `--base-url` with a path replaces the server URL completely. Without a path it keeps the path of a
+  relative server URL, but not the path of an absolute one. The report says so.
 - An `https` scenario with an `Authorization` header needs `--ssl-verify`.
 - Without `openapi-import --think-time`, the file sets no pause. Pass `--think-time 0` when you run it
   to skip the default one-second pause.
@@ -224,11 +244,10 @@ writes a scenario with no steps, which cannot be run.
 ### URL-file output
 
 `--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
-`TRACE` operations are reported as skipped, because `--url-file` does not read that method. The import
-fails when no other operation is left.
-It needs an absolute `--base-url` or `servers[].url`. Headers, bodies, names, pauses and assertions
+It needs a host from `--base-url`, `servers[].url` or the spec's own URL. Headers, bodies, names, pauses and assertions
 are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
-file.
+file. A URL file cannot hold `TRACE`: such operations are listed as skipped. The import fails if no
+operation is left.
 
 ### Text from the spec is data
 
@@ -237,7 +256,7 @@ file.
 - An operation whose path key, header parameters or body contain `${` is skipped and listed under
   Skipped, without the value. Add it by hand.
 - Path keys that do not start with `/` are skipped.
-- A `servers[].url` that is not a clean absolute `http(s)` URL is ignored. A bad `--base-url` is an
+- A `servers[].url` that is neither a clean `http(s)` URL nor a relative one is ignored. A bad `--base-url` is an
   error.
 - `$ref` must point inside the same document. Bundle multi-file specs first
   (for example `redocly bundle`).
@@ -257,7 +276,7 @@ file.
 |------|---------|
 | 0 | Output written. |
 | 1 | The spec could not be fetched (refused, timeout, 5xx), or the output file could not be written. |
-| 64 | Bad option, unreadable or invalid input, nothing left after HAR filtering, or an output directory that does not exist. |
+| 64 | Bad option, unreadable or invalid input, nothing left to write (but see [scenarios without steps](#the-report)), or an output directory that does not exist. |
 
 See also [exit codes](cli-reference.md#exit-codes).
 

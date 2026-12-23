@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Sequence
 
-from pywrkr.config import WorkerStats
+from pywrkr.config import LatencySampler, WorkerStats
 
 if TYPE_CHECKING:
     from pywrkr.config import ActiveUsers, BenchmarkConfig
@@ -60,6 +60,13 @@ _WINDOW_PERCENTILES = (50, 95, 99)
 #: Cap on raw samples carried with one snapshot. Enough for a stable p99 while
 #: keeping a distributed interval's payload bounded regardless of throughput.
 _MAX_WIRE_SAMPLES = 1000
+
+#: Most latencies kept from one interval. A snapshot is computed on the event
+#: loop that sends the load, so its cost must not grow with the request rate:
+#: 260,000 latencies stopped the load for about 150 ms, and the requests in
+#: flight were then reported that much slower. The extremes, the mean and the
+#: standard deviation still cover every request.
+_WINDOW_SAMPLES = 10_000
 
 
 def window_percentiles(samples: Sequence[float]) -> dict[str, float]:
@@ -101,6 +108,9 @@ class Snapshot:
     #: own. Off by default -- a single-node run would pay for a copy it never
     #: reads.
     window_samples: tuple[float, ...] = ()
+    #: How many latencies the interval had. ``window_samples`` is capped, so a
+    #: master needs this to know how many of them each sample stands for.
+    window_sample_count: int = 0
 
     @property
     def requests_per_sec(self) -> float:
@@ -249,6 +259,9 @@ class StreamingExporter:
             self._push_to_endpoints = False
         self._keep_samples = keep_samples
         self._max_samples = max_samples
+        # One sampler for all workers: they share the loop, and a sample of each
+        # would have to be merged at every tick.
+        self._window = LatencySampler(_WINDOW_SAMPLES)
 
         self._last_mark = self._start
         self._last_requests = 0
@@ -269,7 +282,7 @@ class StreamingExporter:
         without streaming export should not pay.
         """
         if stats.window_latencies is None:
-            stats.window_latencies = []
+            stats.window_latencies = self._window
 
     async def start(self) -> None:
         """Spawn the sampler and sender tasks."""
@@ -305,19 +318,16 @@ class StreamingExporter:
 
     # -- sampling ----------------------------------------------------------
 
-    def _drain_window(self) -> list[float]:
-        """Take and clear every worker's window samples."""
-        samples: list[float] = []
+    def _drain_window(self) -> LatencySampler:
+        """Take the interval's latencies and give every worker an empty sampler."""
+        window, self._window = self._window, LatencySampler(_WINDOW_SAMPLES)
         for stats in self._all_stats:
             buffer = stats.window_latencies
-            if buffer is None:
-                # A user that ramped up after the exporter started.
-                self.enable_window_capture(stats)
-                continue
-            if buffer:
-                samples.extend(buffer)
-                buffer.clear()
-        return samples
+            if buffer is not None and buffer is not window:
+                window.extend(buffer)
+            # Also for a user that ramped up after the exporter started.
+            stats.window_latencies = self._window
+        return window
 
     def _build_snapshot(self, final: bool = False) -> Snapshot:
         now = time.monotonic()
@@ -325,6 +335,7 @@ class StreamingExporter:
         total_errors = sum(s.errors for s in self._all_stats)
         total_bytes = sum(s.total_bytes for s in self._all_stats)
         samples = self._drain_window()
+        ordered = sorted(samples)  # once: sorting it again costs almost nothing
 
         window_seconds = max(now - self._last_mark, 1e-9)
         snapshot = Snapshot(
@@ -335,9 +346,10 @@ class StreamingExporter:
             window_seconds=window_seconds,
             window_requests=max(total_requests - self._last_requests, 0),
             window_errors=max(total_errors - self._last_errors, 0),
-            window_percentiles=window_percentiles(samples),
-            window_latency=_window_latency(samples),
+            window_percentiles=window_percentiles(ordered),
+            window_latency={**_window_latency(ordered), **_exact_latency(samples)},
             window_samples=self._wire_samples(samples),
+            window_sample_count=samples.total_seen,
             active_users=self._active_users.count if self._active_users is not None else None,
             target_rate=_current_target_rate(self._rate_limiter),
             final=final,
@@ -502,17 +514,80 @@ def _window_latency(samples: Sequence[float]) -> dict[str, float]:
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:
         return {}
+    # Not statistics.mean and stdev: they are exact, and ten times slower.
     try:
-        stdev = statistics.stdev(finite) if len(finite) > 1 else 0.0
+        mean = math.fsum(finite) / len(finite)
+        spread = math.fsum((x - mean) ** 2 for x in finite)
+        stdev = math.sqrt(spread / (len(finite) - 1)) if len(finite) > 1 else 0.0
     except (ArithmeticError, ValueError):
         # Samples near the float limit overflow the variance.
-        stdev = 0.0
+        mean, stdev = statistics.mean(finite), 0.0
     return {
         "min": min(finite),
         "max": max(finite),
-        "mean": statistics.mean(finite),
+        "mean": mean,
         "median": statistics.median(finite),
         "stdev": stdev,
+    }
+
+
+def _exact_latency(samples: LatencySampler) -> dict[str, float]:
+    """The values that cover every latency of the interval, if *samples* left some out."""
+    from pywrkr.reporting import LatencySummary
+
+    summary = LatencySummary(samples)
+    if not summary.sampled:
+        return {}
+    return {
+        "min": summary.min,
+        "max": summary.max,
+        "mean": summary.mean,
+        "stdev": summary.stdev,
+    }
+
+
+def pooled_window(
+    parts: "Sequence[tuple[Sequence[float], int]]",
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Percentiles and latency summary of several capped samples together.
+
+    Args:
+        parts: For each source, its samples and the number of latencies that
+            they stand for. A source has the weight of that number: a busy
+            worker sends no more samples than a quiet one, so counting every
+            sample the same let the quiet one set the percentiles.
+
+    Returns:
+        The values of :func:`window_percentiles` and :func:`_window_latency`.
+    """
+    weighted: list[tuple[float, float]] = []
+    for samples, count in parts:
+        finite = [x for x in samples if math.isfinite(x)]
+        if finite:
+            weight = max(count, len(finite)) / len(finite)
+            weighted.extend((x, weight) for x in finite)
+    values = [x for x, _ in weighted]
+    if len({weight for _, weight in weighted}) <= 1:
+        return window_percentiles(values), _window_latency(values)
+
+    weighted.sort()
+    total = math.fsum(weight for _, weight in weighted)
+    percentiles: dict[str, float] = {}
+    seen = 0.0
+    wanted = list(_WINDOW_PERCENTILES)
+    for value, weight in weighted:
+        seen += weight
+        # The tolerance absorbs the rounding of the running sum.
+        while wanted and seen >= wanted[0] / 100 * total * (1 - 1e-9):
+            percentiles[f"p{wanted.pop(0)}"] = value
+    mean = math.fsum(value * weight for value, weight in weighted) / total
+    variance = math.fsum(weight * (value - mean) ** 2 for value, weight in weighted) / total
+    return percentiles, {
+        "min": weighted[0][0],
+        "max": weighted[-1][0],
+        "mean": mean,
+        "median": percentiles["p50"],
+        "stdev": math.sqrt(variance),
     }
 
 

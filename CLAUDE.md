@@ -104,13 +104,13 @@ All jobs run on `push` to main and on every PR:
 3. **test** — ubuntu-latest × 3.14 (Ubuntu 26.04 LTS python3), with coverage (85% threshold). macOS is not tested here: see `macos-tests.yml` below
 4. **typecheck** — mypy with configured overrides
 5. **security** — bandit + pip-audit
-6. **test-otel** — the OTel export tests with the `[otel]` extra installed
+6. **test-otel** — the whole suite with the `[otel]` extra installed; fails when a test is skipped for a reason that `.github/scripts/check_skipped_tests.py` does not list
 7. **release-build** — builds the sdist/wheel from the hash-pinned `requirements-build.txt`
 8. **all-checks-pass** — gate job that fails unless every job above succeeded
 
 Separate workflows: `codeql.yml` (CodeQL, `security-and-quality` queries), `action-test.yml` (the GitHub Action), `docker-publish.yml`, `multi-region-image.yml` (builds `infra/multi-region/Dockerfile` on PRs), `sanitize-pr-description.yml`, `release.yml`/`publish.yml` (releases).
 
-**macOS tests** (`macos-tests.yml`, macos-latest × 3.15, Homebrew's python3) run only for a release: `publish.yml` calls them on a `v*` tag and builds and publishes to PyPI only after they pass. To check `main` before tagging: `gh workflow run macos-tests.yml --ref main`. If GitHub has no macOS runner, re-run the failed jobs of the publish run.
+**macOS tests** (`macos-tests.yml`, macos-latest × 3.15, Homebrew's python3) run only for a release: `publish.yml` calls them on a `vX.Y.Z` tag and builds and publishes to PyPI only after they pass. To check `main` before tagging: `gh workflow run macos-tests.yml --ref main`. If GitHub has no macOS runner, re-run the failed jobs of the publish run.
 
 Coverage uploads to Codecov from the Ubuntu/3.14 job.
 
@@ -160,6 +160,6 @@ for a build with `gh workflow run docker-publish.yml --ref main -f tag=nightly`.
 - Distributed mode uses TCP protocol on port 9220 by default (the single-region stack uses 9000) — be careful with serialization changes
 - OpenTelemetry export is an optional dependency — guard imports with try/except (the Prometheus push needs no extra package)
 - When releasing, update `version` in `pyproject.toml` only — `__version__` is derived from installed package metadata via `importlib.metadata` (see #149), so there is no second location to update
-- Release automation triggers on `v*` tags — verifies version matches pyproject.toml
+- Release automation triggers on `vX.Y.Z` tags. The GitHub release, PyPI and Docker workflows each run `.github/scripts/check_release_tag.py` first, so a tag that does not match `version` in pyproject.toml publishes nothing. An alias such as `v2` starts none of them
 - Timing-sensitive tests should assert on **total elapsed time**, not individual intervals (CI runners have jitter)
 - pytest runs with `-n 7` by default (parallel) — tests must not depend on shared state

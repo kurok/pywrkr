@@ -371,7 +371,7 @@ class TestResultsSection(unittest.TestCase):
         )
         self.assertEqual(
             sorted(section["connections"]),
-            ["dropped", "failed", "opened", "peak_concurrent", "reconnects"],
+            ["dropped", "failed", "opened", "peak_concurrent", "reconnects", "unfinished"],
         )
         self.assertEqual(sorted(section["close"]), ["codes", "frames_sent", "unacknowledged"])
 
@@ -654,7 +654,7 @@ class TestWebSocketBenchmark(WsServerCase):
         reported: list[float] = []
 
         with patch(
-            "pywrkr.reporting.print_results",
+            "pywrkr.run_lifecycle.print_results",
             side_effect=lambda stats, duration, *a, **kw: reported.append(duration),
         ):
             started = time.monotonic()

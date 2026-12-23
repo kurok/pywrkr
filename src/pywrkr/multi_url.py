@@ -1,5 +1,6 @@
 """Multi-URL testing mode for pywrkr."""
 
+import io
 import logging
 import os
 import pathlib
@@ -9,6 +10,7 @@ from dataclasses import replace
 from pywrkr.backends import check_ca_bundle
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import EXIT_INTERRUPTED, combine_exit_codes
+from pywrkr.input_files import read_input_text
 from pywrkr.multi_baseline import (
     _save_skip_reason,
     check_multi_url_baseline,
@@ -56,11 +58,8 @@ def load_url_file(path: str) -> list[UrlEntry]:
     Text after the URL is an error, not silently dropped: write a space in a
     URL as ``%20``.
     """
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"URL file not found: {path}")
-
     entries: list[UrlEntry] = []
-    with open(path, "r") as f:
+    with io.StringIO(read_input_text(path, "URL file")) as f:
         for line_num, raw_line in enumerate(f, 1):
             line = raw_line.strip()
             if not line or line.startswith("#"):

@@ -24,11 +24,11 @@ import asyncio
 import contextlib
 import logging
 import os
-import re
 import ssl
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
@@ -36,12 +36,15 @@ import aiohttp
 from aiohttp import connector as aiohttp_connector
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
+from pywrkr.credential_names import is_credential_name
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 from pywrkr.redirects import (
     HTTPX_CHAIN,
+    HTTPX_COOKIE,
     RedirectChain,
     aiohttp_redirect_middleware,
     guard_redirects,
+    httpx_cookie_hook,
     httpx_redirect_hook,
 )
 
@@ -309,34 +312,6 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
     return any(is_tls(u) for u in candidates)
 
 
-_CREDENTIAL_HEADER_WORDS = (
-    "auth",
-    "token",
-    "api-key",
-    "apikey",
-    "api_key",
-    "secret",
-    "cookie",
-    "session",
-    "password",
-    "passwd",
-    "credential",
-    "csrf",
-    "signature",
-)
-# A name ending in "key" after a separator (Ocp-Apim-Subscription-Key, X_Key),
-# but not an unrelated word such as Monkey.
-_KEY_SUFFIX = re.compile(r"[-_]key$")
-
-
-def _is_credential_header(name: str) -> bool:
-    """Whether a request header name usually carries a credential."""
-    lowered = name.strip().lower()
-    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS) or bool(
-        _KEY_SUFFIX.search(lowered)
-    )
-
-
 def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> bool:
     """True when the run sends a credential: Basic auth, cookies, a credential
     header (on the config or on a scenario step) or userinfo in a target URL."""
@@ -346,7 +321,7 @@ def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> boo
     if config.scenario is not None:
         for step in config.scenario.steps:
             names += list(step.headers or {})
-    if any(_is_credential_header(name) for name in names):
+    if any(is_credential_name(name) for name in names):
         return True
     for target in targets:
         try:
@@ -424,9 +399,9 @@ def check_ca_bundle(
 def ssl_context_from(ssl_config: "SSLConfig") -> "ssl.SSLContext":
     """Build a context from --ssl-verify / --ca-bundle, with no scheme opinion.
 
-    Split out from :func:`build_ssl_context` so ``wss://`` gets byte-identical
-    TLS behaviour to ``https://`` rather than a second implementation that
-    drifts from it.
+    Split out from :func:`build_ssl_context` so ``wss://`` and ``--http2`` get
+    byte-identical TLS behaviour to ``https://`` rather than a second
+    implementation that drifts from it.
     """
     ssl_ctx = ssl.create_default_context()
     if not ssl_config.verify:
@@ -919,7 +894,7 @@ class HttpxSession(BackendSession):
     buffering the whole body up front.
     """
 
-    __slots__ = ("_client", "_httpx", "_stats", "_collect_phases", "_drop_cookies", "_backend")
+    __slots__ = ("_client", "_httpx", "_stats", "_collect_phases", "_backend")
 
     def __init__(
         self,
@@ -927,7 +902,6 @@ class HttpxSession(BackendSession):
         httpx_mod,
         stats: WorkerStats,
         collect_phases: bool,
-        drop_cookies: bool,
         backend: "HttpxBackend | None" = None,
     ) -> None:
         self._backend = backend
@@ -935,7 +909,6 @@ class HttpxSession(BackendSession):
         self._httpx = httpx_mod
         self._stats = stats
         self._collect_phases = collect_phases
-        self._drop_cookies = drop_cookies
 
     async def __aenter__(self) -> "HttpxSession":
         await self._client.__aenter__()
@@ -1002,15 +975,22 @@ class HttpxSession(BackendSession):
             generation = self._backend.generation if self._backend is not None else 0
             try:
                 # Redirected requests carry the extensions, and so the chain, over.
-                extensions = (
+                extensions: dict = (
                     {HTTPX_CHAIN: RedirectChain(headers, self._stats)}
                     if self._client.follow_redirects
                     else {}
                 )
+                cookies = [v for name, v in headers.items() if name.lower() == "cookie"]
+                if cookies:
+                    # Added by httpx_cookie_hook. httpx takes only ASCII headers.
+                    extensions[HTTPX_COOKIE] = "; ".join(cookies)
+                    extensions[HTTPX_COOKIE].encode("ascii")
                 request = self._client.build_request(
                     method,
                     url,
-                    headers=headers,
+                    headers={n: v for n, v in headers.items() if n.lower() != "cookie"}
+                    if cookies
+                    else headers,
                     content=body,
                     extensions=extensions,
                     timeout=self._httpx.Timeout(
@@ -1072,9 +1052,6 @@ class HttpxSession(BackendSession):
                     await asyncio.shield(self._backend.evict_connections(generation, close=close))
                 raise
             else:
-                if self._drop_cookies:
-                    # No DummyCookieJar equivalent in httpx, so emulate one.
-                    self._client.cookies.clear()
                 return response
         raise AssertionError("unreachable: the second attempt returns or raises")
 
@@ -1192,12 +1169,11 @@ class HttpxBackend(Backend):
             verify=self._verify(),
         )
 
-    def _verify(self):
+    def _verify(self) -> "ssl.SSLContext | bool":
+        """The same trust as the default backend. httpx alone reads only certifi's CAs."""
         if self._cleartext:
             return True  # unused for http://
-        if not self._config.ssl_config.verify:
-            return False
-        return self._config.ssl_config.ca_bundle or True
+        return ssl_context_from(self._config.ssl_config)
 
     def create_session(self, stats: WorkerStats, isolate_cookies: bool = True) -> BackendSession:
         # Each client keeps its own Cookies, which is what isolates one virtual
@@ -1206,15 +1182,19 @@ class HttpxBackend(Backend):
             transport=self._transport,
             follow_redirects=self._config.follow_redirects,
             timeout=self._httpx.Timeout(self._config.timeout_sec),
+            # A jar that accepts no domain is httpx's DummyCookieJar: also a
+            # redirect must not get a cookie that the hop before it set.
+            cookies=None
+            if self._config.session_cookies
+            else CookieJar(DefaultCookiePolicy(allowed_domains=[])),
         )
-        if self._config.follow_redirects:
-            client.event_hooks = {"request": [httpx_redirect_hook(client.headers)]}
+        hooks = [httpx_redirect_hook(client.headers)] if self._config.follow_redirects else []
+        client.event_hooks = {"request": [*hooks, httpx_cookie_hook]}
         return HttpxSession(
             client,
             self._httpx,
             stats,
             collect_phases=self._config.latency_breakdown,
-            drop_cookies=not self._config.session_cookies,
             backend=self,
         )
 

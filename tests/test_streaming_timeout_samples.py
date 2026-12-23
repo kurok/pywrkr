@@ -1,3 +1,5 @@
+"""A failed request keeps its latency in the interval snapshots (#664)."""
+
 import asyncio
 import statistics
 import unittest

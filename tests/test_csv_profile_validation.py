@@ -39,6 +39,16 @@ class TestAccepted(unittest.TestCase):
         self.assertTrue(profile.is_multiplier)
         self.assertAlmostEqual(profile.rate_at(2.0, 2.0, 100.0), 100.0)
 
+    def test_a_byte_order_mark_changes_nothing(self):
+        for text in ("0,200\n1,0\n", "time_sec,multiplier\n0,0.2\n2,1.0\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                path = pathlib.Path(d) / "p.csv"
+                path.write_text(text, encoding="utf-8-sig")
+                profile = CsvProfile(str(path))
+                self.assertEqual(profile.points, _profile(text).points)
+                self.assertEqual(len(profile.points), 2)
+                self.assertEqual(profile.is_multiplier, "multiplier" in text)
+
     def test_zero_is_allowed(self):
         profile = _profile("time_sec,rate\n0,0\n2,80\n")
         self.assertAlmostEqual(profile.rate_at(0.0, 2.0, 100.0), 0.0)
@@ -64,6 +74,23 @@ class TestAccepted(unittest.TestCase):
         profile = _profile("time_sec,rate\n0,100\n0,10\n4,50\n")
         self.assertEqual(profile.rate_at(0.0, 4.0, 100.0), 10.0)
         self.assertAlmostEqual(profile.rate_at(2.0, 4.0, 100.0), 30.0)
+
+
+class TestFirstRow(unittest.TestCase):
+    def test_a_damaged_point_is_not_taken_for_a_header(self):
+        for row in ("O,10", ",10", "0s,10"):
+            with (
+                self.subTest(row=row),
+                self.assertRaisesRegex(ValueError, r"Invalid time .*p\.csv \(line 1\)"),
+            ):
+                _profile(f"{row}\n1,20\n2,30\n")
+
+    def test_a_file_that_is_not_utf8_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "p.csv"
+            path.write_bytes(b"\xff\xfe0\x00,\x001\x00")
+            with self.assertRaisesRegex(ValueError, r"CSV traffic profile .*p\.csv: not UTF-8"):
+                CsvProfile(str(path))
 
 
 class TestRefused(unittest.TestCase):

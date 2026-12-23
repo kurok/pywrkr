@@ -778,26 +778,26 @@ def test_credential_name_rule_is_a_superset_of_mains_except_ordinary_words():
     is all that matched."""
     import re
 
-    from pywrkr.har_import import _is_credential_name
+    from pywrkr.credential_names import is_credential_name
 
     main_rule = re.compile(r"token|key|secret|password|sig", re.IGNORECASE)
     for name in _CREDENTIAL_NAMES + _ORDINARY_NAMES:
-        if main_rule.search(name) and not _is_credential_name(name):
+        if main_rule.search(name) and not is_credential_name(name):
             assert name in _ORDINARY_NAMES, name
 
 
 @pytest.mark.parametrize("name", _CREDENTIAL_NAMES)
 def test_credential_name_rule_flags(name):
-    from pywrkr.har_import import _is_credential_name
+    from pywrkr.credential_names import is_credential_name
 
-    assert _is_credential_name(name)
+    assert is_credential_name(name)
 
 
 @pytest.mark.parametrize("name", _ORDINARY_NAMES)
 def test_credential_name_rule_ignores(name):
-    from pywrkr.har_import import _is_credential_name
+    from pywrkr.credential_names import is_credential_name
 
-    assert not _is_credential_name(name)
+    assert not is_credential_name(name)
 
 
 def test_har_import_warns_on_subscription_key_query(tmp_path, caplog):
@@ -1006,11 +1006,11 @@ def test_long_names_are_judged_in_linear_time():
     """A base64 blob posted as a form body becomes one huge "field name"."""
     import time
 
-    from pywrkr.har_import import _is_credential_name
+    from pywrkr.credential_names import is_credential_name
 
     start = time.perf_counter()
-    _is_credential_name("aB" * 40000)
-    _is_credential_name("aB" * 100)
+    is_credential_name("aB" * 40000)
+    is_credential_name("aB" * 100)
     assert time.perf_counter() - start < 1.0
 
 

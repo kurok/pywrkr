@@ -179,20 +179,6 @@ class TestFormatSummary(unittest.TestCase):
         self.assertEqual(record("test_health").name, "test_health")
 
 
-@pytest.mark.parametrize("workers", [0, 1, 2])
-def test_xdist_opt_in_is_consistent_across_processes(pytester, workers):
-    pytester.makepyfile("def test_normal(): pass")
-    result = pytester.runpytest_subprocess(
-        "--pywrkr-run", "-n", str(workers), "--max-worker-restart=0"
-    )
-    if workers > 1:
-        assert result.ret == pytest.ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(["*cannot be combined with pytest-xdist*"])
-    else:
-        result.assert_outcomes(passed=1)
-    assert "node down" not in result.stdout.str()
-
-
 class TestXdistDetection(unittest.TestCase):
     class FakeConfig:
         def __init__(self, numprocesses=None, worker=False):
@@ -212,6 +198,12 @@ class TestXdistDetection(unittest.TestCase):
 
     def test_auto_counts_as_more_than_one(self):
         self.assertGreater(xdist_worker_count(self.FakeConfig(numprocesses="auto")), 1)
+
+    def test_a_worker_knows_how_many_there_are(self):
+        config = self.FakeConfig(worker=True)
+        for count in (1, 3):
+            config.workerinput = {"workercount": count}
+            self.assertEqual(xdist_worker_count(config), count)
 
     def test_being_inside_a_worker_is_detected(self):
         self.assertGreater(xdist_worker_count(self.FakeConfig(worker=True)), 1)

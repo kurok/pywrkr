@@ -32,7 +32,7 @@ carries the documentation for that release. For step-by-step guides, see the
 | [Architecture](architecture.md) | Modules and how a run flows through them |
 | [Contributing](../CONTRIBUTING.md) | Setup, tests, pull requests |
 | [Infrastructure](../infra/README.md) | Terraform and Jenkins on AWS |
-| [Review progress for issues 646–692](review-646-692.md) | Draft scope, test results and remaining failures |
+| [Review progress for issues 646–692](review-646-692.md) | Draft scope, test results and what main has fixed since |
 
 `superpowers/` holds the original design notes for the multi-region infrastructure. They are a
 historical record and do not describe the current code.

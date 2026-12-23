@@ -6,7 +6,7 @@ import threading
 import pytest
 
 import pywrkr
-from pywrkr.main import _build_parser, _validate_load_params
+from pywrkr.main import _build_parser, _validate_load_params, _validate_url_and_mode
 from pywrkr.reporting import export_to_prometheus
 
 
@@ -38,7 +38,7 @@ def test_autofind_refuses_an_option_it_would_ignore(option, capsys):
     parser = _build_parser()
     args = parser.parse_args(["http://localhost/", "--autofind", *option])
     with pytest.raises(SystemExit) as info:
-        _validate_load_params(parser, args)
+        _validate_url_and_mode(parser, args)
     assert info.value.code == 64
     assert option[0] in capsys.readouterr().err
 
@@ -47,7 +47,9 @@ def test_autofind_accepts_the_options_it_uses():
     parser = _build_parser()
     argv = ["http://localhost/", "--autofind", "--json", "o.json", "--tag", "a=b", "-c", "5"]
     argv += ["--think-time", "0", "--timeout", "3", "-R", "--no-keepalive"]
-    _validate_load_params(parser, parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    _validate_url_and_mode(parser, args)
+    _validate_load_params(parser, args)
 
 
 @pytest.fixture

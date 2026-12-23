@@ -20,7 +20,10 @@ of a subcommand.
 whitespace or control characters. Write a space as `%20`. You can leave `URL` out with `--url-file`,
 with `--worker`, or with a `--scenario` file that has a `base_url`.
 
-A command-line error prints a message and exits `64` before any request.
+A command-line error prints a message and exits `64` before any request. So does a named input file
+that cannot be read. An input file can also be a pipe, such as `<(cmd)`, and a text file may start
+with a UTF-8 byte order mark. A missing `--baseline` file is
+[reported after the run](ci.md#missing-or-invalid-baseline).
 
 ## Main command
 
@@ -75,7 +78,8 @@ See [Load modes](load-modes.md) for the profile parameters and how the achieved 
 | `--max-p95` | `5.0` | Seconds, > 0. A step fails above this p95 latency. Also how long a step waits for its last answers |
 | `--max-error-rate` | `1.0` | Percent, >= 0. A step fails above this error rate |
 
-The `--autofind`-only options have no effect without `--autofind`.
+Without `--autofind`, the other options of this table have no effect. With `--worker` they are an
+error.
 
 `--autofind` sends plain GET requests. It rejects `-n`, `-d`, `-u`, `--rate`, `--rate-ramp`,
 `--traffic-profile`, `--threshold`, `-m` (other than GET), `-H`, `-b`, `-p`, `-A`, `-C`, `-l`,
@@ -86,7 +90,7 @@ It also rejects the other options that it cannot use: `--scenario`, `--data`, `-
 `--latency-breakdown`, `--live`, `--csv`, `--html`, `--html-report`, `--baseline`,
 `--save-baseline`, `--fail-on`, `--strict-config` and `--compare-format`.
 
-It uses `-c`, `--timeout`, `--keepalive`, `-R`, the think-time options, the TLS options, `--json`,
+It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every step), the think-time options, the TLS options, `--json`,
 `--tag` and the export options.
 
 ### Request
@@ -116,7 +120,7 @@ See [Protocols](protocols.md).
 | `--http2` | off | Needs the `http2` extra. Over `http://` it uses HTTP/2 with prior knowledge (h2c). Refused when `PYWRKR_DENY_PRIVATE_TARGETS` is on |
 | `--follow-redirects` | off | Follow 3xx responses instead of measuring them. Custom headers are not sent to another scheme, host or port |
 | `--no-read-body` | off | Release the connection without reading the body. Latency then excludes the body transfer, and the byte count includes only what was read |
-| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one |
+| `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one of the same target. A distributed run uses one reference for all workers |
 
 ### TLS
 
@@ -138,7 +142,7 @@ See [Output](output.md).
 | `-e`, `--csv` | none | Write a CSV percentile table to this file |
 | `-w`, `--html` | off | Also print the results as an HTML table |
 | `--html-report` | none | Write an HTML report with charts to this file |
-| `--live` | off | Live dashboard. Needs the `tui` extra |
+| `--live` | off | Live dashboard. Needs the `tui` extra. Rejected with `--master` |
 | `--latency-breakdown` | off | Report latency per phase. With `--http2` only TTFB and transfer are measured |
 | `-v`, `--verbosity` | `0` | `0` or `1`: no extra output. `2`: warnings, such as failed assertions. `3`: status code of each request. `4`: method, URL, status, size and latency of each request. Levels 3 and 4 write to stderr |
 
@@ -209,6 +213,11 @@ See [Distributed mode](distributed.md).
 
 `--master` conflicts with `--autofind`, `--url-file` and a `ws://` target.
 
+`--expect-workers`, `--bind`, `--port`, `--worker-wait-timeout` and `--allow-partial` are errors
+without `--master`, and `--worker-secret` is an error without `--master` or `--worker`. With
+`--worker`, the only other option is `--worker-secret`: a URL or any other option is an error. An
+option that repeats its default value is accepted.
+
 ### WebSocket
 
 These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.md).
@@ -232,7 +241,7 @@ A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-
 a redirected one.
 
 It also rejects `--export-interval` and `--live`, because metrics are exported once, at the end.
-`-t`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
+`-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive`, `--no-session-cookies` and
 `--no-read-body` have no effect, so a value other than the default is rejected.
 
 On an HTTP target, every `--ws-*` option is an error, unless it repeats the default value.
@@ -417,13 +426,18 @@ pywrkr https://api.example.com/ --ca-bundle /etc/ssl/certs/corporate-ca.pem
 `PYWRKR_SSL_VERIFY=0`. `PYWRKR_CA_BUNDLE` together with `PYWRKR_SSL_VERIFY=0` is an error (exit
 `64`). A bundle that cannot be loaded stops the run before the first request, when the run uses TLS.
 
+With verification, pywrkr trusts the CAs of the system. `--ca-bundle` adds the CAs in the file to them.
+This is the same for `https://`, `wss://` and `--http2`.
+
 **Credentials need verification.** A run exits `64`, and sends nothing, when all of these are true:
 
 1. The target, or a scenario step, is `https://` or `wss://`. A step whose address starts with
    `${...}` counts too.
 2. The run uses `-A`, `-C`, URL userinfo, or a header whose name suggests a credential. Such names
-   contain `auth`, `token`, `api-key`, `apikey`, `api_key`, `secret`, `cookie`, `session`,
-   `password`, `passwd`, `credential`, `csrf` or `signature`, or end in `-key` or `_key`.
+   contain `token`, `key`, `secret`, `pass`, `pwd`, `sig`, `credential`, `session`, `cookie`,
+   `csrf`, `xsrf` or `jwt`, or have `auth`, `authorization`, `authentication`, `bearer`, `sid` or
+   `otp` as a word. Common names without a secret, such as `Idempotency-Key`, `X-Cache-Key` or
+   `X-Author`, do not count. `har-import` uses the same rule for its warning.
 3. Verification is off.
 
 Turn verification on to fix it. For a lab target that you trust, use
