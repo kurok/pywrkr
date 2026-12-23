@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Averaging a baseline glob rounded the mean, so a change exactly at a `--fail-on` limit could count as a regression although the same single baseline passed. Rules now use the exact mean. (#671)
 - The documentation now says that the `error_rate` of a baseline glob is total errors over total requests, for the run and for each step. The rate is also exact now: a change exactly at a `--fail-on` limit, such as from 2/3% to 5/3% with `+1`, no longer counts as a regression. (#673)
 - Scenarios with more than 500 step names: a failed request could be counted twice, once under `[other steps]` and once under its own name, so a `--threshold` on that step could pass. Requests, errors and latencies of an attempt now always share one name. (#674)
+- `--data NAME=FILE` no longer needs the file it replaces: pywrkr used to exit 64 when that file was missing or lacked a column. Only the replacement is opened and checked. (#675)
 
 ## [6.0.0] - 2026-12-22
 

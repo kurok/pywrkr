@@ -1655,7 +1655,9 @@ def _parse_choice(data: dict, key: str, choices: tuple[str, ...]) -> str:
     return value
 
 
-def parse_data_spec(raw: object, base_dir: str) -> "dict[str, Feeder]":
+def parse_data_spec(
+    raw: object, base_dir: str, *, skip_data: frozenset[str] = frozenset()
+) -> "dict[str, Feeder]":
     """Load the scenario's ``data`` block into feeders.
 
     Each entry names a data set and gives its ``file`` plus an optional
@@ -1675,6 +1677,8 @@ def parse_data_spec(raw: object, base_dir: str) -> "dict[str, Feeder]":
 
     feeders: dict[str, Feeder] = {}
     for name, spec in raw.items():
+        if name in skip_data:
+            continue
         if not isinstance(spec, dict):
             raise ValueError(
                 f"Scenario data {name!r} must be an object like "
@@ -1887,8 +1891,12 @@ def _parse_scenario_content(content: str, ext: str) -> object:
         raise ScenarioParseError(f"{json_failure}YAML: {exc}") from None
 
 
-def load_scenario(path: str) -> Scenario:
-    """Load a scenario from a JSON or YAML file."""
+def load_scenario(path: str, *, skip_data: frozenset[str] = frozenset()) -> Scenario:
+    """Load a scenario from a JSON or YAML file.
+
+    The ``data`` entries named in *skip_data* are ignored and their files are not
+    opened: the caller supplies those data sets itself.
+    """
     logger.debug("Loading scenario from %s", path)
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Scenario file not found: {path}")
@@ -1986,7 +1994,9 @@ def load_scenario(path: str) -> Scenario:
             ):
                 raise ValueError(f"Scenario step {i} path must start with '/', '?' or '#'")
 
-    feeders = parse_data_spec(data.get("data"), os.path.dirname(os.path.abspath(path)))
+    feeders = parse_data_spec(
+        data.get("data"), os.path.dirname(os.path.abspath(path)), skip_data=skip_data
+    )
     # Not strict about unknown data sets yet: --data may still supply one.
     _validate_step_templates(steps, feeders, strict_datasets=False)
 
