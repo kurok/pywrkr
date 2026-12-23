@@ -32,6 +32,7 @@ from pywrkr.config import (
 from pywrkr.credential_names import is_credential_name
 from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
+from pywrkr.templating import iter_placeholders
 from pywrkr.terminal import safe_text
 
 logger = logging.getLogger(__name__)
@@ -604,6 +605,10 @@ def _compute_think_times(
     return think_times
 
 
+#: Steps named in one warning; the rest are counted.
+_MAX_LISTED_STEPS = 10
+
+
 def _load_problem(step: dict) -> str | None:
     """Why the scenario loader would refuse *step*, or None.
 
@@ -615,6 +620,58 @@ def _load_problem(step: dict) -> str | None:
     except ValueError as exc:
         return str(exc).removeprefix("Step 1 (request): ")
     return None
+
+
+def _template_kinds(value: object) -> set[str]:
+    """Which kinds of live placeholder *value* holds: ``name``, ``call``, or both."""
+    if isinstance(value, str):
+        return {"call" if m.group("func") else "name" for m in iter_placeholders(value)}
+    if isinstance(value, dict):
+        return _template_kinds([*value.keys(), *value.values()])
+    if isinstance(value, list):
+        return set().union(*map(_template_kinds, value))
+    return set()
+
+
+def _warn_on_recorded_templates(steps: list[dict]) -> None:
+    """Name the steps whose recorded text the scenario runner will treat as a template.
+
+    The recording is data, but a scenario has no escape for a literal ``${name}``.
+    Only the step and the place are printed, never the text.
+    """
+    affected: list[str] = []
+    kinds: set[str] = set()
+    for step in steps:
+        places = []
+        for place, key in (("path", "path"), ("header", "headers"), ("body", "body")):
+            found = _template_kinds(step.get(key))
+            if found:
+                places.append(place)
+                kinds |= found
+        if places:
+            affected.append(f"{step['name']} ({', '.join(places)})")
+    if not affected:
+        return
+    shown = "; ".join(affected[:_MAX_LISTED_STEPS])
+    if len(affected) > _MAX_LISTED_STEPS:
+        shown += f"; and {len(affected) - _MAX_LISTED_STEPS} more"
+    advice = []
+    if "name" in kinds:
+        advice.append(
+            "An unknown ${name} stops the step: supply the value, or set "
+            '"on_template_error": "keep_literal" in the scenario to send the text as recorded.'
+        )
+    if "call" in kinds:
+        advice.append(
+            "A function such as ${uuid()} is always replaced, so the server gets another "
+            "value than the recorded one."
+        )
+    logger.warning(
+        "Recorded text with ${...} becomes a live template in %d step(s): %s. %s",
+        len(affected),
+        safe_text(shown),
+        " ".join(advice),
+    )
 
 
 def har_to_scenario(
@@ -748,6 +805,7 @@ def har_to_scenario(
 
     if not steps:
         raise ValueError("Nothing to write: a scenario cannot hold any of the recorded requests")
+    _warn_on_recorded_templates(steps)
 
     # Derive base_url from the first entry's scheme + host
     first_parsed = urlparse(entries[0].url)

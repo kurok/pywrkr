@@ -73,6 +73,12 @@ Headers:
 Recorded text that contains `${...}` is treated as a [template](scenarios.md#templates) when the
 scenario runs. A request with a template that pywrkr cannot fill, such as `${price(1)}` or
 `${foo.bar}`, is left out of the scenario with a warning, because the file would not load.
+For the others, a warning names the steps and the place (path, header or body):
+
+- An unknown `${name}` stops the step. Supply the value, or set `"on_template_error": "keep_literal"`
+  in the scenario to send the text as recorded.
+- A function such as `${uuid()}` is always replaced, so the server gets another value than the
+  recorded one. There is no way to send that text as it is.
 
 ### Scenario output
 
