@@ -1557,6 +1557,8 @@ class AutofindConfig:
     otel_endpoint: str | None = None
     prom_remote_write: str | None = None
     export_interval: float | None = None
+    #: 0 to 4, for the requests of every step. See ``BenchmarkConfig.verbosity``.
+    verbosity: int = 0
 
 
 @dataclass
