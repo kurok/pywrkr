@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** a scenario file with an unknown key, such as a misspelled `assert_statuss`, or with `send`, `expect_message_contains` or `hold` in a step without `ws`, is now refused with exit code 64 and a hint; before, the key was ignored and the run could pass without its check. For notes use `description` or a key that starts with `_`, `$`, `#`, `//` or `x-`. (#727)
 - Internal clean-up: runs with `-c`, with `-u` and with a scenario now share one implementation of the stop conditions, `--rate`, the request count and the throughput series. Results, output and exit codes do not change. (#735)
 - **Behaviour change:** the multi-region Terraform stack no longer has the variable `confirm_production`, which nothing checked. Remove it from your `terraform.tfvars`; the production confirmation of the Jenkins pipeline (`CONFIRM_PRODUCTION_TARGET`) works as before. Other unused settings and module outputs of both AWS stacks are gone too. (#741)
+- The terminal, HTML report, `summary`, `compare` and the pytest plugin show a metric value in the same form, for example `42.67KB/s`, `4.77MB`, `1.234s` and `43,703`; the `--autofind` table shows latencies below a millisecond, `summary` of a `--url-file` result explains an unmeasured `step:` tail percentile, and `compare --format json` gives the unit `rate` for a step's `requests_per_sec`. (#746)
 
 ### Added
 

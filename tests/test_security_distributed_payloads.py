@@ -192,8 +192,7 @@ class TestDeserializeProgressBounds(unittest.TestCase):
 class TestWindowLatency(unittest.TestCase):
     def test_extreme_samples_do_not_raise(self):
         result = streaming._window_latency([1.7e308, -1.7e308])
-        self.assertIsInstance(result, dict)
-        self.assertEqual(result["stdev"], 0.0)
+        self.assertEqual(result, {"min": -1.7e308, "max": 1.7e308, "mean": 0.0})
 
 
 class TestMasterExporterIsolation(unittest.IsolatedAsyncioTestCase):

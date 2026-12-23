@@ -66,6 +66,7 @@ All paths are under `src/pywrkr/`.
 | Module | Purpose |
 |--------|---------|
 | `reporting.py` | Terminal, JSON, CSV and HTML output, thresholds, final metrics export |
+| `formatting.py` | How byte counts and durations are written in the reports |
 | `svg_charts.py`, `templates/` | Charts and page template of the HTML report |
 | `streaming.py` | Metrics export during the run |
 | `compare.py`, `multi_baseline.py` | Baseline comparison, for one run and per endpoint |

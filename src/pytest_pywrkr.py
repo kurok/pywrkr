@@ -152,9 +152,9 @@ def format_summary(records: "list[BenchRecord]") -> list[str]:
 
 def _format_metric(verdict) -> str:
     """Render a threshold's measured value in the unit its metric is in."""
-    from pywrkr.compare import format_value, metric_unit
+    from pywrkr.compare import format_metric
 
-    return format_value(verdict.actual, metric_unit(verdict.metric))
+    return format_metric(verdict.metric, verdict.actual)
 
 
 def _ms(seconds: float) -> str:

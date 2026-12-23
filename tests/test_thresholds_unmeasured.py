@@ -132,7 +132,7 @@ class TestOutput(unittest.TestCase):
     def test_measured_values_still_render_in_their_own_units(self):
         self.assertEqual(format_threshold_actual("p95", 0.1234), "123.40ms")
         self.assertEqual(format_threshold_actual("error_rate", 1.5), "1.50%")
-        self.assertEqual(format_threshold_actual("rps", 1234.5), "1234.50")
+        self.assertEqual(format_threshold_actual("rps", 1234.5), "1,234.50")
 
     def test_none_renders_as_not_measured_for_every_metric_kind(self):
         for metric in ("p95", "error_rate", "rps", "avg_latency"):

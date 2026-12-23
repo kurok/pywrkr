@@ -113,7 +113,7 @@ def test_write_output_files_keeps_writing_after_a_failure(tmp_path, capsys):
     config = BenchmarkConfig(
         url="http://x/", json_output=str(tmp_path / "missing" / "r.json"), csv_output=str(csv_path)
     )
-    ok = _write_output_files(_stats(), 1.0, 1, 0.0, config, file=StringIO())
+    ok = _write_output_files(_stats(), 1.0, 1, config, file=StringIO())
     assert ok is False
     assert csv_path.exists()
     assert "cannot write JSON results" in capsys.readouterr().err

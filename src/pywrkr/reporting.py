@@ -37,18 +37,17 @@ from urllib.parse import parse_qsl, unquote, urlparse, urlsplit, urlunparse, url
 
 from pywrkr.compare import (
     _ALIASES,
-    _BYTES,
-    _COUNT,
     _METRICS,
     _PERCENT,
     _PERCENTILE_KEYS,
-    _RATE,
     _SECONDS,
     SCHEMA_VERSION,
     TAIL_PERCENTILE_MIN_SAMPLES,
     ResultsError,
     _parse_metric_amount,
     compare_results,
+    format_metric,
+    format_value,
     load_baseline,
     metric_unit,
     metric_value,
@@ -72,6 +71,7 @@ from pywrkr.config import (
     loggable_url,
 )
 from pywrkr.exit_codes import EXIT_FAILED, combine_exit_codes
+from pywrkr.formatting import _step_decimals, format_bytes, format_duration
 from pywrkr.status_keys import status_code_name
 from pywrkr.svg_charts import bar_chart, donut_chart, line_chart
 from pywrkr.terminal import safe_text
@@ -400,34 +400,6 @@ def _load_template(name: str) -> Template:
 # ---------------------------------------------------------------------------
 # Formatting helpers
 # ---------------------------------------------------------------------------
-
-
-def format_bytes(n: float) -> str:
-    """Format byte count to human-readable string (B/KB/MB/GB/TB)."""
-    for unit in ("B", "KB", "MB", "GB"):
-        if abs(n) < 1024:
-            return f"{n:.2f}{unit}"
-        n /= 1024
-    return f"{n:.2f}TB"
-
-
-def _step_decimals(step: float) -> int:
-    """Decimals (at most 9) that show a tenth of *step*, so values one step apart differ."""
-    return min(9, max(0, 1 - math.floor(math.log10(step)))) if step > 0 else 0
-
-
-def format_duration(secs: float, step: float = 0.0) -> str:
-    """Format seconds to human-readable duration string (us/ms/s).
-
-    There are two decimals, or more where values *step* seconds apart need them.
-    """
-    if secs < 0.001:
-        scale, unit = 1_000_000, "us"
-    elif secs < 1:
-        scale, unit = 1000, "ms"
-    else:
-        scale, unit = 1, "s"
-    return f"{secs * scale:.{max(2, _step_decimals(step * scale))}f}{unit}"
 
 
 def describe_session_mode(config: BenchmarkConfig) -> str:
@@ -849,20 +821,7 @@ def format_threshold_actual(metric: str, actual: "float | None") -> str:
     None prints as ``not measured`` rather than as a zero: the number does not
     exist, and printing one would be the same lie the gate used to tell.
     """
-    if actual is None:
-        return "not measured"
-    kind = metric_unit(metric)
-    if kind == _SECONDS:
-        return format_duration(actual)
-    if kind == _PERCENT:
-        return f"{actual:.2f}%"
-    if kind == _BYTES:
-        return format_bytes(actual) + ("/s" if metric == "transfer_rate" else "")
-    if kind == _COUNT:
-        return f"{actual:.0f}"
-    if kind == _RATE:
-        return f"{actual:.2f}"
-    return f"{actual:.4f}"
+    return "not measured" if actual is None else format_metric(metric, actual)
 
 
 def threshold_sample_notes(
@@ -1582,6 +1541,8 @@ def generate_gatling_html_report(
     - Requests per second timeline
     - Status code breakdown (donut chart)
     - Latency breakdown by phase (if available)
+
+    ``start_time`` is accepted for backward compatibility.
     """
     if measured is None:
         measured = RunStatistics(stats, duration)
@@ -3370,7 +3331,6 @@ def _print_console_results(
     stats: WorkerStats,
     duration: float,
     connections: int,
-    start_time: float,
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
@@ -3597,7 +3557,7 @@ def _print_console_results(
         print(f"{'=' * 70}", file=out)
         print_rps_timeline(
             stats.rps_timeline,
-            start_time,
+            0.0,
             duration,
             file=out,
             rps_per_second=stats.rps_per_second,
@@ -3619,7 +3579,6 @@ def _write_output_files(
     stats: WorkerStats,
     duration: float,
     connections: int,
-    start_time: float,
     config: BenchmarkConfig,
     rate_limiter: RateLimiter | None = None,
     file: TextIO | None = None,
@@ -3694,12 +3653,11 @@ def _write_output_files(
             connections,
             config,
             rate_limiter,
-            start_time,
-            started_at,
-            export_errors,
-            interrupted,
-            threshold_results,
-            measured,
+            started_at=started_at,
+            export_errors=export_errors,
+            interrupted=interrupted,
+            threshold_results=threshold_results,
+            measured=measured,
         )
         if write_output(
             "HTML report",
@@ -3881,6 +3839,7 @@ def print_results(
     *export_errors* (from :func:`run_observability_exports`) is printed as a
     warning in the footer and recorded in the ``--json`` file. *interrupted*
     marks a run a signal cut short, in the summary, the JSON and the HTML report.
+    ``start_time`` is accepted for backward compatibility.
 
     Returns:
         False if an output file could not be written (the error is already on
@@ -3893,7 +3852,6 @@ def print_results(
         stats,
         duration,
         connections,
-        start_time,
         config,
         rate_limiter,
         file,
@@ -3905,7 +3863,6 @@ def print_results(
         stats,
         duration,
         connections,
-        start_time,
         config,
         rate_limiter,
         file,
@@ -3920,13 +3877,6 @@ def print_results(
 # ---------------------------------------------------------------------------
 # Autofind reporting
 # ---------------------------------------------------------------------------
-
-
-def _format_latency_short(secs: float) -> str:
-    """Format latency for autofind summary table (compact)."""
-    if secs < 1.0:
-        return f"{secs * 1000:.0f}ms"
-    return f"{secs:.1f}s"
 
 
 def unanswered_note(cut_off: object, stalled: object) -> str:
@@ -3985,14 +3935,17 @@ def print_autofind_summary(
     print()
     print("  Step Results:")
     print(
-        f"  {'Users':>5} | {'RPS':>8} | {'p50':>7}"
-        f" | {'p95':>7} | {'p99':>7} | {'Errors':>6} | Status"
+        f"  {'Users':>5} | {'RPS':>8} | {'p50':>9}"
+        f" | {'p95':>9} | {'p99':>9} | {'Errors':>6} | Status"
     )
     for s in steps:
         status = "INTERRUPTED" if s.interrupted else "OK" if s.passed else "FAIL"
+        # A step without latency samples holds placeholder zeros, not measurements.
+        p50, p95, p99 = (
+            format_value(v if s.measured else None, _SECONDS) for v in (s.p50, s.p95, s.p99)
+        )
         print(
-            f"  {s.users:>5} | {s.rps:>8.1f} | {_format_latency_short(s.p50):>7} | "
-            f"{_format_latency_short(s.p95):>7} | {_format_latency_short(s.p99):>7} | "
+            f"  {s.users:>5} | {s.rps:>8.1f} | {p50:>9} | {p95:>9} | {p99:>9} | "
             f"{s.error_rate:>5.1f}% | {status}{unanswered_note(s.cut_off, s.stalled)}"
         )
     legends = [CUT_OFF_LEGEND] if any(s.cut_off for s in steps) else []

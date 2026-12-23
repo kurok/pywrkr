@@ -573,7 +573,7 @@ def test_csv_without_latencies_is_not_a_write_failure(tmp_path):
 
     config = BenchmarkConfig(url="http://127.0.0.1:1/", csv_output=str(tmp_path / "out.csv"))
     out = StringIO()
-    ok = _write_output_files(WorkerStats(), 1.0, 1, 0.0, config, file=out)
+    ok = _write_output_files(WorkerStats(), 1.0, 1, config, file=out)
     assert ok is True
     assert "CSV percentile data written" not in out.getvalue()
 

@@ -79,6 +79,9 @@ form, such as `0%` or `28%` (7 errors in 25 requests). One error in 3 requests d
 | `error_rate` | An optional `%` |
 | `rps`, counts, `total_bytes`, `transfer_rate` | None. A bare number (bytes for the byte metrics) |
 
+Reports show byte values as `KB`, `MB` and so on (1 KB is 1,024 bytes). The JSON files hold the exact
+number.
+
 A run can end a few milliseconds after `-d`, so `duration <= 2s` can fail on a `-d 2` run. Leave a
 margin.
 

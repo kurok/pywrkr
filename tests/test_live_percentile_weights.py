@@ -48,8 +48,7 @@ def test_a_slow_worker_with_little_traffic_does_not_set_the_p95():
     exact, latency = window_percentiles(near + far), _window_latency(near + far)
     for name in ("p50", "p95", "p99"):
         assert built.window_percentiles[name] == pytest.approx(exact[name], rel=0.1), name
-    for name in ("mean", "median", "stdev"):
-        assert built.window_latency[name] == pytest.approx(latency[name], rel=0.1), name
+    assert built.window_latency["mean"] == pytest.approx(latency["mean"], rel=0.1)
 
 
 def test_a_slow_worker_with_enough_traffic_still_shows():

@@ -323,7 +323,6 @@ class TestProtocolReporting(unittest.TestCase):
             self._stats(versions),
             1.0,
             1,
-            0.0,
             pywrkr.BenchmarkConfig(url="http://example.com/", http2=http2),
             None,
             out,

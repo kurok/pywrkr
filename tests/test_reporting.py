@@ -850,7 +850,7 @@ class TestHtmlRunDetails(unittest.TestCase):
         ]
         for config in configs:
             buf = io.StringIO()
-            _print_console_results(self._stats(), 5.0, 1, 0.0, config, file=buf)
+            _print_console_results(self._stats(), 5.0, 1, config, file=buf)
             mode = describe_run_mode(config)
             self.assertIn(f"  Mode:              {mode}\n", buf.getvalue())
             self.assertIn(f"<dt>Mode</dt><dd>{_esc(mode)}</dd>", self._details(self._html(config)))
@@ -918,7 +918,7 @@ class TestHtmlRunDetails(unittest.TestCase):
             config = BenchmarkConfig(url="http://localhost/", html_report=path)
             errors = [{"exporter": "otel", "endpoint": "http://c/", "error": "dead"}]
             ok = _write_output_files(
-                self._stats(), 1.0, 1, 0.0, config, file=io.StringIO(), export_errors=errors
+                self._stats(), 1.0, 1, config, file=io.StringIO(), export_errors=errors
             )
             self.assertTrue(ok)
             html = pathlib.Path(path).read_text(encoding="utf-8")

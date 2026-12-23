@@ -605,7 +605,7 @@ class TestCorrelationReporting(unittest.TestCase):
 
         out = StringIO()
         _print_console_results(
-            stats, 1.0, 1, 0.0, pywrkr.BenchmarkConfig(url="http://example.com"), None, out
+            stats, 1.0, 1, pywrkr.BenchmarkConfig(url="http://example.com"), None, out
         )
         return out.getvalue()
 

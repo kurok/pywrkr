@@ -52,7 +52,6 @@ from pywrkr.feeders import DataRuntime
 from pywrkr.reporting import (
     RICH_AVAILABLE,
     OutputWriteError,
-    _format_latency_short,
     _pywrkr_version,
     _redact_urls,
     _url_host,
@@ -2629,7 +2628,7 @@ async def _run_autofind(
         logger.info(
             "  %s rps, p95=%s, err=%s%% -> %s",
             f"{result.rps:.1f}",
-            _format_latency_short(result.p95),
+            format_duration(result.p95),
             f"{result.error_rate:.1f}",
             status,
         )
@@ -2658,7 +2657,7 @@ async def _run_autofind(
             logger.info(
                 "  %s rps, p95=%s, err=%s%% -> %s",
                 f"{result.rps:.1f}",
-                _format_latency_short(result.p95),
+                format_duration(result.p95),
                 f"{result.error_rate:.1f}",
                 status,
             )

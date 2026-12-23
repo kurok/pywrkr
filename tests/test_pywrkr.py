@@ -33,7 +33,6 @@ _recv_msg = pywrkr.distributed._recv_msg
 _send_msg = pywrkr.distributed._send_msg
 _serialize_config = pywrkr.distributed._serialize_config
 _serialize_stats = pywrkr.distributed._serialize_stats
-_format_latency_short = pywrkr.reporting._format_latency_short
 _html_escape = pywrkr.reporting._html_escape
 _extract_step_result = pywrkr.workers._extract_step_result
 _step_passed = pywrkr.workers._step_passed
@@ -3099,14 +3098,6 @@ class TestAutofindConfig(unittest.TestCase):
 
 class TestAutofindHelpers(unittest.TestCase):
     """Test autofind helper functions."""
-
-    def test_format_latency_short_ms(self):
-        self.assertEqual(_format_latency_short(0.120), "120ms")
-        self.assertEqual(_format_latency_short(0.001), "1ms")
-
-    def test_format_latency_short_s(self):
-        self.assertEqual(_format_latency_short(1.5), "1.5s")
-        self.assertEqual(_format_latency_short(10.0), "10.0s")
 
     def test_step_passed_ok(self):
         cfg = pywrkr.AutofindConfig(url="http://x/", max_error_rate=1.0, max_p95=5.0)

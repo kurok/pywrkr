@@ -26,15 +26,15 @@ from pywrkr.compare import (
     RESULT_COUNTERS,
     ComparisonReport,
     _percentage,
+    comparison_markdown,
     config_value,
+    format_metric,
     format_value,
     is_autofind_result,
     is_measurement,
     malformed_counter,
     malformed_result_field,
-    metric_unit,
     metric_value,
-    percentile_sample_note,
     schema_version_error,
     step_metric_value,
 )
@@ -45,6 +45,8 @@ from pywrkr.reporting import (
     CUT_OFF_LEGEND,
     STALLED_LEGEND,
     compare_threshold,
+    format_threshold_actual,
+    threshold_sample_notes,
     unanswered_note,
 )
 
@@ -74,7 +76,7 @@ _SUMMARY_ROWS = (
     ("Requests", "total_requests"),
     ("Errors", "total_errors"),
     ("Error rate", "error_rate"),
-    # The unit rides in the label: format_value renders a rate bare, which
+    # The unit rides in the label: format_metric renders a rate bare, which
     # reads as ambiguous next to a label that does not name the unit.
     ("Throughput (req/s)", "rps"),
     ("Latency p50", "p50"),
@@ -192,7 +194,7 @@ def _endpoint_table_lines(results: dict) -> list[str]:
 
     def shown(endpoint: dict, metric: str) -> str:
         value = metric_value(endpoint, metric)
-        return "n/a" if value is None else format_value(value, metric_unit(metric))
+        return "n/a" if value is None else format_metric(metric, value)
 
     lines = ["", "### Endpoints", ""]
     lines.append("| # | Method | URL | Requests | Error rate | Latency p95 | Throughput (req/s) |")
@@ -208,33 +210,35 @@ def _endpoint_table_lines(results: dict) -> list[str]:
     return lines
 
 
+def _sample_notes(outcomes: "Iterable[ThresholdOutcome]", result: dict) -> list[str]:
+    """Why a tail percentile among *outcomes* was not measured in *result*."""
+    steps = result.get("step_stats") or {}
+    return threshold_sample_notes(
+        ((o.threshold.metric, o.threshold.step, o.actual, o.passed) for o in outcomes),
+        {name for name, block in steps.items() if isinstance(block, dict)},
+    )
+
+
 def _endpoint_threshold_lines(
+    results: dict,
     endpoint_rows: "Sequence[tuple[str, list[ThresholdOutcome]]]",
 ) -> list[str]:
     """The per-endpoint threshold table for a ``--url-file`` summary."""
+    endpoints = results.get("endpoints") or []
     lines = ["", "### Thresholds per endpoint", ""]
     lines.append("| Endpoint | Threshold | Measured | Status |")
     lines.append("| --- | --- | ---: | --- |")
     notes: list[str] = []
-    for label, outcomes in endpoint_rows:
+    for position, (label, outcomes) in enumerate(endpoint_rows):
         for outcome in outcomes:
-            unit = metric_unit(outcome.threshold.metric)
-            actual = (
-                "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
-            )
+            actual = format_threshold_actual(outcome.threshold.metric, outcome.actual)
             status = "✅ pass" if outcome.passed else "❌ **fail**"
             lines.append(
                 f"| {code_span(label, in_table=True)} "
                 f"| {code_span(outcome.expression, in_table=True)} | {actual} | {status} |"
             )
-            note = (
-                percentile_sample_note(outcome.threshold.metric)
-                if outcome.actual is None and not outcome.passed and outcome.threshold.step is None
-                else None
-            )
-            if note is not None and note not in notes:
-                notes.append(note)
-    for note in notes:
+        notes += _sample_notes(outcomes, endpoints[position] if position < len(endpoints) else {})
+    for note in dict.fromkeys(notes):
         lines.extend(["", f"Note: {note}."])
     return lines
 
@@ -340,7 +344,7 @@ def _row(label: str, results: dict, metric: str) -> "tuple[str, str] | None":
     )
     if value is None:
         return None
-    return label, format_value(value, metric_unit(metric))
+    return label, format_metric(metric, value)
 
 
 def _inline_code(text: object, limit: int = 300) -> str:
@@ -508,7 +512,7 @@ def render_markdown(
         lines.extend(_endpoint_table_lines(results))
 
     if endpoint_rows and any(rows for _, rows in endpoint_rows):
-        lines.extend(_endpoint_threshold_lines(endpoint_rows))
+        lines.extend(_endpoint_threshold_lines(results, endpoint_rows))
 
     # The per-endpoint table above already names every expression and its
     # measured value; a flat list next to it repeated each one without saying
@@ -520,55 +524,18 @@ def render_markdown(
         seen_notes: list[str] = []
         for outcome in outcomes:
             mark = "✅" if outcome.passed else "❌"
-            unit = metric_unit(outcome.threshold.metric)
-            actual = (
-                "not measured" if outcome.actual is None else format_value(outcome.actual, unit)
-            )
+            actual = format_threshold_actual(outcome.threshold.metric, outcome.actual)
             lines.append(f"- {mark} {code_span(outcome.expression)} — actual {actual}")
-            step = outcome.threshold.step
-            applies = step is None or isinstance((results.get("step_stats") or {}).get(step), dict)
-            note = (
-                percentile_sample_note(outcome.threshold.metric)
-                if outcome.actual is None and not outcome.passed and applies
-                else None
-            )
-            if note is not None and note not in seen_notes:
-                seen_notes.append(note)
-                lines.append(f"  Note: {note}.")
+            for note in _sample_notes([outcome], results):
+                if note not in seen_notes:
+                    seen_notes.append(note)
+                    lines.append(f"  Note: {note}.")
 
     if comparison is not None:
         lines.append("")
         lines.append("### Compared to baseline")
         lines.append("")
-        if comparison.baseline_sources:
-            label = ", ".join(code_span(s) for s in comparison.baseline_sources)
-            if comparison.baseline_runs > 1:
-                label += f" (mean of {comparison.baseline_runs} runs)"
-            lines.append(f"Baseline: {label}")
-            lines.append("")
-        for warning in comparison.config_warnings:
-            lines.append(f"> **Warning:** config differs — {inline_text(warning)}")
-            lines.append("")
-        for note in comparison.baseline_notes:
-            lines.append(f"> **Note:** {inline_text(note)}")
-            lines.append("")
-        lines.append("| Metric | Baseline | Current | Change |")
-        lines.append("| --- | ---: | ---: | ---: |")
-        for delta in comparison.metrics:
-            pct = delta.delta_pct
-            lines.append(
-                f"| {inline_text(delta.metric)} "
-                f"| {format_value(delta.baseline, delta.unit)} "
-                f"| {format_value(delta.current, delta.unit)} "
-                f"| {'-' if pct is None else f'{pct:+.2f}%'} |"
-            )
-        if comparison.verdicts:
-            lines.append("")
-            for verdict in comparison.verdicts:
-                mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
-                lines.append(
-                    f"- {mark} {code_span(verdict.rule.raw)} — {inline_text(verdict.reason)}"
-                )
+        lines.extend(comparison_markdown(comparison, delta_column=False))
 
     lines.extend(_export_error_lines(results))
     final_line = _verdict_line(outcomes, comparison, endpoint_rows)
