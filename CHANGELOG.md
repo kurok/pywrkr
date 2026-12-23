@@ -134,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--http2`, a request that was handed to a closed connection twice in a row was counted as `LocalProtocolError`. Nothing had been sent, so it is now tried again until its timeout, and then counted as `TimeoutError`. (#847)
 - All sockets of a `ws://` run shared one cookie jar, and cookies of an IP address were dropped. Each socket now keeps its own cookies, also over a reconnect, and `--no-session-cookies` works for these targets instead of being refused. **Behaviour change** for servers that set cookies in the handshake. (#852)
 - An OpenTelemetry collector that cannot be reached held the end of a run for 20 to 60 seconds. pywrkr now gives up after about 3 seconds per push and names the reason, and it does not send a failed push a second time. (#853)
+- The status chart of the Jenkins report left out requests that got no answer: with 90 of 100 requests failing to connect, it showed 100% status 200. It now has a "no response" slice, like the report of pywrkr. (#849)
 
 ### Security
 
