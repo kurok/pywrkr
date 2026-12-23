@@ -27,7 +27,6 @@ from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
-    _MAX_STEP_NAMES,  # noqa: F401 -- still importable from here
     ActiveUsers,
     AutofindConfig,
     BenchmarkConfig,

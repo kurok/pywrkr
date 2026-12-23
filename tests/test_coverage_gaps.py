@@ -222,7 +222,8 @@ class TestLoadScenarioEdgeCases:
 class TestStepLatencyOverflow:
     def test_record_step_latency_overflow(self):
         """Line 112: step names exceeding _MAX_STEP_NAMES fold into '[other steps]'."""
-        from pywrkr.workers import _MAX_STEP_NAMES, _record_step_latency
+        from pywrkr.config import _MAX_STEP_NAMES
+        from pywrkr.workers import _record_step_latency
 
         stats = WorkerStats()
         # Fill up to the max
@@ -237,7 +238,7 @@ class TestStepLatencyOverflow:
 
     def test_merge_step_latencies_overflow(self):
         """Line 288: _merge_all_stats step latency overflow."""
-        from pywrkr.workers import _MAX_STEP_NAMES
+        from pywrkr.config import _MAX_STEP_NAMES
         from pywrkr.workers import merge_stats as merge_all_stats
 
         stats1 = WorkerStats()
