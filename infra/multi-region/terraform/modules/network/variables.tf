@@ -29,7 +29,6 @@ variable "egress_mode" {
 variable "coordination_port" {
   description = "TCP port for pywrkr master/worker coordination"
   type        = number
-  default     = 9220
 }
 
 variable "tags" {

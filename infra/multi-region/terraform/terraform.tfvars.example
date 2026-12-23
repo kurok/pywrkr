@@ -69,7 +69,6 @@ prom_remote_write  = ""
 log_retention_days = 7
 
 # --- Safety ---
-confirm_production     = "no"    # Set to "yes" for non-internal targets
 max_duration_seconds   = 300
 max_workers_per_region = 10
 

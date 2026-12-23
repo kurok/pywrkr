@@ -359,7 +359,6 @@ To make a scenario from a browser recording, use
 | `deny_private_targets` | `true` | Refuse non-public target addresses |
 | `max_duration_seconds` | `300` | Cap for `test_duration` |
 | `max_workers_per_region` | `10` | Cap for `worker_count` |
-| `confirm_production` | `no` | Passed by the pipeline. No Terraform resource or check reads it |
 | `cloudmap_namespace` | `pywrkr.local` | Private DNS namespace |
 
 Each entry in `regions`:
@@ -404,6 +403,8 @@ All outputs except the first are maps from region to value.
   a non-public address, whatever DNS answers at run time. The pipeline turns it off only when the
   `TARGET_URL` host is in `INTERNAL_TARGET_HOSTS`. An image older than the release that added the
   variable ignores it. The guard does not support `--http2`.
+- **Production confirmation** (`CONFIRM_PRODUCTION_TARGET`) is a check of the pipeline. A
+  `terraform apply` by hand does not ask for it: the load goes to whatever `target_url` names.
 - **Caps** on duration and workers (see [Variables](#variables)).
 - **Cleanup by default** in Jenkins.
 - **Tags.** AWS resources carry `Project`, `Environment` and `ManagedBy=terraform`. Tag filters are

@@ -113,8 +113,6 @@ pipeline {
                     def workerCount = params.WORKER_COUNT_PER_REGION.toInteger()
                     def durationSec = params.TEST_DURATION.toInteger()
 
-                    env.REGIONS_LIST = params.AWS_REGIONS
-                    env.REGION_COUNT = regions.size().toString()
                     echo "Validated: ${regions.size()} region(s), ${workerCount} workers/region, duration=${durationSec}s, egress=${params.EGRESS_MODE}"
                 }
             }
@@ -164,7 +162,6 @@ pipeline {
                         image_tag:          params.IMAGE_TAG.toString(),
                         otel_endpoint:      params.OTEL_ENDPOINT.toString(),
                         prom_remote_write:  params.PROM_REMOTE_WRITE.toString(),
-                        confirm_production: params.CONFIRM_PRODUCTION_TARGET.toString(),
                         deny_private_targets: denyPrivate,
                         run_id:             env.PYWRKR_RUN_ID.toString(),
                         regions:            regionMap,
@@ -292,10 +289,7 @@ pipeline {
                         docker push ${fullImage}
                     """
 
-                    env.ECR_IMAGE = fullImage
-                    env.ECR_URL = ecrUrl
                     env.ECR_REPO_NAME = repoName
-                    env.AWS_ACCOUNT_ID = accountId
                 }
             }
         }

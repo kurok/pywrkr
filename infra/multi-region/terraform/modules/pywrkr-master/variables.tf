@@ -69,7 +69,6 @@ variable "aws_region" {
 variable "coordination_port" {
   description = "TCP port for master/worker coordination"
   type        = number
-  default     = 9220
 }
 
 variable "cloudmap_namespace" {
