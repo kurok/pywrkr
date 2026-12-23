@@ -667,15 +667,38 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
 
     if declared == "object" or "properties" in schema:
         return _object_stub(schema, spec, depth), False
+    if schema.get("type") in ("null", ["null"]):
+        return None, True  # the only value there is
     if declared == "array":
-        item, _ = _example_from_schema(schema.get("items"), spec, depth + 1)
-        return ([item] if item is not None else []), False
+        item, exact = _schema_value(schema.get("items"), spec, depth + 1)
+        return ([item] if item is not None or exact else []), False
     fmt = schema.get("format")
     if isinstance(fmt, str) and fmt in _FORMAT_STUBS:
         return _FORMAT_STUBS[fmt], False
     if isinstance(declared, str) and declared in _TYPE_STUBS:
         return _TYPE_STUBS[declared], False
     return None, False
+
+
+def _schema_value(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+    """Like :func:`_example_from_schema`, but null counts only where the schema allows it.
+
+    ``(None, True)`` means that the spec gives null as the value. An empty
+    ``example:`` or a null default that the schema does not allow counts as not
+    given, so the next source is used.
+    """
+    value, exact = _example_from_schema(schema, spec, depth)
+    if value is not None or not exact or _schema_allows(schema, "null", spec):
+        return value, exact
+    given = {
+        key: [v for v in val if v is not None]
+        if key in ("examples", "enum") and isinstance(val, list)
+        else val
+        for key, val in _resolve(schema, spec).items()
+        if val is not None
+    }
+    value, exact = _example_from_schema(given, spec, depth)
+    return value, exact and value is not None
 
 
 def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
@@ -686,10 +709,11 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
     required = set(schema.get("required", []) if isinstance(schema.get("required"), list) else [])
     out: dict[str, Any] = {}
     for name, subschema in properties.items():
-        value, _ = _example_from_schema(subschema, spec, depth + 1)
-        if value is None and name not in required:
-            continue
-        out[name] = value if value is not None else _Generated("${" + _placeholder_name(name) + "}")
+        value, exact = _schema_value(subschema, spec, depth + 1)
+        if value is not None or exact:
+            out[name] = value
+        elif name in required:
+            out[name] = _Generated("${" + _placeholder_name(name) + "}")
     return out
 
 
@@ -875,19 +899,7 @@ def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
     example = operation.body.get("example")
     if example is not None or ("example" in operation.body and nullable):
         return example, True
-    value, exact = _example_from_schema(schema, spec)
-    if value is None and exact and not nullable:
-        # An empty `example:` or a null default that the schema does not allow
-        # counts as not given, so the next source is used.
-        given = {
-            key: [v for v in val if v is not None]
-            if key in ("examples", "enum") and isinstance(val, list)
-            else val
-            for key, val in _resolve(schema, spec).items()
-            if val is not None
-        }
-        value, exact = _example_from_schema(given, spec)
-    return value, exact and (value is not None or nullable)
+    return _schema_value(schema, spec)
 
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
