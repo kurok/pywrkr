@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** the GitHub Action refuses `fail-on` rules when `baseline` is empty (verdict `usage-error`). It used to drop the rules and report `pass`. If a baseline is optional in your workflow, leave out the rules as well; `docs/ci.md` has an example. (#686)
 - `openapi-import` writes array and object parameters by their `style` and `explode`. A query array repeats its name (`?tag=red&tag=blue`) instead of sending one string of JSON text. The report names a value that its style cannot hold. (#687)
 - `openapi-import` keeps a request body whose media type is written with capitals, such as `Application/JSON`. The step had no body, and the report said that only JSON bodies are generated. (#688)
+- **Behaviour change:** `pywrkr.run()` raises `ValueError` before the run for option combinations that the command line refuses. Examples are `users` with `duration=None`, a `ramp_up` that is not shorter than `duration`, and a metrics endpoint that is not a usable URL. Such a run used a hidden 60-second duration, ignored the option, or failed only after the whole load. (#698)
 
 ## [6.0.0] - 2026-12-22
 

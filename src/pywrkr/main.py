@@ -10,6 +10,7 @@ Usage:
 
 import argparse
 import asyncio
+import copy
 import dataclasses
 import glob
 import json
@@ -18,7 +19,7 @@ import math
 import os
 import stat
 import sys
-from typing import NoReturn
+from typing import Callable, Mapping, NoReturn
 from urllib.parse import urlparse
 
 from pywrkr import ci, reporting
@@ -62,12 +63,8 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
-    check_url_chars,
-    check_url_scheme,
     check_verbosity,
-    default_step_name,
     load_scenario,
-    loggable_url,
     validate_scenario_templates,
     validate_target_url,
 )
@@ -106,7 +103,12 @@ from pywrkr.reporting import (
     check_report_paths,
     parse_threshold,
 )
-from pywrkr.streaming import MIN_EXPORT_INTERVAL
+from pywrkr.run_checks import (
+    check_export_options,
+    check_load_options,
+    check_rate_options,
+    check_step_thresholds,
+)
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
@@ -1930,56 +1932,50 @@ def _validate_url_and_mode(
             parser.error(f"--master: {e}")
 
 
-def _validate_export_interval(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject a streaming interval that cannot do anything useful.
+#: What a message of pywrkr.run_checks calls each option on the command line.
+_FLAGS = {
+    "connections": "--connections (-c)",
+    "threads": "--threads (-t)",
+    "users": "--users (-u)",
+    "num_requests": "--num-requests (-n)",
+    "duration": "--duration (-d)",
+    "timeout_sec": "--timeout",
+    "ramp_up": "--ramp-up",
+    "think_time": "--think-time",
+    "think_time_jitter": "--think-jitter",
+    "rate": "--rate",
+    "rate_ramp": "--rate-ramp",
+    "fail_on_rate": "--fail-on-rate",
+    "traffic_profile": "--traffic-profile",
+    "export_interval": "--export-interval",
+    "otel_endpoint": "--otel-endpoint",
+    "prom_remote_write": "--prom-remote-write",
+    "thresholds": "--threshold",
+    "scenario": "--scenario",
+}
 
-    Both failures are silent no-ops otherwise: an interval with nowhere to push
-    exports nothing, and a sub-second cadence is more load on the collector than
-    signal.
-    """
-    interval = getattr(args, "export_interval", None)
-    if interval is None:
-        return
-    if not (args.otel_endpoint or args.prom_remote_write):
-        parser.error(
-            "--export-interval needs somewhere to export to; add --otel-endpoint "
-            "and/or --prom-remote-write"
-        )
-    if interval < MIN_EXPORT_INTERVAL:
-        parser.error(
-            f"--export-interval must be at least {MIN_EXPORT_INTERVAL:g}s, got {interval:g}s"
-        )
+
+def _run_check(
+    parser: argparse.ArgumentParser,
+    check: Callable[[BenchmarkConfig, Mapping[str, str]], None],
+    config: BenchmarkConfig,
+) -> None:
+    """Apply a rule that the library shares, as a usage error with flag names."""
+    try:
+        check(config, _FLAGS)
+    except ValueError as e:
+        parser.error(str(e))
 
 
-def _validate_export_endpoints(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject an export endpoint that cannot work, before the run starts.
-
-    Without this a bad endpoint is found only when the final export fails, after
-    the whole benchmark. The message names the option and shows the value only
-    through :func:`loggable_url`, because an endpoint can carry credentials.
-    """
-    for option, value in (
-        ("--otel-endpoint", getattr(args, "otel_endpoint", None)),
-        ("--prom-remote-write", getattr(args, "prom_remote_write", None)),
-    ):
-        if not value:
-            continue
-        try:
-            check_url_chars(value, f" in {option}")
-            check_url_scheme(value, f" in {option}")
-            parts = urlparse(value)
-            has_host = bool(parts.hostname)
-        except ValueError as e:
-            # The messages hold a position or loggable_url text, never the value.
-            parser.error(str(e))
-        try:
-            port_ok = parts.port is None or parts.port >= 0
-        except ValueError:  # not a number, or outside 0-65535
-            port_ok = False
-        if not port_ok:
-            parser.error(f"{option} has an invalid port, got {loggable_url(value)}")
-        if not has_host:
-            parser.error(f"{option} needs a host, got {loggable_url(value)}")
+def _validate_export_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject a metrics export that cannot work, before the run starts."""
+    config = BenchmarkConfig(
+        url="",
+        otel_endpoint=args.otel_endpoint,
+        prom_remote_write=args.prom_remote_write,
+        export_interval=args.export_interval,
+    )
+    _run_check(parser, check_export_options, config)
 
 
 def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -2013,18 +2009,12 @@ def _validate_http2(parser: argparse.ArgumentParser, args: argparse.Namespace) -
 
 
 def _validate_optional_extras(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject --otel-endpoint and --live when their optional extra is missing.
+    """Reject --live when its optional extra is missing.
 
-    Without this the run went ahead and the missing package surfaced only
-    afterwards -- an OTel export that never happened, a dashboard that fell
-    back to plain progress -- so a report looked complete when it was not
-    (#340). --http2 has its own check in :func:`_validate_http2`.
+    Without this the run went ahead with plain progress instead of the dashboard
+    (#340). :func:`_validate_http2` checks --http2, and check_export_options
+    checks --otel-endpoint.
     """
-    if getattr(args, "otel_endpoint", None) and not reporting.OTEL_AVAILABLE:
-        parser.error(
-            "--otel-endpoint requires the OpenTelemetry packages, which are not "
-            "installed. Install them with: pip install 'pywrkr[otel]'"
-        )
     if getattr(args, "live", False) and not reporting.RICH_AVAILABLE:
         parser.error(
             "--live requires the 'rich' package, which is not installed. "
@@ -2061,23 +2051,6 @@ def _validate_load_params(
     args: argparse.Namespace,
 ) -> float | None:
     """Validate load mode options and return effective duration."""
-    if args.connections < 1:
-        parser.error(f"--connections (-c) must be at least 1, got {args.connections}")
-    if args.threads < 1:
-        parser.error(f"--threads (-t) must be at least 1, got {args.threads}")
-    if args.duration is not None and args.duration <= 0:
-        parser.error(f"--duration (-d) must be greater than 0, got {args.duration}")
-    if args.num_requests is not None and args.num_requests < 1:
-        parser.error(f"--num-requests (-n) must be at least 1, got {args.num_requests}")
-    if args.timeout <= 0:
-        parser.error(f"--timeout must be greater than 0, got {args.timeout}")
-    if args.ramp_up < 0:
-        parser.error(f"--ramp-up must be >= 0, got {args.ramp_up}")
-    if args.think_time < 0:
-        parser.error(f"--think-time must be >= 0, got {args.think_time}")
-    if not 0.0 <= args.think_jitter <= 1.0:
-        parser.error(f"--think-jitter must be between 0 and 1, got {args.think_jitter}")
-
     if args.autofind:
         if args.start_users < 1:
             parser.error(f"--start-users must be at least 1, got {args.start_users}")
@@ -2121,14 +2094,7 @@ def _validate_load_params(
                 "--autofind only supports plain unauthenticated GET load; "
                 f"{', '.join(unsupported)} are not supported in autofind mode"
             )
-    elif args.users is not None:
-        if args.users < 1:
-            parser.error(f"--users (-u) must be at least 1, got {args.users}")
-        if args.num_requests is not None:
-            parser.error("Cannot use -n with -u (user simulation). Use -d for duration.")
-        if args.duration is None:
-            parser.error("User simulation mode (-u) requires -d (duration).")
-    elif args.num_requests is not None and args.duration is not None:
+    elif args.users is None and args.num_requests is not None and args.duration is not None:
         parser.error("Cannot use both -n (request count) and -d (duration). Pick one.")
 
     try:
@@ -2138,59 +2104,26 @@ def _validate_load_params(
     except ValueError as e:
         parser.error(str(e))
 
-    if args.rate is not None and args.rate <= 0:
-        parser.error("--rate must be greater than 0")
-
-    if args.fail_on_rate is not None:
-        if args.rate is None:
-            parser.error("--fail-on-rate requires --rate (there is no target to fall short of)")
-        if not 0 < args.fail_on_rate <= 100:
-            parser.error(
-                f"--fail-on-rate must be between 0 and 100 (a percentage of --rate), "
-                f"got {args.fail_on_rate:g}"
-            )
-
     duration = args.duration
     if args.users is None and args.num_requests is None and duration is None:
         duration = DEFAULT_DURATION
-
-    if args.ramp_up and duration is not None and args.ramp_up >= duration:
-        parser.error(f"--ramp-up ({args.ramp_up}s) must be less than duration ({duration}s)")
+    config = BenchmarkConfig(
+        url="",
+        connections=args.connections,
+        threads=args.threads,
+        duration=duration,
+        num_requests=args.num_requests,
+        timeout_sec=args.timeout,
+        users=args.users,
+        ramp_up=args.ramp_up,
+        think_time=args.think_time,
+        think_time_jitter=args.think_jitter,
+        rate=args.rate,
+        fail_on_rate=args.fail_on_rate,
+    )
+    _run_check(parser, check_load_options, config)
 
     return duration
-
-
-def _validate_step_thresholds(parser: argparse.ArgumentParser, config: BenchmarkConfig) -> None:
-    """Reject a `step:` threshold that cannot mean anything.
-
-    Both failures are caught here, before any load is applied, and they are
-    reported separately because they need different fixes: a name the scenario
-    does not define is a typo, while no scenario at all is the wrong mode.
-    Leaving either to the gate would report it as an unmeasured metric at the
-    end of a run that need not have happened.
-    """
-    step_thresholds = [t for t in config.thresholds if t.step is not None]
-    if not step_thresholds:
-        return
-
-    if config.scenario is None:
-        names = ", ".join(sorted({t.step or "" for t in step_thresholds}))
-        parser.error(
-            f"--threshold 'step:{names} ...' needs --scenario: there are no steps to measure "
-            "without one"
-        )
-
-    known = {
-        step.name or default_step_name(step.method, step.path) for step in config.scenario.steps
-    }
-    unknown = sorted({t.step or "" for t in step_thresholds if t.step not in known})
-    if unknown:
-        parser.error(
-            "--threshold names step(s) the scenario does not define: "
-            + ", ".join(repr(name) for name in unknown)
-            + ". Known steps: "
-            + ", ".join(repr(name) for name in sorted(known))
-        )
 
 
 def _validate_rate_and_traffic(
@@ -2199,20 +2132,13 @@ def _validate_rate_and_traffic(
     config: BenchmarkConfig,
 ) -> None:
     """Validate rate limiting and traffic profile cross-field constraints."""
-    if config.rate_ramp is not None and config.rate is None:
-        parser.error("--rate-ramp requires --rate")
-    if config.rate_ramp is not None and config.duration is None:
-        parser.error("--rate-ramp requires -d (duration)")
-    if config.rate_ramp is not None and config.rate_ramp <= 0:
-        parser.error(f"--rate-ramp must be greater than 0, got {config.rate_ramp}")
+    # The profile is still text here. The rules only ask whether there is one, so
+    # they can refuse the combination before a CSV profile is opened.
+    unparsed = copy.copy(config)
+    unparsed.traffic_profile = args.traffic_profile
+    _run_check(parser, check_rate_options, unparsed)
 
     if args.traffic_profile is not None:
-        if config.rate is None:
-            parser.error("--traffic-profile requires --rate (used as base/peak rate)")
-        if config.duration is None:
-            parser.error("--traffic-profile requires -d (duration)")
-        if config.rate_ramp is not None:
-            parser.error("--traffic-profile cannot be combined with --rate-ramp")
         try:
             config.traffic_profile = parse_traffic_profile(args.traffic_profile)
         except (ValueError, FileNotFoundError, OSError) as e:
@@ -2444,8 +2370,7 @@ def _parse_and_validate_args(
     _check_output_paths(args)
     _validate_http2(parser, args)
     _validate_optional_extras(parser, args)
-    _validate_export_interval(parser, args)
-    _validate_export_endpoints(parser, args)
+    _validate_export_options(parser, args)
 
     duration = _validate_load_params(parser, args)
     body = _resolve_body(parser, args)
@@ -2602,7 +2527,7 @@ def _parse_and_validate_args(
         read_body=not args.no_read_body,
     )
 
-    _validate_step_thresholds(parser, config)
+    _run_check(parser, check_step_thresholds, config)
     _validate_rate_and_traffic(parser, args, config)
 
     # Scenario mode defaults to 10s if no duration/count is specified

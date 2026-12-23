@@ -92,7 +92,9 @@ Notes:
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`
   before the run, by the same rules as on the command line. So does an option without the one it
-  needs, such as `rate_ramp` or `fail_on_rate` without `rate`.
+  needs, such as `rate_ramp` or `fail_on_rate` without `rate`, `users` with `duration=None`, or
+  `export_interval` without an endpoint. `ramp_up` must be shorter than `duration`,
+  `export_interval` must be at least 1 second, and a metrics endpoint must be a usable URL.
 
 Scenarios need a `Config` or the `scenario` keyword:
 
