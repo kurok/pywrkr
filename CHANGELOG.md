@@ -112,6 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `har-import` skips an entry whose method is not text or whose URL cannot be read, with a warning, instead of stopping or making a request with the method `123`. A huge `status` or `time` no longer ends in a traceback. (#689)
 - A JSON path with a dotted wildcard, such as `$.*` or `$.items.*`, is refused when the scenario loads. It was read as a key with the name `*`; write `$["*"]` for such a key. (#690)
 - **Behaviour change:** `--live` together with `--master` exits with code 64 before it waits for workers. The option had no effect there. Use `--export-interval` to follow a distributed run. (#691)
+- A master that cannot listen, for example because the port is in use, prints one line with the address, the port and the reason instead of a traceback. The exit code is still 1. (#692)
 
 ### Security
 
