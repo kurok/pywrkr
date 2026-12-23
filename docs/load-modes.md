@@ -294,7 +294,9 @@ time_sec,multiplier
 ```
 
 - A first row whose first cell is not a number is a header. If a header cell is `multiplier` or
-  `factor`, the values scale `--rate`. Otherwise they are absolute requests per second.
+  `factor`, the values scale `--rate`. Otherwise they are absolute requests per second. A first row
+  with a number only in the second cell (`O,10`) is refused.
+- The file is UTF-8, with or without a byte order mark.
 - Rows with fewer than two columns are skipped. Extra columns are ignored.
 - pywrkr interpolates linearly between points. It holds the first value before the first point and
   the last value after the last point. Points after `-d` are never reached.
