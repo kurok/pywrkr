@@ -24,7 +24,6 @@ import copy
 import dataclasses
 import json
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -56,6 +55,11 @@ from pywrkr.reporting import (
     evaluate_thresholds,
     parse_threshold,
     started_at_now,
+)
+from pywrkr.run_checks import (
+    check_export_options,
+    check_load_options,
+    check_step_thresholds,
 )
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
 
@@ -333,54 +337,6 @@ def _coerce_thresholds(raw: "Iterable[str | Threshold] | None") -> list[Threshol
     return parsed
 
 
-def _check_load_options(config: BenchmarkConfig) -> None:
-    """Refuse load settings that cannot work, by the rules the CLI applies.
-
-    Without this, ``duration=0`` never ends, ``threads=0`` divides by zero and
-    ``connections=0`` returns an empty run that counts as passed.
-
-    Raises:
-        ValueError: A value is out of range, or nothing ends the run.
-    """
-    for name in ("connections", "threads", "users", "num_requests"):
-        value = getattr(config, name)
-        if value is not None and not 1 <= value < math.inf:
-            raise ValueError(f"{name} must be finite and at least 1, got {value}")
-    for name in ("duration", "timeout_sec", "rate", "rate_ramp", "export_interval"):
-        value = getattr(config, name)
-        if value is not None and not 0 < value < math.inf:
-            raise ValueError(f"{name} must be finite and greater than 0, got {value}")
-    for name in ("ramp_up", "think_time"):
-        value = getattr(config, name)
-        if not 0 <= value < math.inf:
-            raise ValueError(f"{name} must be finite and >= 0, got {value}")
-    if config.fail_on_rate is not None:
-        if config.rate is None:
-            raise ValueError("fail_on_rate requires rate")
-        if not 0 < config.fail_on_rate <= 100:
-            raise ValueError(f"fail_on_rate must be in (0, 100], got {config.fail_on_rate}")
-    if config.rate_ramp is not None:
-        if config.rate is None:
-            raise ValueError("rate_ramp requires rate")
-        if config.duration is None:
-            raise ValueError("rate_ramp requires duration")
-    if config.traffic_profile is not None:
-        if config.rate is None:
-            raise ValueError("traffic_profile requires rate")
-        if config.duration is None:
-            raise ValueError("traffic_profile requires duration")
-        if config.rate_ramp is not None:
-            raise ValueError("traffic_profile cannot be combined with rate_ramp")
-    if not 0.0 <= config.think_time_jitter <= 1.0:
-        raise ValueError(
-            f"think_time_jitter must be between 0 and 1, got {config.think_time_jitter}"
-        )
-    if config.users is not None and config.num_requests is not None:
-        raise ValueError("users cannot be combined with num_requests")
-    if config.duration is None and config.num_requests is None and config.users is None:
-        raise ValueError("Set duration or num_requests: nothing would end the run")
-
-
 def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> BenchmarkConfig:
     """Turn a URL plus keywords, or a ready-made Config, into a run config."""
     thresholds = _coerce_thresholds(kwargs.pop("thresholds", None))
@@ -428,7 +384,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
-    _check_load_options(config)
+    check_load_options(config)
+    check_export_options(config)
+    check_step_thresholds(config)
     if config.scenario is not None and config.scenario.data:
         validate_unique_capacity(
             config.scenario.data,
@@ -477,8 +435,9 @@ async def arun(
     Raises:
         TypeError: The target or an option is not usable.
         ValueError: The target URL is not usable (blank, a scheme other than
-            http or https, no host, or a port outside 1-65535), or a load
-            option is out of range (for example ``duration=0``).
+            http or https, no host, or a port outside 1-65535), an option is
+            out of range (for example ``duration=0``) or lacks another one that
+            it needs, or a metrics endpoint is not usable.
         InsecureCredentialsError: Credentials (basic auth, cookies, credential
             headers, URL userinfo) would go to an https target without
             verification. Verify (``PYWRKR_SSL_VERIFY=1`` is read when no
