@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 from pywrkr import reporting
 from pywrkr.config import (
     BenchmarkConfig,
+    check_header,
+    check_method,
     check_url_chars,
     check_url_scheme,
     default_step_name,
@@ -74,6 +76,23 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
             f"{name('duration')} ({config.duration}s)"
         )
     check_rate_options(config, names)
+
+
+def check_request_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:
+    """Refuse a method or a header that would make every request fail.
+
+    Raises:
+        ValueError: The method or a header name is not an HTTP token, or the
+            headers are not a mapping of strings without CR, LF and NUL.
+    """
+    check_method(config.method, names.get("method", "method"))
+    option = names.get("headers", "headers")
+    if not isinstance(config.headers, Mapping):
+        raise ValueError(f"{option} must be a mapping, got {type(config.headers).__name__}")
+    for name, value in config.headers.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise ValueError(f"{option}: names and values must be strings")
+        check_header(name, value, option)
 
 
 def check_rate_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:

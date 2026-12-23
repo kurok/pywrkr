@@ -61,6 +61,7 @@ from pywrkr.reporting import (
 from pywrkr.run_checks import (
     check_export_options,
     check_load_options,
+    check_request_options,
     check_step_thresholds,
 )
 from pywrkr.workers import LiveStats, run_benchmark, run_user_simulation
@@ -393,6 +394,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
     check_load_options(config)
+    check_request_options(config)
     check_export_options(config)
     check_step_thresholds(config)
     if config.scenario is not None and config.scenario.data:

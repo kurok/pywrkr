@@ -72,8 +72,8 @@ share.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `path` | required unless `ws` | Path, query and fragment to request. |
-| `method` | `GET` | HTTP method. |
-| `headers` | none | Object of header names and values (strings). |
+| `method` | `GET` | HTTP method, one word. |
+| `headers` | none | Object of header names and values (strings). A name may not hold a space. |
 | `body` | none | String, object or array of JSON values. |
 | `name` | `Step N: METHOD /path` | String. Name in reports and thresholds. `N` starts at 1. Query values show as `<redacted>`. |
 | `description` | none | A note. pywrkr does not use it. |

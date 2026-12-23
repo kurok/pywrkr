@@ -73,6 +73,7 @@ from pywrkr.reporting import (
     print_results,
     started_at_now,
 )
+from pywrkr.run_checks import check_request_options
 from pywrkr.run_lifecycle import finish_run
 from pywrkr.status_keys import OTHER_STATUS, normalize_status_key
 from pywrkr.streaming import PushFailureLog, push_results
@@ -314,6 +315,8 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     * An HTTP step path must start with ``/``, ``?`` or ``#`` when it is
       literal, so a step cannot move a request to another host (#493).
 
+    * The method and the headers must be ones that HTTP can send.
+
     A link-local or instance-metadata host in any of these is allowed but
     logged: the master chose it, not this host. The host itself is not
     restricted -- the master picks the target anyway; the secret, or a
@@ -331,6 +334,9 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     if config.basic_auth is not None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
+    check_request_options(
+        config, {"method": "method from master", "headers": "headers from master"}
+    )
     _warn_if_link_local(config.url, "target")
     check_scenario_steps(config, " from master")
     # The bundle is the master's setting. It is read here only when this run

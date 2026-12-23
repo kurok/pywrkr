@@ -82,6 +82,13 @@ REFUSED = [
         "--threshold 'step:home p95 < 1s'",
         "needs {scenario}",
     ),
+    # A request that HTTP cannot send (#729).
+    ({"method": "GE T"}, "-m 'GE T'", "{method} must be one word"),
+    ({"method": ""}, "-m ''", "{method} must be one word"),
+    ({"headers": {"a b": "x"}}, "-H 'a b: x'", "a header name must be ASCII letters"),
+    ({"headers": {"": "x"}}, "-H ': x'", "a header name must be ASCII letters"),
+    ({"headers": {"\u00e9": "x"}}, "-H '\u00e9: x'", "a header name must be ASCII letters"),
+    ({"headers": {"a": "x\ry"}}, "-H 'a: x\ry'", "may not contain CR, LF or NUL"),
     # Single values.
     ({"connections": 0}, "-c 0", "{connections} must be"),
     ({"threads": 0}, "-t 0", "{threads} must be"),

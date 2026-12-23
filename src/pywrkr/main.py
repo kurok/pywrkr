@@ -65,6 +65,7 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
+    check_header,
     check_verbosity,
     load_scenario,
     loggable_url,
@@ -111,6 +112,7 @@ from pywrkr.run_checks import (
     check_export_options,
     check_load_options,
     check_rate_options,
+    check_request_options,
     check_step_thresholds,
 )
 from pywrkr.terminal import safe_text
@@ -145,18 +147,14 @@ def _header_check(s: str) -> tuple[str, str]:
     """Split a 'Name: Value' header line into a (name, value) tuple.
 
     Raises:
-        ValueError: the line has no colon, or holds CR, LF or NUL. The message
-            never contains the line, because it may carry a token.
+        ValueError: the line has no colon, or :func:`check_header` refuses it. The
+            message never contains the line, because it may carry a token.
     """
     if ":" not in s:
         raise ValueError("Invalid header format (expected 'Name: Value')")
     name, value = s.split(":", 1)
     name, value = name.strip(), value.strip()
-    # An embedded CR/LF survives .strip() and is a header-injection attempt as
-    # far as the HTTP client is concerned. Refusing it here beats failing every
-    # request once the run is underway.
-    if any(c in name or c in value for c in "\r\n\0"):
-        raise ValueError(f"Invalid header: names and values {_CTRL_MESSAGE}")
+    check_header(name, value, "Invalid header")
     return name, value
 
 
@@ -357,7 +355,9 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_THREADS,
         help="No effect; accepted for wrk-style command lines. Set the load with -c or -u",
     )
-    parser.add_argument("-m", "--method", default="GET", help="HTTP method (default: GET)")
+    parser.add_argument(
+        "-m", "--method", type=str.upper, default="GET", help="HTTP method (default: GET)"
+    )
     parser.add_argument(
         "-H",
         "--header",
@@ -1824,6 +1824,8 @@ def _validate_websocket_options(
         parser.error("--ws-ping-interval must be > 0")
     if args.ws_max_message_size <= 0:
         parser.error("--ws-max-message-size must be > 0")
+    if args.ws_reconnect_delay < 0:
+        parser.error("--ws-reconnect-delay must be >= 0")
     if args.ws_close_timeout <= 0:
         parser.error("--ws-close-timeout must be > 0")
     if args.ws_expect_reply and not args.ws_messages:
@@ -2026,6 +2028,8 @@ def _validate_url_and_mode(
 
 #: What a message of pywrkr.run_checks calls each option on the command line.
 _FLAGS = {
+    "method": "--method (-m)",
+    "headers": "--header (-H)",
     "connections": "--connections (-c)",
     "threads": "--threads (-t)",
     "users": "--users (-u)",
@@ -2151,6 +2155,8 @@ def _validate_load_params(
         duration = DEFAULT_DURATION
     config = BenchmarkConfig(
         url="",
+        method=args.method,
+        headers=dict(args.headers),
         connections=args.connections,
         threads=args.threads,
         duration=duration,
@@ -2164,6 +2170,7 @@ def _validate_load_params(
         fail_on_rate=args.fail_on_rate,
     )
     _run_check(parser, check_load_options, config)
+    _run_check(parser, check_request_options, config)
 
     return duration
 
@@ -2527,7 +2534,7 @@ def _parse_and_validate_args(
         duration=duration,
         num_requests=args.num_requests,
         threads=args.threads,
-        method=args.method.upper(),
+        method=args.method,
         headers=dict(args.headers),
         body=body,
         timeout_sec=args.timeout,
