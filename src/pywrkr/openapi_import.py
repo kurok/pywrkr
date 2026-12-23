@@ -207,48 +207,91 @@ class ImportReport:
 # ---------------------------------------------------------------------------
 
 
-def _text_dates_loader(yaml: Any) -> Any:
-    """A SafeLoader that keeps an unquoted date as text, because JSON has no date type."""
-    timestamp = "tag:yaml.org,2002:timestamp"
-    resolvers = {
-        first: [(tag, pattern) for tag, pattern in entries if tag != timestamp]
-        for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
-    }
-    return type("_TextDatesLoader", (yaml.SafeLoader,), {"yaml_implicit_resolvers": resolvers})
+_YAML_TAG = "tag:yaml.org,2002:"
+
+
+def _json_types_loader(yaml: Any) -> Any:
+    """A SafeLoader that gives only what JSON can hold, as an OpenAPI document may use.
+
+    A date, a binary value and every mapping key (``200``, ``on``) stay the text
+    that was written. A value that does not fit its type is an error with a position.
+    """
+    timestamp = f"{_YAML_TAG}timestamp"
+
+    class _JsonTypesLoader(yaml.SafeLoader):
+        yaml_implicit_resolvers = {
+            first: [(tag, pattern) for tag, pattern in entries if tag != timestamp]
+            for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
+        }
+
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict:
+            if isinstance(node, yaml.MappingNode):
+                self.flatten_mapping(node)  # first, because it looks for the "<<" keys
+                node.value = [
+                    (yaml.ScalarNode(f"{_YAML_TAG}str", key.value, key.start_mark), value)
+                    if isinstance(key, yaml.ScalarNode)
+                    else (key, value)
+                    for key, value in node.value
+                ]
+            return super().construct_mapping(node, deep)
+
+        def construct_object(self, node: Any, deep: bool = False) -> Any:
+            try:
+                return super().construct_object(node, deep)
+            except (KeyError, ValueError):  # !!bool x, !!int x, 0x_
+                kind = node.tag.removeprefix(_YAML_TAG)
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"the value is not a valid {kind}", node.start_mark
+                ) from None
+
+    _JsonTypesLoader.add_constructor(timestamp, yaml.SafeLoader.construct_yaml_str)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}binary", yaml.SafeLoader.construct_yaml_str)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}set", yaml.SafeLoader.construct_yaml_map)
+    return _JsonTypesLoader
 
 
 def _parse_document(text: str, origin: str) -> dict:
     """Parse JSON, falling back to YAML."""
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError as json_error:
-        try:
-            import yaml
-        except ImportError:
-            raise SpecError(
-                f"{origin}: not valid JSON ({json_error.msg} at line {json_error.lineno}), "
-                "and pyyaml is not installed to try YAML. Install with: pip install pyyaml"
-            ) from None
-        try:
-            loader = _text_dates_loader(yaml)(text)
-            try:
-                data = loader.get_single_data()
-            finally:
-                loader.dispose()
-        except yaml.YAMLError as yaml_error:
-            # PyYAML's full message quotes lines of the document. `problem` can
-            # still name a tag or alias token (same as _parse_scenario_content).
-            mark = getattr(yaml_error, "problem_mark", None)
-            location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-            problem = getattr(yaml_error, "problem", None) or getattr(
-                yaml_error, "reason", "invalid input"
-            )
-            raise SpecError(f"{origin}: not valid JSON or YAML{location}: {problem}") from None
+        data = _parse_json_or_yaml(text, origin)
+    except RecursionError:
+        raise SpecError(f"{origin}: it is nested too deeply") from None
     if not isinstance(data, dict):
         raise SpecError(
             f"{origin}: expected an OpenAPI object at the document root, got {type(data).__name__}"
         )
     return data
+
+
+def _parse_json_or_yaml(text: str, origin: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        json_error = e
+    except ValueError:  # Python's limit for the digits of an integer
+        raise SpecError(f"{origin}: a number has too many digits") from None
+    try:
+        import yaml
+    except ImportError:
+        raise SpecError(
+            f"{origin}: not valid JSON ({json_error.msg} at line {json_error.lineno}), "
+            "and pyyaml is not installed to try YAML. Install with: pip install pyyaml"
+        ) from None
+    try:
+        loader = _json_types_loader(yaml)(text)
+        try:
+            return loader.get_single_data()
+        finally:
+            loader.dispose()
+    except yaml.YAMLError as yaml_error:
+        # PyYAML's full message quotes lines of the document. `problem` can
+        # still name a tag or alias token (same as _parse_scenario_content).
+        mark = getattr(yaml_error, "problem_mark", None)
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        problem = getattr(yaml_error, "problem", None) or getattr(
+            yaml_error, "reason", "invalid input"
+        )
+        raise SpecError(f"{origin}: not valid JSON or YAML{location}: {problem}") from None
 
 
 #: A spec larger than this is refused (a hostile or broken host could stream forever).
@@ -500,6 +543,20 @@ def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
     return _resolve(target, spec, depth + 1)
 
 
+def _typed(value: Any, kind: type, where: str) -> Any:
+    """*value* if it is a *kind* (``list`` or ``dict``), or an empty one for nothing.
+
+    A key without a value is null in YAML, and some exporters write an empty map
+    as ``[]``. Any other type is an error.
+    """
+    if value in (None, "", [], {}):
+        return kind()
+    if not isinstance(value, kind):
+        expected = "a list" if kind is list else "an object"
+        raise SpecError(f"{where} must be {expected}, got {type(value).__name__}")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Selection
 # ---------------------------------------------------------------------------
@@ -537,8 +594,7 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
             continue
         if not isinstance(path_item, dict):
             continue
-        path_item = _resolve(path_item, spec)
-        shared_params = path_item.get("parameters", [])
+        path_item = _typed(_resolve(path_item, spec), dict, f"path {path!r}")
 
         for method in _ALL_METHODS:
             raw = path_item.get(method.lower())
@@ -552,10 +608,11 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
                 continue
             if include and not any(p.search(path) for p in include):
                 continue
-            tags = tuple(str(t) for t in raw.get("tags", []) if isinstance(t, str))
+            tags = _tags(raw, f"{method} {path}")
             if wanted_tags and not ({t.lower() for t in tags} & wanted_tags):
                 continue
-            operations.append(_build_operation(spec, method, path, raw, shared_params, skipped))
+            shared = _typed(path_item.get("parameters"), list, f"{path}: `parameters`")
+            operations.append(_build_operation(spec, method, path, raw, tags, shared, skipped))
 
     if mutating_seen and not (wanted - set(SAFE_METHODS)):
         skipped.append(
@@ -565,16 +622,22 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
     return operations, skipped
 
 
+def _tags(raw: dict, where: str) -> tuple[str, ...]:
+    return tuple(t for t in _typed(raw.get("tags"), list, f"{where}: `tags`") if isinstance(t, str))
+
+
 def _build_operation(
     spec: dict,
     method: str,
     path: str,
     raw: dict,
+    tags: tuple[str, ...],
     shared_params: list,
     skipped: list[str],
 ) -> Operation:
     parameters: dict[tuple[str, str], dict] = {}
-    for param in list(shared_params) + list(raw.get("parameters", [])):
+    own_params = _typed(raw.get("parameters"), list, f"{method} {path}: `parameters`")
+    for param in shared_params + own_params:
         try:
             resolved = _resolve(param, spec)
         except SpecError as e:
@@ -590,7 +653,7 @@ def _build_operation(
         path=path,
         operation_id=raw.get("operationId"),
         summary=raw.get("summary"),
-        tags=tuple(str(t) for t in raw.get("tags", []) if isinstance(t, str)),
+        tags=tags,
         parameters=list(parameters.values()),
         body=body,
         body_content_type=content_type,
@@ -609,7 +672,7 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
     except SpecError as e:
         skipped.append(f"{where}: request body skipped ({e})")
         return None, None
-    content = request_body.get("content")
+    content = _typed(request_body, dict, f"{where}: `requestBody`").get("content")
     if not isinstance(content, dict):
         return None, None
     for media_type, media in content.items():
@@ -722,7 +785,9 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return {}
-    required = set(schema.get("required", []) if isinstance(schema.get("required"), list) else [])
+    required = schema.get("required")
+    if not isinstance(required, list):
+        required = []
     out: dict[str, Any] = {}
     for name, subschema in properties.items():
         value, exact = _schema_value(subschema, spec, depth + 1)
@@ -877,7 +942,7 @@ def _declares_operation_security(spec: dict) -> bool:
     for path_item in spec["paths"].values():
         if not isinstance(path_item, dict):
             continue
-        path_item = _resolve(path_item, spec)
+        path_item = _typed(_resolve(path_item, spec), dict, "a path item")
         for method in _ALL_METHODS:
             raw = path_item.get(method.lower())
             if isinstance(raw, dict) and isinstance(raw.get("security"), list):
@@ -893,7 +958,7 @@ def _auth_requirements(
     An operation's own ``security`` wins over the top-level list, and an empty one
     makes it public. Credentials are never invented.
     """
-    schemes = ((spec.get("components") or {}).get("securitySchemes")) or {}
+    schemes = _typed(spec.get("components"), dict, "`components`").get("securitySchemes")
     if not isinstance(schemes, dict) or not schemes:
         return [{} for _ in operations], []
 
@@ -1421,6 +1486,7 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         # back as another request.
         try:
             validate_target_url(url)
+            url.encode()  # half of a surrogate pair cannot be written
         except ValueError as e:
             raise SpecError(f"step {number}: {e}") from None
         lines.append(f"{step['method']} {url}" if step["method"] != "GET" else url)
@@ -1430,7 +1496,7 @@ def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None)
         if not lines:
             raise SpecError(f"nothing to write: {reason}")
         report.skipped.extend(f"{s['method']} {s['path']}: {reason}" for s in left_out)
-        names = {step["name"] for step in left_out}
+        names = [step["name"] for step in left_out]
         report.placeholders = [p for p in report.placeholders if p.step not in names]
     if not lines:
         # An empty url-file cannot be loaded, and has no place for a note.
@@ -1457,13 +1523,13 @@ def convert_openapi(
         content = report.scenario["_url_file"]
     else:
         report = openapi_to_scenario(spec, config, name)
-        content = json.dumps(report.scenario, indent=2) + "\n"
-        # A scenario without steps is documented; the report says why it is empty.
-        if report.scenario["steps"]:
-            try:
+        try:
+            content = json.dumps(report.scenario, indent=2) + "\n"
+            # A scenario without steps is documented; the report says why it is empty.
+            if report.scenario["steps"]:
                 parse_scenario(json.loads(content), strict_datasets=True)
-            except ValueError as e:
-                raise SpecError(f"the generated scenario cannot be loaded: {e}") from None
+        except (ValueError, RecursionError) as e:  # also a YAML alias inside its own value
+            raise SpecError(f"the generated scenario cannot be loaded: {e}") from None
 
     if output_path:
         with open(output_path, "w", encoding="utf-8") as handle:

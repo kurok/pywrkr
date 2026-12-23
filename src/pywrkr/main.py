@@ -67,6 +67,7 @@ from pywrkr.config import (
     check_basic_auth,
     check_verbosity,
     load_scenario,
+    loggable_url,
     validate_scenario_templates,
     validate_target_url,
 )
@@ -97,7 +98,6 @@ from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
 from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
-    SpecError,
     SpecFetchError,
     convert_openapi,
 )
@@ -1451,6 +1451,22 @@ def _resolve_ssl_config(args: argparse.Namespace) -> tuple[SSLConfig, SSLConfig]
     return ssl_config, env_ssl
 
 
+#: What a wrong type or value in an imported file can raise where nothing checked for it.
+_BAD_IMPORT_FIELD = (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError)
+
+
+def _exit_for_bad_import(exc: Exception, source: str) -> NoReturn:
+    """Exit with 64 and one line for a file that har-import / openapi-import cannot use."""
+    message = str(exc)
+    if isinstance(exc, _BAD_IMPORT_FIELD):
+        message = (
+            f"{loggable_url(source)}: a field has an unexpected type or value "
+            f"({type(exc).__name__}: {message})"
+        )
+    print(f"Error: {safe_text(message)}", file=sys.stderr)
+    sys.exit(EXIT_USAGE)
+
+
 def _run_openapi_import(args: argparse.Namespace) -> None:
     """Execute the openapi-import subcommand."""
     config = OpenApiImportConfig(
@@ -1497,9 +1513,8 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         # The spec's host failed to answer: transient, not a malformed command.
         print(f"Error: {safe_text(str(e))}", file=sys.stderr)
         sys.exit(EXIT_FAILED)
-    except SpecError as e:
-        print(f"Error: {safe_text(str(e))}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
+    except (ValueError, *_BAD_IMPORT_FIELD) as e:  # SpecError is a ValueError
+        _exit_for_bad_import(e, args.spec)
     except OSError as e:
         _exit_for_import_oserror(e, args.output)
 
@@ -2794,11 +2809,8 @@ def _run_har_import(args: argparse.Namespace) -> None:
             config=config,
             name=args.name,
         )
-    # TypeError as well: a HAR whose fields are the wrong type should be
-    # reported the same way as one that is malformed, not as a traceback.
-    except (FileNotFoundError, TypeError, ValueError) as e:
-        print(f"Error: {safe_text(str(e))}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
+    except (FileNotFoundError, ValueError, *_BAD_IMPORT_FIELD) as e:
+        _exit_for_bad_import(e, args.har_file)
     except OSError as e:
         _exit_for_import_oserror(e, args.output)
 
