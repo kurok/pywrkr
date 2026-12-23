@@ -498,7 +498,8 @@ AWS credentials stay in the Jenkins credential store. `.gitignore` excludes `*.t
 `generate_report.py` turns a pywrkr JSON result file into one self-contained HTML file. It has no
 external requests. Charts are inline SVG from `src/pywrkr/svg_charts.py`, loaded from the checkout,
 so pywrkr does not need to be installed. The report shows key figures, latency percentiles, status
-codes, errors and transfer totals.
+codes, errors and transfer totals. When every request failed, the report says so and shows `n/a`
+instead of latency.
 
 To build a report without Jenkins, run this from the repository root:
 
