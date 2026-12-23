@@ -994,6 +994,7 @@ def _build_step(
 ) -> "dict | None":
     """One step, or None (with a reason in *skipped*) when the spec holds a template."""
     mark = len(placeholders)
+    notes: list[str] = []
     value, exact = _body_value(operation, spec)
     has_body = value is not None or exact
     content_type = operation.body_content_type if has_body else None
@@ -1001,7 +1002,7 @@ def _build_step(
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
-        path, query, headers = _render_parameters(operation, spec, placeholders)
+        path, query, headers = _render_parameters(operation, spec, placeholders, notes)
         location = _spec_template_location(operation.path, headers, value)
         if location is None and content_type and "${" in content_type:
             location = "header"
@@ -1014,6 +1015,7 @@ def _build_step(
         )
         return None
 
+    skipped.extend(notes)
     step: dict = {"name": operation.name, "path": path + query, "method": operation.method}
 
     merged = {**auth_headers, **headers}
@@ -1051,17 +1053,92 @@ def _encode_value(rendered: str, safe: str = "", generated: bool = False) -> str
     return quote(rendered, safe=safe)
 
 
+#: The style of a parameter that does not name one.
+_DEFAULT_STYLES = {"path": "simple", "query": "form", "header": "simple"}
+
+#: How a style writes a value: what comes first, what separates exploded items,
+#: whether the parameter name is written, and what separates items otherwise.
+_STYLES = {
+    ("path", "simple"): ("", ",", False, ","),
+    ("path", "label"): (".", ".", False, ","),
+    ("path", "matrix"): (";", ";", True, ","),
+    ("header", "simple"): ("", ",", False, ","),
+    ("query", "form"): ("", "&", True, ","),
+    ("query", "spaceDelimited"): ("", "&", True, "%20"),
+    ("query", "pipeDelimited"): ("", "&", True, "%7C"),
+}
+
+
+def _serialize_parameter(
+    param: dict, location: str, name: str, value: Any
+) -> "tuple[str, str | None]":
+    """Write *value* the way the parameter's ``style`` and ``explode`` ask for.
+
+    Returns:
+        The text, and what was wrong when the style cannot hold the value. The
+        value is then written as JSON text. An empty array or object is written
+        as nothing, and null items are left out, as in RFC 6570.
+    """
+    default = _DEFAULT_STYLES[location]
+    style = param.get("style") or default
+    explode = param.get("explode")
+    if not isinstance(explode, bool):
+        explode = style == "form"
+
+    def encode(item: Any) -> str:
+        if location == "header":  # not part of the URL
+            return _stringify(item)
+        return _encode_value(_stringify(item), generated=isinstance(item, _Generated))
+
+    deep = location == "query" and style == "deepObject" and isinstance(value, dict)
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    problem = None
+    if not deep and (not isinstance(style, str) or (location, style) not in _STYLES):
+        problem = f"style {style!r} cannot be used for this value"
+    elif any(isinstance(item, (dict, list)) for item in items):
+        problem = f"style {style!r} does not define nested values"
+    if problem:
+        problem += "; it is written as plain text in the default style, so check the step"
+        value, style, deep = _stringify(value), default, False
+
+    if isinstance(value, dict):
+        pairs = [(str(k), encode(v)) for k, v in value.items() if v is not None]
+        if deep:
+            return "&".join(f"{encode(f'{name}[{k}]')}={v}" for k, v in pairs), None
+        if explode:
+            parts = [f"{encode(k)}={v}" for k, v in pairs]
+        else:
+            parts = [part for k, v in pairs for part in (encode(k), v)]
+    elif isinstance(value, list):
+        parts = [encode(item) for item in value if item is not None]
+    else:
+        parts = [encode(value)]
+    if not parts:
+        return "", None
+
+    first, separator, named, delimiter = _STYLES[location, style]
+    key = f"{encode(name)}=" if named else ""
+    if not explode:
+        return first + key + delimiter.join(parts), problem
+    if isinstance(value, dict):  # its own keys replace the parameter name
+        key = ""
+    return first + separator.join(key + part for part in parts), problem
+
+
 def _render_parameters(
-    operation: Operation, spec: dict, placeholders: list[Placeholder]
+    operation: Operation, spec: dict, placeholders: list[Placeholder], notes: list[str]
 ) -> tuple[str, str, dict[str, str]]:
-    """Fill path/query/header parameters, recording every one that was guessed."""
+    """Fill path/query/header parameters, recording every one that was guessed.
+
+    *notes* gets a line for each value that its declared style cannot hold.
+    """
     tokens = list(dict.fromkeys(_PATH_TOKEN.findall(operation.path)))
     path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
 
-    values: list[tuple[str, str, Any, bool, bool]] = []
-    for param in operation.parameters:
+    values: list[tuple[str, str, Any, bool, bool, int]] = []
+    for index, param in enumerate(operation.parameters):
         name = str(param["name"])
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
@@ -1072,16 +1149,16 @@ def _render_parameters(
         if "example" in param:
             value, exact = param["example"], True
         missing = (required and not exact) or (location == "path" and value is None)
-        values.append((name, location, value, exact, missing))
+        values.append((name, location, value, exact, missing, index))
 
     declared = {name for name, location, *_ in values if location == "path"}
     leftovers = [token for token in tokens if token not in declared]
-    variables = _placeholder_names([v[0] for v in values if v[-1]] + leftovers)
+    variables = _placeholder_names([v[0] for v in values if v[4]] + leftovers)
 
-    for name, location, value, exact, missing in values:
+    for name, location, value, exact, missing, position in values:
         if missing:
             variable = variables[name]
-            rendered: str = _Generated(f"${{{variable}}}")
+            rendered: Any = _Generated(f"${{{variable}}}")
             generated = True
             placeholders.append(
                 Placeholder(
@@ -1101,7 +1178,7 @@ def _render_parameters(
             # be accepted at all.
             continue
         else:
-            rendered = _stringify(value)
+            rendered = value
             generated = False
 
         # Encoded before it goes into a URL. An example or default containing a
@@ -1112,15 +1189,19 @@ def _render_parameters(
         # Only the importer's own ${placeholder} is left alone: it is not a
         # value yet, and percent-encoding the braces would stop the substitution
         # finding it. A `${...}` in a spec example is data, and is encoded.
-        if location == "path":
-            encoded = _encode_value(rendered, safe="", generated=generated)
-            path_values[name] = encoded
-        elif location == "query":
-            encoded = _encode_value(rendered, safe="", generated=generated)
-            query_parts.append(f"{quote(name, safe='')}={encoded}")
-        elif location == "header":
-            # Headers are not URL-encoded; they are not part of the URL.
+        if location == "header" and generated:
             headers[name] = rendered
+        elif location in _DEFAULT_STYLES:
+            param = operation.parameters[position]
+            text, problem = _serialize_parameter(param, location, name, rendered)
+            if problem:
+                notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
+            if location == "path":
+                path_values[name] = text
+            elif location == "header":
+                headers[name] = text
+            elif text:
+                query_parts.append(text)
 
     # A path template the spec never declared a parameter for still has to go
     # somewhere a human will see it, rather than being sent as a literal brace.

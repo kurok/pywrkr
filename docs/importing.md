@@ -166,6 +166,9 @@ pywrkr does not invent data such as ids.
   only the first option is read.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
 - An optional parameter with no such value is left out. Cookie parameters are not written.
+- Arrays and objects follow the parameter's `style` and `explode`. By default a query array repeats the
+  name (`?tag=red&tag=blue`), and a path or header array is comma-separated. The report names a value
+  that its style cannot hold, such as a nested array.
 - A request body is generated only for JSON content types. Every property is filled, required or
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
@@ -177,8 +180,7 @@ pywrkr does not invent data such as ids.
   schema's type is not `string`. For other types, such as `application/x-ndjson`, a string is always
   sent as written.
 - A body example or default that is null or empty is sent as `null` only when the schema allows null.
-  This also applies to each property and array item.
-  Otherwise it counts as not given.
+  Otherwise it counts as not given. This also applies to each property and array item.
 - `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
   every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
