@@ -91,7 +91,8 @@ scenario runs.
 
 One `METHOD URL` line per request (`GET` lines have only the URL). Duplicates are removed. Hosts may
 differ. **Headers, bodies, pauses and assertions are not carried.** pywrkr warns when bodies are
-dropped.
+dropped, and when it skips a request whose method a [URL file](load-modes.md#url-file-format) cannot hold, such as
+`PROPFIND`. The import fails if no request is left.
 
 ### Recorded credentials
 
@@ -223,7 +224,8 @@ writes a scenario with no steps, which cannot be run.
 `--format url-file` writes one `METHOD URL` line per operation, with the server URL's path included.
 It needs an absolute `--base-url` or `servers[].url`. Headers, bodies, names, pauses and assertions
 are lost, and `${...}` placeholders are **sent as literal text**. Replace them before you use the
-file.
+file. A URL file cannot hold `TRACE`: such operations are listed as skipped, and the import fails if no
+other is left.
 
 ### Text from the spec is data
 
