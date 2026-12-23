@@ -82,7 +82,7 @@ def test_a_bad_endpoint_or_baseline_is_refused_too(tmp_path):
 def test_an_unsupported_version_applies_to_every_kind_of_file(tmp_path):
     for kind in (
         {"mode": "multi_url", "endpoints": [GOOD]},
-        {"max_sustainable_users": 5, "steps": []},
+        {"max_sustainable_users": 5, "steps": [{"users": 5, "total_requests": 9, "passed": True}]},
     ):
         path = write(tmp_path / "run.json", {**kind, "schema_version": 999})
         proc = cli("summary", path)

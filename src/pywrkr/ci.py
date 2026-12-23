@@ -28,6 +28,7 @@ from pywrkr.compare import (
     config_value,
     format_value,
     is_autofind_result,
+    is_measurement,
     malformed_counter,
     malformed_result_field,
     metric_unit,
@@ -618,6 +619,60 @@ def _verdict_line(
     return "_No thresholds or baseline configured — reporting only._"
 
 
+def _check_autofind(result: dict, label: str) -> None:
+    """Refuse an ``--autofind`` document that would give a wrong verdict or a crash.
+
+    Keys that older versions did not write may be missing: all but the step list,
+    the result, and ``users``, ``total_requests`` and ``passed`` of each step.
+
+    Raises:
+        ValueError: The document is malformed. The message starts with *label*.
+    """
+
+    def need(ok: bool, where: str, what: str) -> None:
+        if not ok:
+            raise ValueError(f"{label}: {where} must be {what}")
+
+    def is_count(value: Any, least: int = 0) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+    steps = result["steps"]
+    need(isinstance(steps, list), "steps", "an array")
+    need(isinstance(result.get("config") or {}, dict), "config", "an object")
+    need(isinstance(result.get("interrupted", False), bool), "interrupted", "true or false")
+    step_duration = result.get("step_duration")
+    need(step_duration is None or is_measurement(step_duration), "step_duration", "a number >= 0")
+    errors = result.get("export_errors") or []
+    need(
+        isinstance(errors, list) and all(isinstance(error, dict) for error in errors),
+        "export_errors",
+        "an array of objects",
+    )
+
+    passed = set()
+    for i, step in enumerate(steps):
+        at = f"steps[{i}]"
+        need(isinstance(step, dict), at, "an object")
+        need(is_count(step.get("users"), 1), f"{at}.users", "a whole number >= 1")
+        need(is_count(step.get("total_requests")), f"{at}.total_requests", "a whole number >= 0")
+        need(isinstance(step.get("passed"), bool), f"{at}.passed", "true or false")
+        for key in ("interrupted", "measured"):
+            need(isinstance(step.get(key, False), bool), f"{at}.{key}", "true or false")
+        for key in ("rps", "p50", "p95", "p99", "error_rate"):
+            value = step.get(key)
+            need(value is None or is_measurement(value), f"{at}.{key}", "a number >= 0")
+        if step["passed"] and not step.get("interrupted") and step.get("measured", True):
+            passed.add(step["users"])
+
+    found = result["max_sustainable_users"]
+    if found is not None:
+        need(is_count(found, 1), "max_sustainable_users", "a whole number >= 1 or null")
+        need(
+            not result.get("interrupted"), "max_sustainable_users", "null after an interrupted ramp"
+        )
+        need(found in passed, "max_sustainable_users", "the users of a step that passed")
+
+
 def load_results(path: str) -> dict:
     """Read a results file written by ``--json``.
 
@@ -640,6 +695,8 @@ def load_results(path: str) -> dict:
     malformed = malformed_result_field(data)
     if malformed is not None:
         raise ValueError(f"{path}: has a malformed {malformed!r}")
+    if is_autofind_result(data):
+        _check_autofind(data, path)
     return data
 
 

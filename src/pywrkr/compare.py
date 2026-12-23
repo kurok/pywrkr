@@ -125,6 +125,12 @@ def _num(value: Any) -> "float | None":
     return number if math.isfinite(number) else None
 
 
+def is_measurement(value: Any) -> bool:
+    """Whether *value* is a finite number of at least 0."""
+    number = _num(value)
+    return number is not None and number >= 0
+
+
 def _non_finite(value: Any) -> bool:
     """Whether *value* is a number that :func:`_num` refuses."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and _num(value) is None
