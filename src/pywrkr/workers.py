@@ -26,7 +26,7 @@ from pywrkr.assertions import StepAssertions, evaluate_assertions
 from pywrkr.backends import Backend, BackendSession, create_backend, header_value
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
-    _MAX_STEP_NAMES,
+    _MAX_STEP_NAMES,  # noqa: F401 -- still importable from here
     ActiveUsers,
     AutofindConfig,
     BenchmarkConfig,
@@ -229,40 +229,24 @@ def _normalize_config_duration(config: BenchmarkConfig) -> float | None:
 
 
 def _record_step_latency(stats: WorkerStats, step_name: str, latency: float) -> None:
-    """Record a latency sample for a named step, with bounded keys.
-
-    If the number of unique step names exceeds ``_MAX_STEP_NAMES``, new
-    step names are folded into a catch-all ``[other steps]`` bucket to
-    prevent unbounded memory growth from dynamic step names.
-    """
-    if step_name in stats.step_latencies:
-        stats.step_latencies[step_name].append(latency)
-    elif len(stats.step_latencies) < _MAX_STEP_NAMES:
-        stats.step_latencies[step_name].append(latency)
-    else:
-        stats.step_latencies["[other steps]"].append(latency)
+    """Record a latency sample for a named step (see :meth:`WorkerStats.step_key`)."""
+    stats.step_latencies[stats.step_key(step_name)].append(latency)
 
 
 def _record_step_request(stats: WorkerStats, step_name: str) -> None:
-    """Count one attempt at a named step, obeying the same key cap.
+    """Count one attempt at a named step.
 
     Called wherever ``total_requests`` is incremented for a step, so the step's
     error rate and request rate are taken over attempts: HTTP errors already
     have a latency sample, while a WebSocket failure, a header-injection error
     and a template error have none.
     """
-    if step_name in stats.step_requests or len(stats.step_requests) < _MAX_STEP_NAMES:
-        stats.step_requests[step_name] += 1
-    else:
-        stats.step_requests["[other steps]"] += 1
+    stats.step_requests[stats.step_key(step_name)] += 1
 
 
 def _record_step_error(stats: WorkerStats, step_name: str) -> None:
-    """Attribute one error to a named step, obeying the same key cap."""
-    if step_name in stats.step_errors or len(stats.step_errors) < _MAX_STEP_NAMES:
-        stats.step_errors[step_name] += 1
-    else:
-        stats.step_errors["[other steps]"] += 1
+    """Attribute one error to a named step."""
+    stats.step_errors[stats.step_key(step_name)] += 1
 
 
 def _record_extract_failures(
@@ -799,10 +783,6 @@ async def _execute_request(
         if step_name:
             _record_step_request(stats, step_name)
             _record_step_error(stats, step_name)
-            # Go through the helper so the error path obeys the same
-            # `_MAX_STEP_NAMES` cap as the success path. Appending directly
-            # let a long-running benchmark with many distinct error step
-            # names grow `step_latencies` without bound.
             _record_step_latency(stats, step_name, latency)
         logger.warning(
             "%sRequest error: %s: %s", log_prefix, error_name, safe_text(_redact_urls(str(e)))

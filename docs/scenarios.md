@@ -444,7 +444,8 @@ The report shows each step separately, because a combined percentile mixes fast 
 `requests_per_sec`, `error_rate` (percent), `min`, `max`, `mean`, `median`, `stdev`, `p50`, `p75`,
 `p90`, `p95`, `p99` (seconds), plus `p99.9` and `p99.99` with 1,000 and 10,000 samples. A step that
 never got a response has no latency fields. The HTML report has a table too, and distributed runs
-merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`. In a long
+merge the numbers. After 500 distinct names, further steps are grouped as `[other steps]`,
+with all their requests, errors and latencies. In a long
 run the percentiles of a step are estimates from 10,000 to 80,000 samples; the other values cover
 every request.
 
