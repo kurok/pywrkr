@@ -148,7 +148,6 @@ class TestSessionModeDescription(unittest.TestCase):
                 stats,
                 1.0,
                 1,
-                0.0,
                 pywrkr.BenchmarkConfig(url="http://example.com/", users=users),
                 None,
                 out,

@@ -194,8 +194,8 @@ In a snapshot:
 Ctrl-C or SIGTERM still sends the closing snapshot and the end-of-run export.
 
 An interval keeps a random sample of at most 10,000 latencies, so that a snapshot does not hold up the
-load at a high request rate. Its percentiles and median come from that sample. Minimum, maximum, mean
-and standard deviation cover every request.
+load at a high request rate. Its percentiles come from that sample. The mean and the maximum cover
+every request.
 
 A slow collector does not slow the load. Sending runs apart from sampling, with a queue of 8
 snapshots. When the queue is full, new snapshots are dropped and counted. At the end pywrkr prints
@@ -230,9 +230,9 @@ the workers.
 - With `--export-interval`, the master asks the workers for progress and streams a cluster-wide
   snapshot on its own clock. The workers need no extra option.
 - Totals are the sum of each worker's latest report, so they never go down.
-- Percentiles, mean, median and standard deviation come from the pooled samples of the workers (at
-  most 1,000 per worker per report), not from averaged percentiles. Each worker counts by its number
-  of requests in the interval, as in the final report. Minimum and maximum are exact.
+- Percentiles and the mean come from the pooled samples of the workers (at most 1,000 per worker per
+  report), not from averaged percentiles. Each worker counts by its number of requests in the
+  interval, as in the final report. The maximum is exact.
 - A worker with no report for three intervals is left out of the current window, with a warning.
   Its earlier requests stay in the totals.
 - `active_users` and `target_rate` are the sums over the workers in the current window.

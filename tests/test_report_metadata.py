@@ -40,7 +40,7 @@ class TestTerminal:
     def _render(self, stats: WorkerStats, url: str = SECRET_URL) -> str:
         config = BenchmarkConfig(url=url, connections=2, duration=1.0)
         out = io.StringIO()
-        _print_console_results(stats, 1.0, 2, 0.0, config, file=out)
+        _print_console_results(stats, 1.0, 2, config, file=out)
         return out.getvalue()
 
     def test_target_line_is_redacted(self):

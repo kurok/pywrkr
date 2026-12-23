@@ -27,6 +27,7 @@ from typing import Any, Callable, Sequence, TextIO
 
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_USAGE
 from pywrkr.exit_codes import EXIT_REGRESSION as _EXIT_REGRESSION
+from pywrkr.formatting import format_bytes, format_duration
 from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
 from pywrkr.terminal import safe_text
@@ -73,6 +74,9 @@ _PERCENT = "percent"
 _RATE = "rate"
 _COUNT = "count"
 _BYTES = "bytes"
+
+#: Durations are shown so that values 10 ms apart differ: 1.234s, not 1.23s.
+_SECONDS_STEP = 0.01
 
 
 class _ExactFloat(float):
@@ -235,7 +239,7 @@ _STEP_PREFIX = "step:"
 _STEP_FIELDS = {
     "count": _COUNT,
     "errors": _COUNT,
-    "requests_per_sec": _COUNT,
+    "requests_per_sec": _RATE,
     "min": _SECONDS,
     "max": _SECONDS,
     "mean": _SECONDS,
@@ -250,6 +254,9 @@ _STEP_FIELDS = {
     "p99.9": _SECONDS,
     "p99.99": _SECONDS,
 }
+
+#: The step fields that match ``rps`` and ``total_requests``.
+_HIGHER_IS_BETTER_STEP_FIELDS = frozenset({"requests_per_sec", "count"})
 
 # Threshold metric name -> the field a step_stats block stores it under.
 #
@@ -735,10 +742,6 @@ _AVERAGED_KEYS = (
     "total_errors",
     "total_bytes",
     "transfer_per_sec_bytes",
-    "content_length_errors",
-    "extract_failures",
-    "template_errors",
-    "redirect_headers_withheld",
     "latency",
     "percentiles",
     "step_stats",
@@ -958,6 +961,8 @@ class MetricDelta:
     unit: str
     baseline: "float | None"
     current: "float | None"
+    #: Which direction is an improvement, for callers. No rule uses it: a
+    #: ``--fail-on`` rule names its own direction.
     higher_is_better: bool
 
     @property
@@ -1032,10 +1037,11 @@ class ComparisonReport:
 def _build_delta(baseline: dict, current: dict, metric: str) -> MetricDelta:
     canonical = _ALIASES.get(metric, metric)
     step = _split_step_metric(canonical)
-    higher_is_better = False
     if step is None:
         entry = _METRICS.get(canonical)
         higher_is_better = entry[2] if entry else False
+    else:
+        higher_is_better = step[1] in _HIGHER_IS_BETTER_STEP_FIELDS
     return MetricDelta(
         metric=canonical,
         unit=metric_unit(canonical),
@@ -1090,7 +1096,13 @@ def _evaluate(
         shown = float(observed)
     except OverflowError:  # a change too large for a float
         shown = math.inf if observed > 0 else -math.inf
-    rendered = f"{shown:+.2f}%" if rule.relative else format_value(shown, delta.unit, signed=True)
+    if rule.relative:
+        rendered = f"{shown:+.2f}%"
+    elif delta.unit == _BYTES:
+        # Exact: the limit next to it is in bytes, and the JSON output has this text.
+        rendered = f"{shown:+,.0f}B"
+    else:
+        rendered = format_value(shown, delta.unit, signed=True)
 
     amount = _exact(rule.amount)
     regressed = observed > amount if rule.operator == ">" else observed < amount
@@ -1156,26 +1168,31 @@ def compare_results(
 
 
 def format_value(value: "float | None", unit: str, signed: bool = False) -> str:
-    """Render a metric value in its own unit, compactly and stably."""
+    """Render a value of *unit* for people, compactly and stably.
+
+    :func:`format_metric` does the same for a metric and also knows the byte rate.
+    """
     if value is None:
         return "-"
-    sign = "+" if signed and value >= 0 else ""
+    sign = "-" if value < 0 else "+" if signed else ""
+    size = abs(value)
     if unit == _SECONDS:
-        magnitude = abs(value)
-        if magnitude < 0.001:
-            return f"{sign}{value * 1_000_000:.2f}us"
-        if magnitude < 1:
-            return f"{sign}{value * 1000:.2f}ms"
-        return f"{sign}{value:.3f}s"
+        return f"{sign}{format_duration(size, _SECONDS_STEP)}"
     if unit == _PERCENT:
-        return f"{sign}{value:.2f}%"
+        return f"{sign}{size:.2f}%"
     if unit == _BYTES:
-        return f"{sign}{value:,.0f}B"
+        return f"{sign}{format_bytes(size)}"
     if unit == _RATE:
-        return f"{sign}{value:,.2f}"
-    if float(value).is_integer():
-        return f"{sign}{int(value):,}"
-    return f"{sign}{value:,.2f}"
+        return f"{sign}{size:,.2f}"
+    if float(size).is_integer():
+        return f"{sign}{int(size):,}"
+    return f"{sign}{size:,.2f}"
+
+
+def format_metric(metric: str, value: "float | None", signed: bool = False) -> str:
+    """Render a value of *metric* in the metric's own unit, or ``-`` for None."""
+    text = format_value(value, metric_unit(metric), signed)
+    return f"{text}/s" if metric == "transfer_rate" and value is not None else text
 
 
 def _pct_cell(delta: MetricDelta) -> str:
@@ -1189,9 +1206,9 @@ def _rows(report: ComparisonReport) -> list[tuple[str, str, str, str, str]]:
         rows.append(
             (
                 delta.metric,
-                format_value(delta.baseline, delta.unit),
-                format_value(delta.current, delta.unit),
-                format_value(delta.delta, delta.unit, signed=True),
+                format_metric(delta.metric, delta.baseline),
+                format_metric(delta.metric, delta.current),
+                format_metric(delta.metric, delta.delta, signed=True),
                 _pct_cell(delta),
             )
         )
@@ -1252,31 +1269,42 @@ def _render_table(report: ComparisonReport, file: TextIO) -> None:
             line(f"  OK: all {len(report.verdicts)} rule(s) passed")
 
 
-def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
-    heading = "### pywrkr baseline comparison"
-    print(f"{heading}: {code_span(report.label)}\n" if report.label else f"{heading}\n", file=file)
+def comparison_markdown(report: ComparisonReport, delta_column: bool = True) -> list[str]:
+    """The lines from the baseline's name to the verdict of each rule, without a heading.
+
+    ``pywrkr summary`` leaves the ``Delta`` column out to keep its report narrow.
+    """
+    lines: list[str] = []
     if report.baseline_sources:
         label = ", ".join(code_span(s) for s in report.baseline_sources)
         if report.baseline_runs > 1:
             label = f"{label} (mean of {report.baseline_runs} runs)"
-        print(f"Baseline: {label}\n", file=file)
+        lines += [f"Baseline: {label}", ""]
     for warning in report.config_warnings:
-        print(f"> **Warning:** config differs — {inline_text(warning)}\n", file=file)
+        lines += [f"> **Warning:** config differs — {inline_text(warning)}", ""]
     for note in report.baseline_notes:
-        print(f"> **Note:** {inline_text(note)}\n", file=file)
+        lines += [f"> **Note:** {inline_text(note)}", ""]
 
-    print("| Metric | Baseline | Current | Delta | Change |", file=file)
-    print("| --- | ---: | ---: | ---: | ---: |", file=file)
-    for row in _rows(report):
-        print("| " + " | ".join(inline_text(cell) for cell in row) + " |", file=file)
+    header = ("Metric", "Baseline", "Current", "Delta", "Change")
+    for row in (header, ("---", "---:", "---:", "---:", "---:"), *_rows(report)):
+        cells = row if delta_column else (*row[:3], row[4])
+        lines.append("| " + " | ".join(inline_text(cell) for cell in cells) + " |")
 
     if report.verdicts:
-        print(file=file)
+        lines.append("")
         for verdict in report.verdicts:
             mark = "⚠️" if not verdict.evaluated else ("❌" if verdict.regressed else "✅")
-            print(
-                f"- {mark} {code_span(verdict.rule.raw)} — {inline_text(verdict.reason)}", file=file
-            )
+            lines.append(f"- {mark} {code_span(verdict.rule.raw)} — {inline_text(verdict.reason)}")
+    return lines
+
+
+def _render_markdown(report: ComparisonReport, file: TextIO) -> None:
+    heading = "### pywrkr baseline comparison"
+    print(f"{heading}: {code_span(report.label)}\n" if report.label else f"{heading}\n", file=file)
+    for line in comparison_markdown(report):
+        print(line, file=file)
+
+    if report.verdicts:
         print(file=file)
         if report.unevaluated:
             print(

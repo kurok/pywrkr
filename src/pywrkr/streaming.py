@@ -64,8 +64,8 @@ _MAX_WIRE_SAMPLES = 1000
 #: Most latencies kept from one interval. A snapshot is computed on the event
 #: loop that sends the load, so its cost must not grow with the request rate:
 #: 260,000 latencies stopped the load for about 150 ms, and the requests in
-#: flight were then reported that much slower. The extremes, the mean and the
-#: standard deviation still cover every request.
+#: flight were then reported that much slower. The extremes and the mean still
+#: cover every request.
 _WINDOW_SAMPLES = 10_000
 
 
@@ -75,15 +75,13 @@ def window_percentiles(samples: Sequence[float]) -> dict[str, float]:
     Deliberately independent of the run-cumulative percentile machinery: this
     describes the interval just ended, which is the whole point of streaming.
     """
+    from pywrkr.reporting import _nearest_rank_idx
+
     finite = sorted(x for x in samples if math.isfinite(x))
     if not finite:
         return {}
     n = len(finite)
-    out: dict[str, float] = {}
-    for pct in _WINDOW_PERCENTILES:
-        index = min(int(math.ceil(pct / 100 * n)) - 1, n - 1)
-        out[f"p{pct}"] = finite[max(index, 0)]
-    return out
+    return {f"p{pct}": finite[_nearest_rank_idx(pct, n)] for pct in _WINDOW_PERCENTILES}
 
 
 @dataclass(frozen=True)
@@ -514,25 +512,16 @@ class StreamingExporter:
 
 
 def _window_latency(samples: Sequence[float]) -> dict[str, float]:
-    """Min/max/mean/median over one window, mirroring the results schema."""
+    """Min/max/mean over one window, under the names of the results schema."""
     finite = [x for x in samples if math.isfinite(x)]
     if not finite:
         return {}
-    # Not statistics.mean and stdev: they are exact, and ten times slower.
+    # Not statistics.mean: it is exact, and ten times slower.
     try:
         mean = math.fsum(finite) / len(finite)
-        spread = math.fsum((x - mean) ** 2 for x in finite)
-        stdev = math.sqrt(spread / (len(finite) - 1)) if len(finite) > 1 else 0.0
-    except (ArithmeticError, ValueError):
-        # Samples near the float limit overflow the variance.
-        mean, stdev = statistics.mean(finite), 0.0
-    return {
-        "min": min(finite),
-        "max": max(finite),
-        "mean": mean,
-        "median": statistics.median(finite),
-        "stdev": stdev,
-    }
+    except OverflowError:  # samples near the float limit
+        mean = statistics.mean(finite)
+    return {"min": min(finite), "max": max(finite), "mean": mean}
 
 
 def _exact_latency(samples: LatencySampler) -> dict[str, float]:
@@ -542,12 +531,7 @@ def _exact_latency(samples: LatencySampler) -> dict[str, float]:
     summary = LatencySummary(samples)
     if not summary.sampled:
         return {}
-    return {
-        "min": summary.min,
-        "max": summary.max,
-        "mean": summary.mean,
-        "stdev": summary.stdev,
-    }
+    return {"min": summary.min, "max": summary.max, "mean": summary.mean}
 
 
 def pooled_window(
@@ -585,14 +569,7 @@ def pooled_window(
         while wanted and seen >= wanted[0] / 100 * total * (1 - 1e-9):
             percentiles[f"p{wanted.pop(0)}"] = value
     mean = math.fsum(value * weight for value, weight in weighted) / total
-    variance = math.fsum(weight * (value - mean) ** 2 for value, weight in weighted) / total
-    return percentiles, {
-        "min": weighted[0][0],
-        "max": weighted[-1][0],
-        "mean": mean,
-        "median": percentiles["p50"],
-        "stdev": math.sqrt(variance),
-    }
+    return percentiles, {"min": weighted[0][0], "max": weighted[-1][0], "mean": mean}
 
 
 def _current_target_rate(rate_limiter: "RateLimiter | None") -> "float | None":

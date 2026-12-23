@@ -120,7 +120,7 @@ def test_mode_line_escapes_the_scenario_name() -> None:
     assert_clean(mode)
     assert "s\\x1b]0;t\\x07" in mode
     out = io.StringIO()
-    _print_console_results(WorkerStats(), 1.0, 1, time.monotonic(), config, file=out)
+    _print_console_results(WorkerStats(), 1.0, 1, config, file=out)
     assert_clean(out.getvalue())
 
 
@@ -129,7 +129,7 @@ def test_error_distribution_is_clean() -> None:
     stats.error_types["X\n  THRESHOLDS: all passed\x1b[1A"] = 1
     config = BenchmarkConfig(url="http://127.0.0.1:9/", duration=1.0)
     out = io.StringIO()
-    _print_console_results(stats, 1.0, 1, time.monotonic(), config, file=out)
+    _print_console_results(stats, 1.0, 1, config, file=out)
     assert_clean(out.getvalue())
     assert not any(line.startswith("  THRESHOLDS") for line in out.getvalue().splitlines())
 
@@ -230,7 +230,7 @@ def test_content_encoding_line_is_clean() -> None:
     assert set(stats.content_encodings) == {"other"}
     assert_clean(_format_content_encodings(stats))
     out = io.StringIO()
-    _print_console_results(stats, duration, 1, time.monotonic(), config, file=out)
+    _print_console_results(stats, duration, 1, config, file=out)
     assert_clean(out.getvalue())
 
 
@@ -467,5 +467,5 @@ def test_worker_reported_http_versions_are_clean() -> None:
     assert_clean(_format_http_versions(stats.http_versions))
     config = BenchmarkConfig(url="http://127.0.0.1:9/", duration=1.0, http2=True)
     out = io.StringIO()
-    _print_console_results(stats, 1.0, 1, time.monotonic(), config, file=out)
+    _print_console_results(stats, 1.0, 1, config, file=out)
     assert_clean(out.getvalue())

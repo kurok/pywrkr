@@ -53,10 +53,8 @@ def test_the_values_of_a_large_interval():
     got = snapshot.window_latency
     assert (got["min"], got["max"]) == (1e-9, 7.5)
     assert got["mean"] == pytest.approx(statistics.mean(latencies))
-    assert got["stdev"] == pytest.approx(statistics.stdev(latencies))
     for name, exact in window_percentiles(latencies).items():
         assert snapshot.window_percentiles[name] == pytest.approx(exact, rel=0.15), name
-    assert got["median"] == pytest.approx(statistics.median(latencies), rel=0.15)
 
 
 def test_a_small_interval_is_exact():
@@ -66,13 +64,7 @@ def test_a_small_interval_is_exact():
     snapshot = exporter._build_snapshot()
     assert snapshot.window_percentiles == {"p50": 0.2, "p95": 0.7, "p99": 0.7}
     assert snapshot.window_latency == pytest.approx(
-        {
-            "min": 0.1,
-            "max": 0.7,
-            "mean": statistics.mean(latencies),
-            "median": statistics.median(latencies),
-            "stdev": statistics.stdev(latencies),
-        }
+        {"min": 0.1, "max": 0.7, "mean": statistics.mean(latencies)}
     )
 
 
@@ -97,5 +89,5 @@ def test_a_worker_tells_the_master_how_many_latencies_there_were():
 
 def test_the_statistics_of_extreme_values():
     big = _window_latency([1.7e308, 1.7e308])
-    assert big["mean"] == 1.7e308 and big["stdev"] == 0.0
+    assert big["mean"] == 1.7e308
     assert _window_latency([float("inf"), 0.5])["max"] == 0.5

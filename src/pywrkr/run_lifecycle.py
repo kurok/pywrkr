@@ -140,7 +140,7 @@ async def finish_run(
         duration: How long the load ran, in seconds.
         concurrency: The connections, users or sockets to report.
         config: What to report, export and check.
-        start_time: The clock value that the timelines in *stats* start from.
+        start_time: Passed on to :func:`~pywrkr.reporting.print_results`, which ignores it.
         started_at: The wall-clock start for the report.
         interrupted: Whether a signal cut the run short.
         quiet: Print no report and no threshold table.

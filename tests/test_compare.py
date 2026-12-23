@@ -678,7 +678,7 @@ class TestFormatValue(unittest.TestCase):
 
     def test_other_units(self):
         self.assertEqual(format_value(1.5, "percent"), "1.50%")
-        self.assertEqual(format_value(2048, "bytes"), "2,048B")
+        self.assertEqual(format_value(2048, "bytes"), "2.00KB")
         self.assertEqual(format_value(1000.0, "rate"), "1,000.00")
         self.assertEqual(format_value(7, "count"), "7")
         self.assertEqual(format_value(7.5, "count"), "7.50")

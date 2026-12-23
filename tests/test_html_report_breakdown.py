@@ -52,7 +52,7 @@ def _html(stats, url="http://localhost:8080/") -> str:
 
 def _terminal(stats, url="http://localhost:8080/") -> str:
     out = io.StringIO()
-    _print_console_results(stats, 10.0, 4, 0.0, _config(url), file=out)
+    _print_console_results(stats, 10.0, 4, _config(url), file=out)
     return out.getvalue()
 
 
