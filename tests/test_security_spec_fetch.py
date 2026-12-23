@@ -25,8 +25,6 @@ import os
 import shutil
 import socket
 import ssl
-import subprocess  # nosec B404 - runs this interpreter with fixed arguments
-import sys
 import threading
 from urllib.request import Request
 
@@ -35,7 +33,8 @@ import pytest
 from pywrkr import openapi_import as oi
 from pywrkr.config import SSLConfig
 from pywrkr.openapi_import import SpecError, load_spec
-from tests.test_tls import make_test_ca, make_test_pki
+from tests.helpers import cli as run_pywrkr
+from tests.helpers import make_test_ca, make_test_pki
 
 SPEC = {
     "openapi": "3.0.0",
@@ -133,13 +132,7 @@ def pki(tmp_path_factory):
 def cli(args, env_extra=None):
     env = {k: v for k, v in os.environ.items() if k not in ENV_KEYS}
     env.update(env_extra or {})
-    proc = subprocess.run(  # nosec B603
-        [sys.executable, "-m", "pywrkr", "openapi-import", *args],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        env=env,
-    )
+    proc = run_pywrkr("openapi-import", *args, env=env)
     return proc.returncode, proc.stdout, proc.stderr
 
 

@@ -8,10 +8,8 @@ import io
 import json
 import logging
 import os
-import socket
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from aiohttp import WSMsgType, web
 
@@ -26,14 +24,8 @@ from pywrkr.distributed import (
     run_worker_node,
 )
 from pywrkr.har_import import convert_har
-from pywrkr.main import main
 from pywrkr.reporting import parse_threshold, print_results
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from tests.helpers import free_port, run_main
 
 
 class TestHarUserInfoWarning(unittest.TestCase):
@@ -100,13 +92,8 @@ class TestSummaryOutputPath(unittest.TestCase):
             results = os.path.join(tmp, "r.json")
             with open(results, "w", encoding="utf-8") as f:
                 json.dump({"total_requests": 1, "total_errors": 0}, f)
-            argv = ["pywrkr", "summary", results, *[a.format(tmp=tmp) for a in extra]]
-            err = io.StringIO()
-            with patch("sys.argv", argv), contextlib.redirect_stderr(err):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    with self.assertRaises(SystemExit) as caught:
-                        main()
-        return caught.exception.code, err.getvalue()
+            code, _, err = run_main("summary", results, *[a.format(tmp=tmp) for a in extra])
+        return code, err
 
     def test_unwritable_paths_exit_64_with_one_line(self):
         for extra in (
@@ -158,7 +145,7 @@ class TestFailOnStepNames(unittest.TestCase):
 
 class TestDistributedReport(unittest.IsolatedAsyncioTestCase):
     async def _master(self, config: BenchmarkConfig, worker) -> str:
-        port = _free_port()
+        port = free_port()
         ready = asyncio.Event()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

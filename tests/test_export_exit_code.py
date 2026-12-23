@@ -5,7 +5,6 @@ from __future__ import annotations
 import itertools
 import json
 import os
-import socket
 import subprocess
 import tempfile
 import unittest
@@ -31,21 +30,15 @@ from pywrkr.reporting import parse_threshold
 from pywrkr.websockets import run_websocket_benchmark
 from pywrkr.workers import run_benchmark
 from tests.collector_fixture import CollectorReceiver
-from tests.test_websockets import WsServerCase
+from tests.helpers import WsServerCase, free_port
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SECRET_QUERY = "?token=hunter2"
 
 
-def closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def dead_collector() -> str:
     """A Pushgateway URL that refuses connections, carrying a secret in its query."""
-    return f"http://127.0.0.1:{closed_port()}/gw{SECRET_QUERY}"
+    return f"http://127.0.0.1:{free_port()}/gw{SECRET_QUERY}"
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +120,7 @@ class TestFinalizeRun(unittest.IsolatedAsyncioTestCase):
 
     async def test_all_failed_beats_export_failure(self):
         cfg = self.config()
-        cfg.url = f"http://127.0.0.1:{closed_port()}/"
+        cfg.url = f"http://127.0.0.1:{free_port()}/"
         _, code = await run_benchmark(cfg)
         self.assertEqual(code, EXIT_FAILED)
 
@@ -253,7 +246,7 @@ class TestWebSocketFinalize(WsServerCase):
 
     async def test_every_handshake_failing_beats_export_failure(self):
         cfg = self.ws_config()
-        cfg.url = f"ws://127.0.0.1:{closed_port()}/echo"
+        cfg.url = f"ws://127.0.0.1:{free_port()}/echo"
         _, code = await run_websocket_benchmark(cfg, install_signal_handlers=False)
         self.assertEqual(code, EXIT_FAILED)
 
@@ -524,7 +517,7 @@ def test_otel_export_failure_logs_never_contain_the_secrets(caplog, monkeypatch)
 
     from pywrkr.reporting import export_to_otel
 
-    endpoint = f"http://u:PWSECRET@127.0.0.1:{closed_port()}?token=SEKRET"
+    endpoint = f"http://u:PWSECRET@127.0.0.1:{free_port()}?token=SEKRET"
     errors: list[str] = []
     with caplog.at_level(logging.DEBUG):
         ok = export_to_otel({"total_requests": 1, "duration_sec": 1.0}, endpoint, {}, errors)

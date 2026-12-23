@@ -32,36 +32,7 @@ from pywrkr.distributed import (
     run_worker_node,
 )
 from pywrkr.main import _build_parser, _parse_and_validate_args
-
-
-async def _free_port() -> int:
-    server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    server.close()
-    await server.wait_closed()
-    return port
-
-
-def _frame(obj: dict) -> bytes:
-    payload = json.dumps(obj).encode()
-    return len(payload).to_bytes(4, "big") + payload
-
-
-async def _bound_port(port_holder: list, timeout: float = 10.0) -> int:
-    """Wait until the patched ``start_server`` has recorded the master's port.
-
-    A fixed ``sleep(0.1)`` raced the bind. On a loaded runner the master was
-    not listening yet, the fake worker connected to port 0, ``run_master``
-    then waited for a peer that never arrived, and the test failed twenty
-    seconds later as a bare ``asyncio.TimeoutError`` with nothing pointing at
-    the cause.
-    """
-    deadline = time.monotonic() + timeout
-    while not port_holder[0]:
-        if time.monotonic() > deadline:
-            raise AssertionError(f"master did not bind a port within {timeout}s")
-        await asyncio.sleep(0.01)
-    return port_holder[0]
+from tests.helpers import _bound_port, _frame, run_main
 
 
 class TestMasterSurvivesBadWorker(unittest.IsolatedAsyncioTestCase):
@@ -910,11 +881,9 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
     _ENV = {k: v for k, v in os.environ.items() if k != "PYWRKR_WORKER_SECRET"}
 
     def _main(self, argv: list[str]):
-        from pywrkr.main import main
-
-        with patch.dict(os.environ, self._ENV, clear=True), patch("sys.argv", ["pywrkr", *argv]):
-            with patch("pywrkr.main.run_worker_node") as run, contextlib.suppress(SystemExit):
-                main()
+        with patch.dict(os.environ, self._ENV, clear=True):
+            with patch("pywrkr.main.run_worker_node") as run:
+                run_main(*argv)
         return run
 
     def test_cli_refuses_worker_without_secret_off_loopback(self):

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from pywrkr.har_import import parse_har
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 FIRST = '{"request": {"url": "http://h/first", "method": "GET"}, "response": {"status": 200}}'
 LAST = FIRST.replace("first", "last")

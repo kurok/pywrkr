@@ -1,6 +1,5 @@
 import asyncio
 import json
-import socket
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +19,7 @@ from pywrkr.distributed import (
     run_master,
     run_worker_node,
 )
+from tests.helpers import free_port
 
 
 class TestClusterSlots(IsolatedAsyncioTestCase):
@@ -34,9 +34,7 @@ class TestClusterSlots(IsolatedAsyncioTestCase):
 
         app = web.Application()
         app.router.add_get("/", handle)
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = free_port()
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "cluster.json"
             async with Server(app) as server:

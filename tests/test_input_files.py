@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
@@ -14,6 +12,7 @@ from pywrkr.feeders import load_feeder
 from pywrkr.har_import import parse_har
 from pywrkr.main import _build_parser, _resolve_body
 from pywrkr.multi_url import load_url_file
+from tests.helpers import cli
 
 URL = "http://127.0.0.1:9/"  # nothing listens there: a run ends in failed requests
 RESULTS = json.dumps({"total_requests": 1, "percentiles": {"p95": 0.1}})
@@ -40,14 +39,7 @@ def _run(tmp_path, option, path, **kwargs):
     (tmp_path / "s.json").write_text(json.dumps(SCENARIO))
     (tmp_path / "good.json").write_text(RESULTS)
     argv = [arg.replace("FILE", path) for arg in INPUTS[option][0]]
-    return subprocess.run(
-        [sys.executable, "-m", "pywrkr", *argv],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        **kwargs,
-    )
+    return cli(*argv, cwd=tmp_path, **kwargs)
 
 
 def _assert_content_was_used(option, done):

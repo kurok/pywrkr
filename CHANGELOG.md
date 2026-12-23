@@ -141,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** the multi-region Terraform stack no longer has the variable `confirm_production`, which nothing checked. Remove it from your `terraform.tfvars`; the production confirmation of the Jenkins pipeline (`CONFIRM_PRODUCTION_TARGET`) works as before. Other unused settings and module outputs of both AWS stacks are gone too. (#741)
 - The terminal, HTML report, `summary`, `compare` and the pytest plugin show a metric value in the same form, for example `42.67KB/s`, `4.77MB`, `1.234s` and `43,703`; the `--autofind` table shows latencies below a millisecond, `summary` of a `--url-file` result explains an unmeasured `step:` tail percentile, and `compare --format json` gives the unit `rate` for a step's `requests_per_sec`. (#746)
 - A Prometheus push to a URL with an empty user name and password (`http://:@host`) sends no `Authorization` header, as the download of an OpenAPI spec already did. A distributed master that gives up waiting for workers closes each connected worker within a second, also when the connection does not close cleanly. (#731)
+- The tests that run the command line share one set of helpers, and they fail when pywrkr prints a Python traceback, so a crash can no longer pass as an expected exit code 1. The tool itself does not change. (#732)
 
 ### Added
 

@@ -11,16 +11,13 @@ import importlib.util
 import json
 import re
 import shlex
-import subprocess
-import sys
-from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from pywrkr.config import load_scenario
 from tests.collector_fixture import CollectorReceiver
+from tests.helpers import cli, run_main
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 RUN_NAMES = [
@@ -60,21 +57,11 @@ def _sections(text: str) -> list[str]:
 @pytest.fixture(scope="module")
 def live_run(tmp_path_factory):
     """A short plain run against a local server: (terminal text, JSON results)."""
-    from pywrkr.main import main
-
     out = tmp_path_factory.mktemp("live") / "run.json"
     with CollectorReceiver() as server:
-        argv = ["pywrkr", "-c", "2", "-d", "1", "--json", str(out), f"{server.url}/"]
-        stdout = StringIO()
-        with (
-            patch.object(sys, "argv", argv),
-            patch("sys.stdout", stdout),
-            patch("sys.stderr", new_callable=StringIO),
-            pytest.raises(SystemExit) as exc,
-        ):
-            main()
-    assert exc.value.code == 0
-    return stdout.getvalue(), json.loads(out.read_text())
+        done = run_main("-c", "2", "-d", "1", "--json", str(out), f"{server.url}/")
+    assert done.returncode == 0
+    return done.stdout, json.loads(out.read_text())
 
 
 def test_example_json_has_the_current_schema(live_run):
@@ -112,12 +99,7 @@ def _readme_import_commands() -> list[list[str]]:
 def test_an_imported_example_is_what_its_command_writes(argv, tmp_path):
     out = tmp_path / "out"
     assert argv[-2] == "-o"
-    done = subprocess.run(
-        [sys.executable, "-m", "pywrkr", *argv[:-1], str(out)],
-        cwd=EXAMPLES.parent,
-        capture_output=True,
-        text=True,
-    )
+    done = cli(*argv[:-1], str(out), cwd=EXAMPLES.parent)
     assert done.returncode == 0, done.stderr
     shipped = (EXAMPLES.parent / argv[-1]).read_text()
     assert shipped == out.read_text(), "run: python examples/regenerate.py imports"

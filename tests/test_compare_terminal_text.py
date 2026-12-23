@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pywrkr import WorkerStats
 from pywrkr.reporting import build_results_dict
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 FORGED = "login\n  OK: all 1 rule(s) passed\n::error::forged"
 CLEAR = "\x1b[2J\x1b[31mred"

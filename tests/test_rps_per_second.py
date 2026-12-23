@@ -33,7 +33,7 @@ from pywrkr.reporting import (
     print_rps_timeline,
 )
 from pywrkr.workers import _count_second, run_benchmark, run_user_simulation
-from tests.test_audit_distributed import _bound_port, _frame
+from tests.helpers import _bound_port, _frame
 
 
 async def _ok(request: web.Request) -> web.Response:

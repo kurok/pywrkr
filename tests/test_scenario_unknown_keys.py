@@ -13,7 +13,7 @@ from pywrkr.config import (
     load_scenario,
     parse_scenario,
 )
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 ROOT = Path(__file__).parent.parent
 WS = "ws://127.0.0.1:1/feed"

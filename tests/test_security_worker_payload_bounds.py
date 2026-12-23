@@ -11,21 +11,15 @@ import io
 import json
 import logging
 import math
-import socket
 
 import pytest
 
 import pywrkr.config as config_mod
 import pywrkr.distributed as dist
 import pywrkr.reporting as reporting
+from tests.helpers import free_port
 
 BUDGET = 600.0
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def _worker(port: int, rogue: tuple | None) -> None:
@@ -55,7 +49,7 @@ def _run_master(cfg, rogue):
     """Run a master with one honest and one rogue worker; return (result, console)."""
 
     async def go():
-        port = _free_port()
+        port = free_port()
         ready = asyncio.Event()
         master = asyncio.create_task(dist.run_master(cfg, "127.0.0.1", port, 2, ready=ready))
         await asyncio.wait_for(ready.wait(), 10)

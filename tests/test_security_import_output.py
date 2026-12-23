@@ -1,6 +1,5 @@
 """Control characters from HAR and OpenAPI documents in messages (#500)."""
 
-import contextlib
 import json
 import logging
 import urllib.error
@@ -10,6 +9,7 @@ import pytest
 
 from pywrkr import main as main_mod
 from pywrkr.har_import import parse_har
+from tests.helpers import run_main
 
 ESC_SEQ = "\x1b[2K"
 FORGED = "FORGEDLINE"
@@ -31,12 +31,6 @@ def _write_har(tmp_path, har):
     path = tmp_path / "t.har"
     path.write_text(json.dumps(har), encoding="utf-8")
     return str(path)
-
-
-def _run_cli(argv, capsys):
-    with mock.patch("sys.argv", ["pywrkr", *argv]), pytest.raises(SystemExit) as exc:
-        main_mod.main()
-    return exc.value.code, capsys.readouterr()
 
 
 def _spec(**overrides):
@@ -85,20 +79,20 @@ def test_har_invalid_method_is_skipped(caplog, tmp_path):
     assert all("\n" not in m and "\x1b" not in m for m in messages)
 
 
-def test_har_multi_host_error_is_neutralized(tmp_path, capsys):
+def test_har_multi_host_error_is_neutralized(tmp_path):
     path = tmp_path / "f39.har"
     path.write_text(
         json.dumps(_har(_entry("http://127.0.0.1/a"), _entry("http://x\x1bcevil\x07/b")))
     )
-    code, captured = _run_cli(["har-import", str(path)], capsys)
+    code, _, err = run_main("har-import", str(path))
     assert code == 64
-    assert "multiple hosts" in captured.err
-    assert "\x1b" not in captured.err
-    assert "\x07" not in captured.err
+    assert "multiple hosts" in err
+    assert "\x1b" not in err
+    assert "\x07" not in err
 
 
 @pytest.mark.parametrize("where", ["path", "scheme", "apikey", "media"])
-def test_openapi_report_is_neutralized(where, tmp_path, capsys):
+def test_openapi_report_is_neutralized(where, tmp_path):
     path_key = "/a"
     schemes = {}
     security = None
@@ -127,29 +121,27 @@ def test_openapi_report_is_neutralized(where, tmp_path, capsys):
     if where == "media":
         argv += ["--method", "POST"]
     # Inspect the report whether the import returns normally or exits with an error.
-    with mock.patch("sys.argv", ["pywrkr", *argv]), contextlib.suppress(SystemExit):
-        main_mod.main()
-    captured = capsys.readouterr()
-    assert captured.err.strip()
-    _assert_no_raw_control(captured.err)
+    done = run_main(*argv)
+    assert done.stderr.strip()
+    _assert_no_raw_control(done.stderr)
 
 
-def test_openapi_http_reason_is_neutralized(capsys):
+def test_openapi_http_reason_is_neutralized():
     error = urllib.error.HTTPError("http://127.0.0.1:1/s.json", 404, "x\x1b[2K", {}, None)
     with mock.patch("pywrkr.openapi_import._open_spec", side_effect=error):
-        code, captured = _run_cli(["openapi-import", "http://127.0.0.1:1/s.json"], capsys)
+        code, _, err = run_main("openapi-import", "http://127.0.0.1:1/s.json")
     assert code == 64
-    assert "404" in captured.err
-    assert "\x1b" not in captured.err
+    assert "404" in err
+    assert "\x1b" not in err
 
 
-def test_openapi_yaml_error_is_one_line(tmp_path, capsys):
+def test_openapi_yaml_error_is_one_line(tmp_path):
     pytest.importorskip("yaml")
     spec_path = tmp_path / "bad.yaml"
     spec_path.write_text("a: [TOPSECRET\nb: }\n  - c: 'd\n")
-    code, captured = _run_cli(["openapi-import", str(spec_path)], capsys)
+    code, _, err = run_main("openapi-import", str(spec_path))
     assert code == 64
-    lines = [line for line in captured.err.splitlines() if line.strip()]
+    lines = [line for line in err.splitlines() if line.strip()]
     assert len(lines) == 1
     assert lines[0].startswith("Error:")
 

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import socket
 import subprocess
-import sys
 from io import StringIO
 from unittest.mock import patch
 
@@ -16,6 +14,7 @@ from pywrkr.exit_codes import autofind_exit_code
 from pywrkr.reporting import print_autofind_summary
 from pywrkr.workers import _dedupe_step_export_errors
 from tests.collector_fixture import CollectorReceiver
+from tests.helpers import cli, free_port
 
 EXPORT_ERR = {
     "exporter": "prometheus",
@@ -77,39 +76,13 @@ def test_summary_footer_prints_once_per_endpoint():
     assert out.getvalue().count("WARNING: metrics export failed (prometheus") == 1
 
 
-def closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def run_cli(url: str, *extra: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pywrkr",
-            "--autofind",
-            "--start-users",
-            "1",
-            "--max-users",
-            "2",
-            "--step-duration",
-            "1",
-            "--timeout",
-            "2",
-            *extra,
-            url,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    ramp = ("--start-users", "1", "--max-users", "2", "--step-duration", "1")
+    return cli("--autofind", *ramp, "--timeout", "2", *extra, url)
 
 
 def test_closed_port_exits_1():
-    assert run_cli(f"http://127.0.0.1:{closed_port()}/").returncode == 1
+    assert run_cli(f"http://127.0.0.1:{free_port()}/").returncode == 1
 
 
 def test_dead_prometheus_with_working_target_exits_4(tmp_path):
@@ -120,7 +93,7 @@ def test_dead_prometheus_with_working_target_exits_4(tmp_path):
             "--json",
             str(out),
             "--prom-remote-write",
-            f"http://127.0.0.1:{closed_port()}/gw?token=hunter2",
+            f"http://127.0.0.1:{free_port()}/gw?token=hunter2",
         )
     assert proc.returncode == 4, proc.stdout + proc.stderr
     assert "WARNING: metrics export failed (prometheus" in proc.stdout
@@ -131,7 +104,7 @@ def test_dead_prometheus_with_working_target_exits_4(tmp_path):
 
 def test_unwritable_json_and_all_failed_exits_1(tmp_path):
     bad = tmp_path  # a directory: passes the parent check, fails at write time
-    assert run_cli(f"http://127.0.0.1:{closed_port()}/", "--json", str(bad)).returncode == 1
+    assert run_cli(f"http://127.0.0.1:{free_port()}/", "--json", str(bad)).returncode == 1
 
 
 def test_unwritable_json_and_unsustainable_exits_2(tmp_path):

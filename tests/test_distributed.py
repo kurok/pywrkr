@@ -38,6 +38,7 @@ from pywrkr.distributed import (
     run_worker_node,
 )
 from pywrkr.reporting import build_results_dict, print_results
+from tests.helpers import _result_msg, free_port
 
 
 class TestConfigSerialization(unittest.TestCase):
@@ -652,10 +653,7 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
     async def _start_master(self, secret: str | None = None):
         """Start a master with a small real-config and return (task, port)."""
         config = BenchmarkConfig(url="http://127.0.0.1:1", duration=0.01, connections=1)
-        # Pick a free port
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = free_port()
 
         ready = asyncio.Event()
         task = asyncio.create_task(
@@ -883,9 +881,7 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
     async def test_open_raw_connection_retries_until_listening(self):
         """_open_raw_connection retries past ConnectionRefusedError until the
         server is accepting (the fix for the flaky readiness race)."""
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = free_port()
 
         # Nothing is listening yet, so the first connects are refused; start the
         # server after a delay that spans several retry intervals.
@@ -910,9 +906,7 @@ class TestWorkerAuth(unittest.IsolatedAsyncioTestCase):
     async def test_open_raw_connection_gives_up_after_deadline(self):
         """If nothing ever listens, the retry loop re-raises once the deadline
         passes rather than spinning forever."""
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = free_port()
         # Port is free and no server is started, so every connect is refused.
         with self.assertRaises((ConnectionRefusedError, OSError)):
             await self._open_raw_connection(port, timeout=0.1)
@@ -925,18 +919,6 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 # #423: an interrupt stops the workers; an interrupted worker marks the run
 # ---------------------------------------------------------------------------
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _result_msg(requests: int = 5, **extra) -> dict:
-    stats = WorkerStats()
-    stats.total_requests = requests
-    return {"type": "result", "stats": _serialize_stats(stats), "duration": 1.0, **extra}
 
 
 def _reset(writer: asyncio.StreamWriter) -> None:
@@ -959,7 +941,7 @@ class TestInterruptProtocol(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(grace.stop)
 
     async def _master(self, expect: int = 1, interrupt: Interrupt | None = None, **config_kw):
-        port = _free_port()
+        port = free_port()
         ready = asyncio.Event()
         config = BenchmarkConfig(
             url="http://127.0.0.1:9/", duration=30, json_output=self.out_json, **config_kw
@@ -1368,7 +1350,7 @@ class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_master_without_the_key_in_the_result_exits_zero(self):
         # Guard, not a fix check: an older worker's result must still be accepted.
-        port = _free_port()
+        port = free_port()
         ready = asyncio.Event()
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "m.json")
@@ -1413,7 +1395,7 @@ class TestCrashedWorkersAcrossNodes(unittest.IsolatedAsyncioTestCase):
         target_port = site._server.sockets[0].getsockname()[1]
         self.addAsyncCleanup(runner.cleanup)
 
-        port = _free_port()
+        port = free_port()
         ready = asyncio.Event()
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "m.json")

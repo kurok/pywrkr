@@ -8,7 +8,7 @@ from pywrkr.config import (
     check_scenario_steps,
     load_scenario,
 )
-from tests.test_scenario_load_checks import refused
+from tests.helpers import refused
 
 
 @pytest.mark.parametrize("field", ["hold", "assert_max_latency"])

@@ -2,7 +2,7 @@
 
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep
 from pywrkr.workers import run_benchmark
-from tests.test_websockets import WsServerCase
+from tests.helpers import WsServerCase
 
 
 class TestWsTemplates(WsServerCase):

@@ -9,15 +9,12 @@ whether a connection the peer drops is distinguishable from one we closed.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import json
 import math
 import time
 import unittest
 from unittest.mock import patch
 
 import aiohttp
-from aiohttp import WSMsgType, web
 
 from pywrkr.config import (
     BenchmarkConfig,
@@ -37,199 +34,11 @@ from pywrkr.websockets import (
     run_websocket_benchmark,
     ws_results_section,
 )
+from tests.helpers import WsServerCase
 
 # ---------------------------------------------------------------------------
 # Test server
 # ---------------------------------------------------------------------------
-
-
-class WsTestServer:
-    """A real WebSocket server, recording what the client actually did.
-
-    ``closes`` is the point of it: the acceptance criterion is that the server
-    sees a close frame for every socket, which only a server can attest to.
-    """
-
-    def __init__(self) -> None:
-        self.closes: list[int | None] = []
-        self.connects: list[float] = []
-        self.received: list[str] = []
-        self.headers: list[dict] = []
-        self.queries: list[str] = []
-        self.runner: web.AppRunner | None = None
-        self.port = 0
-
-    async def start(self) -> str:
-        app = web.Application()
-        app.router.add_get("/echo", self._echo)
-        app.router.add_get("/push", self._push)
-        app.router.add_get("/feed", self._feed)
-        app.router.add_get("/deny", self._deny)
-        app.router.add_get("/hangup", self._hangup)
-        app.router.add_get("/slowclose", self._slowclose)
-        app.router.add_get("/laggy", self._laggy)
-        app.router.add_post("/login", self._login)
-        self.runner = web.AppRunner(app)
-        await self.runner.setup()
-        site = web.TCPSite(self.runner, "127.0.0.1", 0)
-        await site.start()
-        self.port = site._server.sockets[0].getsockname()[1]
-        return f"127.0.0.1:{self.port}"
-
-    async def wait_for_closes(self, count: int, timeout: float = 5.0) -> None:
-        """Wait until *count* handlers have finished, rather than sleeping.
-
-        A fixed sleep makes this test a coin flip on a loaded runner: the
-        handler may simply not have returned yet.
-        """
-        deadline = time.monotonic() + timeout
-        while len(self.closes) < count and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-
-    async def stop(self) -> None:
-        if self.runner is not None:
-            await self.runner.cleanup()
-
-    async def _prepare(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse()
-        await ws.prepare(request)
-        self.connects.append(time.monotonic())
-        self.headers.append(dict(request.headers))
-        self.queries.append(request.query_string)
-        return ws
-
-    async def _echo(self, request: web.Request) -> web.WebSocketResponse:
-        ws = await self._prepare(request)
-        async for msg in ws:
-            if msg.type is WSMsgType.TEXT:
-                self.received.append(msg.data)
-                await ws.send_str(f"reply:{msg.data}")
-        self.closes.append(ws.close_code)
-        return ws
-
-    async def _laggy(self, request: web.Request) -> web.WebSocketResponse:
-        """Answers the first message very late, then settles into ~100ms.
-
-        This is the shape that desynchronised the RTT timing: one reply misses
-        its window, and from then on every reply is in flight when the next
-        message goes out.
-        """
-        ws = await self._prepare(request)
-        replies: list[asyncio.Task] = []
-        count = 0
-
-        async def _reply(delay: float) -> None:
-            await asyncio.sleep(delay)
-            with contextlib.suppress(Exception):
-                await ws.send_str("pong")
-
-        async for msg in ws:
-            if msg.type is not WSMsgType.TEXT:
-                break
-            self.received.append(msg.data)
-            count += 1
-            replies.append(asyncio.create_task(_reply(0.6 if count == 1 else 0.1)))
-        for task in replies:
-            task.cancel()
-        self.closes.append(ws.close_code)
-        return ws
-
-    async def _push(self, request: web.Request) -> web.WebSocketResponse:
-        """Pushes continuously while still reading, so close still works."""
-        ws = await self._prepare(request)
-
-        async def pusher():
-            # Swallow the reset that racing a close produces. Letting it
-            # escape kills the handler before it can answer the close frame,
-            # which would make pywrkr look like it leaked the socket.
-            with contextlib.suppress(ConnectionResetError, aiohttp.ClientError, RuntimeError):
-                while not ws.closed:
-                    await ws.send_str("tick")
-                    await asyncio.sleep(0.01)
-
-        task = asyncio.create_task(pusher())
-        async for _ in ws:
-            pass
-        task.cancel()
-        self.closes.append(ws.close_code)
-        return ws
-
-    async def _feed(self, request: web.Request) -> web.WebSocketResponse:
-        """Sends a welcome and a heartbeat before the message asked for."""
-        ws = await self._prepare(request)
-        await ws.send_str(json.dumps({"welcome": True}))
-        async for msg in ws:
-            if msg.type is WSMsgType.TEXT:
-                self.received.append(msg.data)
-                payload = json.loads(msg.data)
-                await ws.send_str(json.dumps({"heartbeat": 1}))
-                await ws.send_str(
-                    json.dumps(
-                        {
-                            "subscribed": payload.get("channel"),
-                            "auth": request.query.get("auth"),
-                            "sid": "S-42",
-                        }
-                    )
-                )
-        self.closes.append(ws.close_code)
-        return ws
-
-    async def _slowclose(self, request: web.Request) -> web.WebSocketResponse:
-        """Pushes without ever reading, so the close handshake never completes.
-
-        Real services do this. It is the case that separates "the run took N
-        seconds" from "the run plus waiting on an unresponsive peer took N".
-        """
-        ws = await self._prepare(request)
-        with contextlib.suppress(ConnectionResetError, aiohttp.ClientError, RuntimeError):
-            while not ws.closed:
-                await ws.send_str("tick")
-                await asyncio.sleep(0.02)
-        return ws
-
-    async def _hangup(self, request: web.Request) -> web.WebSocketResponse:
-        """Closes the socket from the server side, unprompted."""
-        ws = await self._prepare(request)
-        await ws.send_str("bye")
-        await ws.close(code=1001)
-        self.closes.append(ws.close_code)
-        return ws
-
-    async def _deny(self, request: web.Request) -> web.Response:
-        return web.Response(status=401, text="nope")
-
-    async def _login(self, request: web.Request) -> web.Response:
-        return web.json_response({"token": "tok-123"})
-
-
-class WsServerCase(unittest.IsolatedAsyncioTestCase):
-    """Base case that runs a real WebSocket server for each test."""
-
-    async def asyncSetUp(self) -> None:
-        self.server = WsTestServer()
-        self.netloc = await self.server.start()
-
-    async def asyncTearDown(self) -> None:
-        await self.server.stop()
-
-    def ws_url(self, path: str) -> str:
-        return f"ws://{self.netloc}{path}"
-
-    def http_url(self, path: str = "/") -> str:
-        return f"http://{self.netloc}{path}"
-
-    def config(self, path: str, **kwargs) -> BenchmarkConfig:
-        ws_kwargs = {k[3:]: v for k, v in kwargs.items() if k.startswith("ws_")}
-        rest = {k: v for k, v in kwargs.items() if not k.startswith("ws_")}
-        rest.setdefault("connections", 2)
-        rest.setdefault("duration", 1.0)
-        return BenchmarkConfig(
-            url=self.ws_url(path),
-            _quiet=True,
-            websocket=WebSocketConfig(**ws_kwargs),
-            **rest,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -800,7 +609,7 @@ class TestRttResync(WsServerCase):
     """One slow reply must not skew every RTT that follows it."""
 
     async def test_rtt_resyncs_after_reply_timeout(self):
-        from pywrkr.config import WebSocketConfig, WsStats
+        from pywrkr.config import WsStats
         from pywrkr.websockets import _send_loop
 
         ws_config = WebSocketConfig(

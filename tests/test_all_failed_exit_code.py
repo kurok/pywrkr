@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import socket
 import unittest
 from unittest.mock import patch
 
@@ -21,13 +20,7 @@ from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WorkerStats
 from pywrkr.distributed import run_master, run_worker_node
 from pywrkr.reporting import all_requests_failed, parse_threshold, print_results
 from pywrkr.workers import run_benchmark, run_user_simulation
-
-
-def closed_port_url() -> str:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    return f"http://127.0.0.1:{port}/"
+from tests.helpers import closed_port_url, free_port
 
 
 def result_with(total: int, errors: int, thresholds=()) -> Result:
@@ -242,9 +235,7 @@ class TestDistributedExitCode(unittest.IsolatedAsyncioTestCase):
     async def test_master_exits_one_when_every_request_failed(self):
         url = closed_port_url()
         config = BenchmarkConfig(url=url, num_requests=4, connections=1, duration=None)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = free_port()
         ready = asyncio.Event()
         master = asyncio.create_task(run_master(config, "127.0.0.1", port, 1, ready=ready))
         await asyncio.wait_for(ready.wait(), timeout=10)

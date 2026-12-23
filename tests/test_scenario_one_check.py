@@ -9,7 +9,7 @@ import pytest
 import pywrkr
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, load_scenario
 from pywrkr.distributed import check_worker_target
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 URL = "http://127.0.0.1:9"
 

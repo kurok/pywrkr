@@ -8,7 +8,7 @@ import json
 import pytest
 
 from pywrkr.compare import average_results, compare_results, metric_value, parse_fail_on
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 
 def results(total, errors):

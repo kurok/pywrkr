@@ -23,6 +23,7 @@ from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
 from pywrkr.reporting import _nearest_rank_idx
+from tests.helpers import free_port
 
 # Reached via attribute access rather than a second `from pywrkr... import`
 # statement, since CodeQL flags a module imported both ways (py/import-and-import-from).
@@ -4816,11 +4817,7 @@ class TestDistributedIntegration(AioHTTPTestCase):
             _quiet=True,
         )
 
-        # Find a free port
-        temp_server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = temp_server.sockets[0].getsockname()[1]
-        temp_server.close()
-        await temp_server.wait_closed()
+        port = free_port()
 
         master_result = None
 
@@ -4862,10 +4859,7 @@ class TestDistributedIntegration(AioHTTPTestCase):
             _quiet=True,
         )
 
-        temp_server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = temp_server.sockets[0].getsockname()[1]
-        temp_server.close()
-        await temp_server.wait_closed()
+        port = free_port()
 
         master_result = None
 
@@ -6373,7 +6367,7 @@ class TestCreateSslContext(unittest.TestCase):
         from tempfile import TemporaryDirectory
 
         from pywrkr.backends import build_ssl_context as _create_ssl_context
-        from tests.test_tls import OPENSSL, make_test_ca
+        from tests.helpers import OPENSSL, make_test_ca
 
         if OPENSSL is None:
             self.skipTest("the openssl command is not available")

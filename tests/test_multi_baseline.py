@@ -37,6 +37,7 @@ from pywrkr.multi_baseline import (
 )
 from pywrkr.multi_url import MultiUrlResult, UrlEntry, run_multi_url
 from pywrkr.reporting import OutputWriteError, build_multi_url_json, parse_threshold
+from tests.helpers import cli, finish_cli, spawn_cli
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -115,16 +116,6 @@ class Target:
 def target() -> Iterator[Target]:
     with Target() as t:
         yield t
-
-
-def cli(*argv: str, timeout: float = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-m", "pywrkr", *argv],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
 
 
 def urls_file(tmp_path: Path, lines: list[str], name: str = "urls.txt") -> str:
@@ -464,33 +455,15 @@ def test_interrupted_run_keeps_old_baseline(target: Target, tmp_path: Path, save
     urls = urls_file(tmp_path, lines)
     copy = base.with_name("base-copy.json")
     copy.write_bytes(before)  # a second existing file the run would save to
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "pywrkr",
-            "--url-file",
-            urls,
-            "-c",
-            "2",
-            "-d",
-            "2",
-            "--baseline",
-            str(base),
-            "--save-baseline",
-            str(copy),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    files = ("--baseline", str(base), "--save-baseline", str(copy))
+    proc = spawn_cli("--url-file", urls, "-c", "2", "-d", "2", *files)
     deadline = time.monotonic() + 20
     while not target.hits["/b"]:
         assert time.monotonic() < deadline, "no request reached /b"
         time.sleep(0.02)
     time.sleep(0.3)
     proc.send_signal(signal.SIGTERM)
-    out, err = proc.communicate(timeout=30)
+    out, err = finish_cli(proc)
     assert proc.returncode == 130, err
     assert base.read_bytes() == before
     assert copy.read_bytes() == before

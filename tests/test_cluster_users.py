@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
-import subprocess
-import sys
 
 import pytest
 from aiohttp import web
@@ -14,6 +11,7 @@ from aiohttp.test_utils import TestServer as Server
 
 from pywrkr.config import BenchmarkConfig
 from pywrkr.distributed import _recv_msg, run_master, run_worker_node
+from tests.helpers import cli, free_port
 
 
 async def _leave_after_the_config(port: int) -> None:
@@ -41,9 +39,7 @@ def _cluster(output, *, workers: int, lost: int = 0, **options) -> tuple[int, di
                 **options,
             )
             ready = asyncio.Event()
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
+            port = free_port()
             master = asyncio.create_task(
                 run_master(config, "127.0.0.1", port, workers + lost, ready=ready)
             )
@@ -95,10 +91,7 @@ def test_strict_config_sees_the_number_of_users(tmp_path, users, code):
     for path, report in ((one, base), (two, current)):
         report["config"].update(url="http://target/", url_host="target")
         path.write_text(json.dumps(report))
-    command = [sys.executable, "-m", "pywrkr", "compare", str(one), str(two)]
-    done = subprocess.run(
-        [*command, "--strict-config", "--format", "json"], capture_output=True, text=True
-    )
+    done = cli("compare", str(one), str(two), "--strict-config", "--format", "json")
     assert done.returncode == code, done.stdout + done.stderr
     warnings = json.loads(done.stdout)["config_warnings"]
     assert any("users" in warning for warning in warnings) is bool(code)

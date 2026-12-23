@@ -8,14 +8,13 @@ import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from io import StringIO
 from unittest.mock import patch
 
 import pytest
 
 from pywrkr import reporting
 from pywrkr.config import BenchmarkConfig, WorkerStats
-from pywrkr.main import _build_parser, _parse_and_validate_args, main
+from pywrkr.main import _build_parser, _parse_and_validate_args
 from pywrkr.reporting import (
     _redact_error,
     export_to_prometheus,
@@ -23,6 +22,7 @@ from pywrkr.reporting import (
     run_observability_exports,
 )
 from pywrkr.streaming import PushFailureLog
+from tests.helpers import run_main
 
 PASSWORD_ERROR = http.client.InvalidURL("nonnumeric port: 'PASSW0RD@127.0.0.1'")
 
@@ -144,14 +144,11 @@ def test_failed_export_is_clean_in_json_and_html():
 
 def _run_cli(*argv: str) -> tuple[int, str]:
     with (
-        patch("sys.argv", ["pywrkr", *argv, "-n", "1", "http://example.com"]),
         patch("pywrkr.main._determine_and_run_mode"),
         patch("pywrkr.reporting.OTEL_AVAILABLE", True),
-        patch("sys.stderr", new_callable=StringIO) as err,
-        pytest.raises(SystemExit) as exc,
     ):
-        main()
-    return exc.value.code, err.getvalue()
+        done = run_main(*argv, "-n", "1", "http://example.com")
+    return done.returncode, done.stderr
 
 
 @pytest.mark.parametrize("option", ["--otel-endpoint", "--prom-remote-write"])

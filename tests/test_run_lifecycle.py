@@ -23,16 +23,9 @@ from pywrkr.feeders import Feeder
 from pywrkr.reporting import parse_threshold
 from pywrkr.websockets import run_websocket_benchmark
 from pywrkr.workers import run_benchmark, run_user_simulation
+from tests.helpers import free_port
 
 SECRET_URL = "https://bob:s3cret@example.com/x?token=t0k"
-
-
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 async def _http(config):
@@ -47,7 +40,7 @@ async def _websocket(config):
 
 
 async def _master(config):
-    port, ready = _free_port(), asyncio.Event()
+    port, ready = free_port(), asyncio.Event()
     master = asyncio.create_task(run_master(config, "127.0.0.1", port, 1, ready=ready))
     await ready.wait()
     await run_worker_node("127.0.0.1", port)
@@ -86,7 +79,7 @@ def _run(mode, *, port=None, **options):
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_target_that_never_answers_is_named(mode, caplog):
-    port = _free_port()
+    port = free_port()
     assert _run(mode, port=port) == 1
     named = [r for r in caplog.records if "exiting non-zero" in r.getMessage()]
     assert [f"127.0.0.1:{port}" in r.getMessage() for r in named] == [True] * RUNS[mode]

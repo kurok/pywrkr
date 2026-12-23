@@ -7,7 +7,7 @@ import pytest
 
 from pywrkr.compare import SCHEMA_VERSION, ResultsError, load_results, malformed_counter
 from pywrkr.multi_baseline import load_multi_baseline
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 GOOD = {"total_requests": 5, "total_errors": 0}
 GATE = ("--threshold", "error_rate < 1%")

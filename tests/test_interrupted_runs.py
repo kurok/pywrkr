@@ -36,18 +36,13 @@ from pywrkr.exit_codes import (
     combine_exit_codes,
 )
 from pywrkr.reporting import _banner_html, build_results_dict, print_results
+from tests.helpers import finish_cli, free_port, spawn_cli
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 #: Seconds a signalled process gets to print its report and exit. The runs are
 #: -d 30, so anything near this means the signal did nothing.
 EXIT_BUDGET = 5.0
-
-
-def free_port() -> int:
-    with closing(socket.socket()) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Target:
@@ -108,15 +103,6 @@ def target() -> Iterator[Target]:
         yield t
 
 
-def spawn(*args: str) -> subprocess.Popen:
-    return subprocess.Popen(
-        [sys.executable, "-m", "pywrkr", *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
 def start_master(*args: str) -> tuple[subprocess.Popen, int]:
     """Start a ``--master`` on a free port and wait until it listens; return it and the port.
 
@@ -129,7 +115,7 @@ def start_master(*args: str) -> tuple[subprocess.Popen, int]:
     """
     for _ in range(5):
         port = free_port()
-        proc = spawn("--master", "--bind", "127.0.0.1", "--port", str(port), *args)
+        proc = spawn_cli("--master", "--bind", "127.0.0.1", "--port", str(port), *args)
         deadline = time.monotonic() + 20
         while proc.poll() is None:
             with closing(socket.socket()) as probe:
@@ -155,12 +141,7 @@ def finish(
     t0 = time.monotonic()
     for sig in signals:
         proc.send_signal(sig)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:  # a hang is a failure, not a stuck suite
-        proc.kill()
-        out, err = proc.communicate()
-        pytest.fail(f"process hung {timeout}s after the signal\n{out}\n{err}")
+    out, err = finish_cli(proc, timeout)
     return proc.returncode, out, err, time.monotonic() - t0
 
 
@@ -229,7 +210,7 @@ def test_signal_gives_partial_report_json_and_130(
     target: Target, tmp_path, sig: int, mode: list[str]
 ) -> None:
     out_json = tmp_path / "r.json"
-    proc = spawn(target.base + "/", *mode, "-d", "30", "--json", str(out_json))
+    proc = spawn_cli(target.base + "/", *mode, "-d", "30", "--json", str(out_json))
     target.wait_for_hits("/")
     time.sleep(0.5)
     rc, out, err, took = finish(proc, sig)
@@ -249,7 +230,7 @@ def test_signal_gives_partial_report_json_and_130(
 def test_deadline_run_is_not_interrupted(target: Target, tmp_path) -> None:
     out_json = tmp_path / "r.json"
     rc, out, err, _ = finish(
-        spawn(target.base + "/", "-c", "2", "-d", "1", "--json", str(out_json))
+        spawn_cli(target.base + "/", "-c", "2", "-d", "1", "--json", str(out_json))
     )
     assert rc == 0, err
     assert json.loads(out_json.read_text())["interrupted"] is False
@@ -265,7 +246,7 @@ def test_url_file_signal_writes_combined_json(target: Target, tmp_path, sig: int
     urls = tmp_path / "urls.txt"
     urls.write_text("\n".join(f"{target.base}/{p}" for p in "abc") + "\n")
     out_json = tmp_path / "r.json"
-    proc = spawn("--url-file", str(urls), "-c", "2", "-d", "2", "--json", str(out_json))
+    proc = spawn_cli("--url-file", str(urls), "-c", "2", "-d", "2", "--json", str(out_json))
     target.wait_for_hits("/b")  # the first endpoint is done, the second is running
     time.sleep(0.5)
     rc, out, err, took = finish(proc, sig, timeout=20)
@@ -288,7 +269,7 @@ def test_url_file_signal_writes_combined_json(target: Target, tmp_path, sig: int
 @posix_only
 def test_autofind_signal_is_inconclusive(target: Target, tmp_path) -> None:
     out_json = tmp_path / "r.json"
-    proc = spawn(
+    proc = spawn_cli(
         target.base + "/",
         "--autofind",
         "--step-duration",
@@ -582,7 +563,7 @@ def test_csv_without_latencies_is_not_a_write_failure(tmp_path):
 
 
 def spawn_worker(port: int) -> subprocess.Popen:
-    return spawn("--worker", f"127.0.0.1:{port}")
+    return spawn_cli("--worker", f"127.0.0.1:{port}")
 
 
 def wait_exit(proc: subprocess.Popen, timeout: float) -> tuple[int, str, str, float]:

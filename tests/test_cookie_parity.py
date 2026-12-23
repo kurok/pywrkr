@@ -15,7 +15,7 @@ pytest.importorskip("httpx")
 pytest.importorskip("h2")
 pytest.importorskip("hypercorn")
 
-from tests.test_backends import _H2Server  # noqa: E402
+from tests.helpers import _H2Server  # noqa: E402
 
 BACKENDS = pytest.mark.parametrize("http2", [False, True], ids=["http1", "http2"])
 

@@ -26,7 +26,7 @@ from pywrkr.streaming import Snapshot, _current_target_rate
 from pywrkr.traffic_profiles import RateLimiter, parse_traffic_profile
 from pywrkr.workers import run_benchmark, run_user_simulation
 from tests.collector_fixture import CollectorReceiver
-from tests.test_single_baseline import free_port
+from tests.helpers import free_port
 
 _VALUE = re.compile(r"^pywrkr_(\w+?)(?:\{(.*)\})? (\S+)$", re.MULTILINE)
 

@@ -9,7 +9,7 @@ from pywrkr.compare import config_differences
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WebSocketConfig
 from pywrkr.reporting import _config_snapshot
 from pywrkr.traffic_profiles import parse_traffic_profile
-from tests.test_usage_exit_code import cli
+from tests.helpers import cli
 
 PLAIN = BenchmarkConfig(url="http://h.test/a", rate=20.0)
 USERS = BenchmarkConfig(url="http://h.test/a", users=5, think_time=0.01)
