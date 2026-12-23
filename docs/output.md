@@ -251,6 +251,13 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
     "fail_on_rate": null,
     "num_requests": null,
     "rate": null,
+    "rate_ramp": null,
+    "traffic_profile": null,
+    "ramp_up": null,
+    "think_time": null,
+    "think_time_jitter": null,
+    "message_interval": null,
+    "http2": false,
     "url_host": "localhost:8080",
     "url": "http://localhost:8080/items",
     "keep_alive": true,
@@ -342,6 +349,11 @@ comparable.
 |-----|---------|
 | `mode` | `duration`, `requests` or `users`; prefixed `scenario:` for scenario runs |
 | `connections`, `users`, `duration`, `num_requests`, `rate`, `fail_on_rate` | The values asked for; `null` when not used |
+| `rate_ramp`, `traffic_profile` | `--rate-ramp` and the description of `--traffic-profile`; `null` when not used |
+| `ramp_up` | `--ramp-up`. `null` without `-u` |
+| `think_time`, `think_time_jitter` | The mean pause in seconds (a scenario's own `think_time` wins) and `--think-jitter`. `null` for a run without `-u` and without a scenario |
+| `message_interval` | Seconds between the messages of a WebSocket run. `null` for other runs, and without a message |
+| `http2` | Whether `--http2` was given |
 | `pool_size` | `-c` of a `-u` run, where `connections` is the number of users. In a distributed run, the sum over the workers that reported. Only with `-u` |
 | `url_host` | `host[:port]` of the target |
 | `url` | The target, [redacted](#redaction-of-urls) |

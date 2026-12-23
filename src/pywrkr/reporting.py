@@ -1169,6 +1169,15 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
     # With -u, "connections" is the number of users, so -c has its own key. Files
     # from before it lack the key, and a comparison skips what a file lacks.
     pool = {} if config.users is None else {"pool_size": config.connections}
+    # Pauses exist between a virtual user's requests and between scenario steps. A
+    # scenario's own think_time wins over the option.
+    think_time = jitter = None
+    if config.users is not None or config.scenario is not None:
+        think_time, jitter = config.think_time, config.think_time_jitter
+        if config.scenario is not None and config.scenario.think_time is not None:
+            think_time = config.scenario.think_time
+    profile = config.traffic_profile
+    ws = config.websocket
     return {
         "mode": mode,
         "connections": connections,
@@ -1179,6 +1188,14 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         "fail_on_rate": getattr(config, "fail_on_rate", None),
         "num_requests": config.num_requests,
         "rate": config.rate,
+        "rate_ramp": config.rate_ramp,
+        "traffic_profile": None if profile is None else profile.describe(),
+        # None: this kind of run has no such setting.
+        "ramp_up": None if config.users is None else config.ramp_up,
+        "think_time": think_time,
+        "think_time_jitter": jitter,
+        "message_interval": ws.message_interval if ws is not None and ws.messages else None,
+        "http2": bool(config.http2),
         "url_host": _url_host(config.url),
         # The full target, redacted like every other report sink (no userinfo,
         # no query string). Unlike url_host it tells two endpoints of one host apart.

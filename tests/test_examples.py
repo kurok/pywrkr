@@ -32,10 +32,17 @@ RUN_NAMES = [
     "threshold-check",
 ]
 # Keys each mode adds on top of a plain run's.
+RATE_KEYS = {
+    "rate_limit_waits",
+    "target_rps",
+    "rate_achieved",
+    "rate_shortfall_pct",
+    "rate_verdict",
+}
 MODE_KEYS = {
     "threshold-check": {"thresholds"},
-    "rate-limited": {"rate_limit_waits", "target_rps"},
-    "traffic-profile-sine": {"rate_limit_waits", "target_rps", "traffic_profile"},
+    "rate-limited": RATE_KEYS,
+    "traffic-profile-sine": RATE_KEYS | {"traffic_profile"},
     "latency-breakdown": {"latency_breakdown"},
 }
 
@@ -80,7 +87,8 @@ def test_example_json_has_the_current_schema(live_run):
         assert current <= set(shipped), f"{name}.json lacks {sorted(current - set(shipped))}"
         assert set(shipped) - current == MODE_KEYS.get(name, set()), name
         # The nested run configuration drifts too.
-        assert set(shipped["config"]) == set(results["config"]), name
+        extra = {"pool_size"} if name == "user-simulation" else set()
+        assert set(shipped["config"]) == set(results["config"]) | extra, name
 
 
 def test_example_outputs_match_the_current_report(live_run):

@@ -107,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** a CSV data file or traffic profile with a quoted value that is not closed, or that has text after its closing quote, is an error with the line number (exit 64). Before, one stray quote could hide the rest of the file. A value longer than 131,072 characters is now read. (#719)
 - The `test-otel` CI job runs the whole test suite with the `otel` extra and fails when a test skips itself for a missing package, so the OTel redirect and secret-redaction tests are now a gate. (#720)
 - The import examples are what today's importers write: the documented `har-import --include-static` command works, and `openapi-import-scenario.json` requests the right paths. The hand-written assertions are now in `examples/scenario-assertions.json`. (#721)
+- The `config` block of the results records `rate_ramp`, `traffic_profile`, `ramp_up`, `think_time`, `think_time_jitter`, `message_interval` and `http2`, and `pywrkr compare` and `--baseline` warn when they differ. With `--strict-config` such a comparison now exits 1. (#722)
 
 ## [6.0.0] - 2026-12-22
 
