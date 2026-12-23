@@ -34,7 +34,9 @@ def _write_scenario(tmp_path, steps, **extra):
 )
 def test_body_wrong_type_raises(tmp_path, bad_body):
     path = _write_scenario(tmp_path, [{"path": "/", "body": bad_body}])
-    with pytest.raises(ValueError, match=r"Step 0 'body' must be a string, object, array, or null"):
+    with pytest.raises(
+        ValueError, match=r"Scenario step 1 'body' must be a string, object, array, or null"
+    ):
         load_scenario(path)
 
 
@@ -57,32 +59,32 @@ def test_body_str_dict_list_accepted(tmp_path):
 
 def test_headers_wrong_type_raises(tmp_path):
     path = _write_scenario(tmp_path, [{"path": "/", "headers": ["X-Foo: bar"]}])
-    with pytest.raises(ValueError, match=r"Step 0 'headers' must be an object"):
+    with pytest.raises(ValueError, match=r"Scenario step 1 'headers' must be an object"):
         load_scenario(path)
 
 
 def test_path_wrong_type_raises(tmp_path):
     path = _write_scenario(tmp_path, [{"path": 42}])
-    with pytest.raises(ValueError, match=r"Step 0 'path' must be a string"):
+    with pytest.raises(ValueError, match=r"Scenario step 1 'path' must be a string"):
         load_scenario(path)
 
 
 def test_method_wrong_type_raises(tmp_path):
     path = _write_scenario(tmp_path, [{"path": "/", "method": 123}])
-    with pytest.raises(ValueError, match=r"Step 0 'method' must be a string"):
+    with pytest.raises(ValueError, match=r"Scenario step 1 'method' must be a string"):
         load_scenario(path)
 
 
 def test_think_time_wrong_type_raises(tmp_path):
     path = _write_scenario(tmp_path, [{"path": "/", "think_time": "soon"}])
-    with pytest.raises(ValueError, match=r"Step 0 'think_time' must be a number or null"):
+    with pytest.raises(ValueError, match=r"Scenario step 1 'think_time' must be a number or null"):
         load_scenario(path)
 
 
 def test_think_time_bool_rejected(tmp_path):
     # bool is a subclass of int but is not a meaningful think_time value.
     path = _write_scenario(tmp_path, [{"path": "/", "think_time": True}])
-    with pytest.raises(ValueError, match=r"Step 0 'think_time' must be a number or null"):
+    with pytest.raises(ValueError, match=r"Scenario step 1 'think_time' must be a number or null"):
         load_scenario(path)
 
 
@@ -110,7 +112,9 @@ def test_error_message_names_correct_step_index(tmp_path):
             {"path": "/", "body": 42},
         ],
     )
-    with pytest.raises(ValueError, match=r"Step 1 'body' must be a string, object, array, or null"):
+    with pytest.raises(
+        ValueError, match=r"Scenario step 2 'body' must be a string, object, array, or null"
+    ):
         load_scenario(path)
 
 

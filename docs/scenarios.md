@@ -43,8 +43,7 @@ steps:
 - YAML needs the `yaml` extra: `pip install "pywrkr[yaml]"`.
 - A file that cannot be parsed or does not validate stops the run before any request, with exit
   code 64 (see [exit codes](cli-reference.md#exit-codes)).
-- Most validation messages number steps from 0 (`Step 0` is the first step). Path and URL messages
-  number them from 1.
+- Validation messages number the steps from 1, as the report does.
 
 **Unknown keys are ignored without a message.** A misspelled key such as `asert_status` or
 `thinktime` does nothing. Check the spelling when a setting seems to have no effect.

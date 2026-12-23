@@ -467,7 +467,7 @@ class TestScenarioLoadingWithExtract(unittest.TestCase):
             self._load(
                 {"steps": [{"path": "/"}, {"path": "/x", "extract": {"t": {"regex": "no-group"}}}]}
             )
-        self.assertIn("Step 1", str(ctx.exception))
+        self.assertIn("Scenario step 2", str(ctx.exception))
 
 
 # ---------------------------------------------------------------------------

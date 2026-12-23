@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` keeps a request body whose media type is written with capitals, such as `Application/JSON`. The step had no body, and the report said that only JSON bodies are generated. (#688)
 - **Behaviour change:** `pywrkr.run()` raises `ValueError` before the run for option combinations that the command line refuses. Examples are `users` with `duration=None`, a `ramp_up` that is not shorter than `duration`, and a metrics endpoint that is not a usable URL. Such a run used a hidden 60-second duration, ignored the option, or failed only after the whole load. (#698)
 - A `-p`, `--url-file` or `--data` file that cannot be read is an error with exit code 64 instead of a traceback with exit code 1. Every named input file can now also be a pipe, such as `<(cmd)`, and every text file may start with a UTF-8 byte order mark. (#699)
+- The command line and `--master` refuse a `ws:` step whose URL is not a usable `ws://` or `wss://` address, with exit code 64 before the run. Such a run could pass with half of its requests failed. Messages about a scenario step now always count from 1, as the report does. (#700)
 
 ## [6.0.0] - 2026-12-22
 

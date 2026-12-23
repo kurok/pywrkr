@@ -391,7 +391,7 @@ class TestScenarioAssertionLoading(unittest.TestCase):
     def test_bad_assertion_fails_at_load_naming_the_step(self):
         with self.assertRaises(ValueError) as ctx:
             self._load({"steps": [{"path": "/"}, {"path": "/x", "assert_max_latency": "soon"}]})
-        self.assertIn("Step 1", str(ctx.exception))
+        self.assertIn("Scenario step 2", str(ctx.exception))
 
     def test_legacy_fields_still_work(self):
         scenario = self._load(

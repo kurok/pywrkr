@@ -56,14 +56,14 @@ def test_invalid_header_value_is_a_step_usage_error(tmp_path, capsys, suffix, va
     path = tmp_path / f"scenario.{suffix}"
     path.write_text(json.dumps(data) if suffix == "json" else yaml.safe_dump(data))
     message = refused(capsys, str(path), "-n", "1")
-    assert "Step 1" in message and "headers" in message and "string" in message
+    assert "Step 2" in message and "headers" in message and "string" in message
     assert "Traceback" not in message
 
 
 def test_yaml_header_names_must_be_strings(tmp_path, capsys):
     path = tmp_path / "scenario.yaml"
     path.write_text("steps:\n  - path: /\n    headers: {12: 'value'}\n")
-    assert "Step 0" in refused(capsys, str(path), "-n", "1")
+    assert "Step 1" in refused(capsys, str(path), "-n", "1")
 
 
 def test_quoted_header_stays_a_string(tmp_path):
@@ -80,7 +80,7 @@ BAD_THINK_TIMES = ["1", True, -1, -0.5, float("inf"), float("nan"), [1], {}]
 @pytest.mark.parametrize("value", BAD_THINK_TIMES)
 def test_bad_step_think_time_is_refused(tmp_path, value):
     path = write(tmp_path, [{"path": "/a"}, {"path": "/b", "think_time": value}])
-    with pytest.raises(ValueError, match="Step 1 'think_time' must be a number or null"):
+    with pytest.raises(ValueError, match="Scenario step 2 'think_time' must be a number or null"):
         load_scenario(path)
 
 
