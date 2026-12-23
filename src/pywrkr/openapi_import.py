@@ -265,6 +265,39 @@ def _json_types_loader(yaml: Any) -> Any:
     return _JsonTypesLoader
 
 
+#: How much text YAML aliases may add to a document, in characters. Every value
+#: counts one more. Aliases of aliases grow by a factor per level, so a few lines
+#: could otherwise fill the memory once the example is written out.
+_MAX_ALIAS_EXPANSION = 4 * 1024 * 1024
+
+
+def _alias_expansion(root: Any) -> int:
+    """How many characters the aliases below the YAML node *root* stand for.
+
+    Each node is visited once. A node inside itself adds nothing here: it has no
+    finished size, and writing it out fails on its own.
+    """
+    sizes: dict[int, int] = {}  # by id(); 0 while the node is open
+    written = 0
+    stack = [(root, False)]
+    while stack:
+        node, children_done = stack.pop()
+        pairs = isinstance(node.value, list) and node.value and isinstance(node.value[0], tuple)
+        children = [c for pair in node.value for c in pair] if pairs else node.value
+        if isinstance(node.value, str):
+            children = []
+        if children_done:
+            sizes[id(node)] = 1 + sum(sizes[id(c)] for c in children)
+        elif id(node) not in sizes:
+            own = 1 + (len(node.value) if isinstance(node.value, str) else 0)
+            written += own
+            sizes[id(node)] = 0 if children else own
+            if children:
+                stack.append((node, True))
+                stack.extend((c, False) for c in children)
+    return sizes[id(root)] - written
+
+
 def _parse_document(text: str, origin: str) -> dict:
     """Parse JSON, falling back to YAML."""
     try:
@@ -295,7 +328,16 @@ def _parse_json_or_yaml(text: str, origin: str) -> Any:
     try:
         loader = _json_types_loader(yaml)(text)
         try:
-            return loader.get_single_data()
+            root = loader.get_single_node()
+            if root is None:
+                return None
+            # Before the values are built: a merge key ("<<") already copies there.
+            if _alias_expansion(root) > _MAX_ALIAS_EXPANSION:
+                raise SpecError(
+                    f"{origin}: its YAML aliases expand to more than "
+                    f"{_MAX_ALIAS_EXPANSION // (1024 * 1024)} MiB"
+                )
+            return loader.construct_document(root)
         finally:
             loader.dispose()
     except yaml.YAMLError as yaml_error:
