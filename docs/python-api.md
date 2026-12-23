@@ -74,7 +74,7 @@ any logging setup Python writes them to stderr.
 | `ssl_config` | from environment | `SSLConfig(verify, ca_bundle, allow_insecure_credentials)` |
 | `tags` | `{}` | Metadata added to results |
 | `otel_endpoint`, `prom_remote_write`, `export_interval` | `None` | Metric export, see [observability.md](observability.md) |
-| `thresholds` | `[]` | See [thresholds](ci.md#thresholds). `run()` also accepts strings |
+| `thresholds` | `[]` | A list, see [thresholds](ci.md#thresholds). Strings such as `"p95 < 300ms"` work in a `Config` and as a keyword of `run()` |
 | `verbosity` | `0` | 0 to 4 |
 
 The remaining fields belong to the CLI's output and baseline handling: `json_output`,

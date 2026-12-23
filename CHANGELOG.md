@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `-p`, `--url-file` or `--data` file that cannot be read is an error with exit code 64 instead of a traceback with exit code 1. Every named input file can now also be a pipe, such as `<(cmd)`, and every text file may start with a UTF-8 byte order mark. (#699)
 - The command line and `--master` refuse a `ws:` step whose URL is not a usable `ws://` or `wss://` address, with exit code 64 before the run. Such a run could pass with half of its requests failed. Messages about a scenario step now always count from 1, as the report does. (#700)
 - **Behaviour change:** an option that the chosen mode does not use is now always refused with exit code `64`. Before, `--expect-workers`, `--bind`, `--port` or `--worker-secret` without `--master`, `-v` with a `ws://` target, and every option next to `--worker` were dropped without a message. `-v` now works with `--autofind`. (#701)
+- `pywrkr.run(config)` parses threshold strings in a `Config`, as it does for the `thresholds` keyword. Before, the whole benchmark ran and its result was then lost in an `AttributeError`. (#702)
 
 ## [6.0.0] - 2026-12-22
 

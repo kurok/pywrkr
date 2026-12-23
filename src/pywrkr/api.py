@@ -331,9 +331,15 @@ class Result:
 
 def _coerce_thresholds(raw: "Iterable[str | Threshold] | None") -> list[Threshold]:
     """Accept threshold expressions as strings or already-parsed objects."""
+    if isinstance(raw, (str, Threshold)):
+        raise TypeError(f"thresholds must be a list, got {raw!r}")
     parsed: list[Threshold] = []
     for item in raw or ():
-        parsed.append(item if isinstance(item, Threshold) else parse_threshold(item))
+        if isinstance(item, str):
+            item = parse_threshold(item)
+        elif not isinstance(item, Threshold):
+            raise TypeError(f"A threshold must be a string or a Threshold, got {item!r}")
+        parsed.append(item)
     return parsed
 
 
@@ -352,8 +358,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             # Untouched default: the environment applies, as for a bare URL.
             # An explicitly set ssl_config is used as given.
             config.ssl_config = SSLConfig.from_env()
-        if thresholds:
-            config.thresholds = thresholds
+        # Strings in the Config are parsed as well: without this the run would
+        # end in an AttributeError and lose the result. The caller's list is kept.
+        config.thresholds = thresholds or _coerce_thresholds(config.thresholds)
     else:
         if not isinstance(target, str):
             raise TypeError("The first argument must be a target URL or a pywrkr.Config")
@@ -426,8 +433,8 @@ async def arun(
         on_tick: Called about once a second with a :class:`LiveStats` snapshot.
             An exception from it is logged and the run continues.
         **kwargs: Any :class:`Config` field, when *target* is a URL.
-            ``thresholds`` also accepts expression strings such as
-            ``"p95 < 300ms"``.
+            ``thresholds``, here or in the :class:`Config`, also accepts
+            expression strings such as ``"p95 < 300ms"``.
 
     Returns:
         A :class:`Result` whose ``to_dict()`` matches the CLI's JSON output.
