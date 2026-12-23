@@ -978,19 +978,19 @@ Examples:
   # Delta table only (never fails)
   pywrkr compare baseline.json current.json
 
-  # Gate a PR: fail if p95 got 10%% worse or throughput dropped 5%%
+  # Gate a PR: fail if p95 got 10% worse or throughput dropped 5%
   pywrkr compare baseline.json current.json \\
-      --fail-on 'p95 > +10%%' --fail-on 'rps < -5%%'
+      --fail-on 'p95 > +10%' --fail-on 'rps < -5%'
 
   # Absolute deltas, and a per-step metric
   pywrkr compare base.json cur.json --fail-on 'p99 > +50ms' \\
       --fail-on 'step:checkout.mean > +20ms'
 
   # Average several baseline runs to ride out single-run noise
-  pywrkr compare 'baselines/*.json' current.json --fail-on 'p95 > +10%%'
+  pywrkr compare 'baselines/*.json' current.json --fail-on 'p95 > +10%'
 
   # Ready to paste into a PR comment
-  pywrkr compare base.json cur.json --fail-on 'p95 > +10%%' --format markdown
+  pywrkr compare base.json cur.json --fail-on 'p95 > +10%' --format markdown
 
 Exit codes: 0 = no regression, 3 = a --fail-on rule fired or could not be evaluated,
 64 = bad command line, missing or invalid file,
@@ -1061,8 +1061,8 @@ def _build_summary_parser() -> argparse.ArgumentParser:
         epilog="""
 Examples:
   pywrkr summary results.json
-  pywrkr summary results.json --threshold 'p95 < 500ms' --threshold 'error_rate < 1%%'
-  pywrkr summary results.json --baseline .perf/baseline.json --fail-on 'p95 > +10%%'
+  pywrkr summary results.json --threshold 'p95 < 500ms' --threshold 'error_rate < 1%'
+  pywrkr summary results.json --baseline .perf/baseline.json --fail-on 'p95 > +10%'
 
 Exit codes: 0 = all checks passed, 2 = a threshold was breached,
 3 = a --fail-on rule fired or could not be evaluated,
@@ -2226,7 +2226,7 @@ def _parse_baseline_options(parser: argparse.ArgumentParser, args: argparse.Name
         # Still useful: the delta table is printed, the gate just never fails.
         logger.warning(
             "--baseline given without --fail-on: the comparison is reported but "
-            "cannot fail the build. Add e.g. --fail-on 'p95 > +10%%'."
+            "cannot fail the build. Add e.g. --fail-on 'p95 > +10%'."
         )
     return rules
 
