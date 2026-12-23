@@ -4,19 +4,19 @@
   "think_time": 0.0,
   "steps": [
     {
-      "name": "GET /users",
+      "name": "Step 1: GET /users",
       "path": "/users",
       "method": "GET",
       "think_time": 0.08
     },
     {
-      "name": "GET /users/42",
+      "name": "Step 2: GET /users/42",
       "path": "/users/42",
       "method": "GET",
       "think_time": 0.21
     },
     {
-      "name": "POST /users",
+      "name": "Step 3: POST /users",
       "path": "/users",
       "method": "POST",
       "headers": {
@@ -29,7 +29,7 @@
       "think_time": 1.35
     },
     {
-      "name": "PUT /users/42",
+      "name": "Step 4: PUT /users/42",
       "path": "/users/42",
       "method": "PUT",
       "headers": {
@@ -41,7 +41,7 @@
       "think_time": 0.3
     },
     {
-      "name": "DELETE /users/42",
+      "name": "Step 5: DELETE /users/42",
       "path": "/users/42",
       "method": "DELETE"
     }

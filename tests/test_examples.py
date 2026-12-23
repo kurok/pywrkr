@@ -7,8 +7,11 @@ without that being re-run.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import shlex
+import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
@@ -16,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from pywrkr.config import load_scenario
 from tests.collector_fixture import CollectorReceiver
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -88,3 +92,41 @@ def test_example_outputs_match_the_current_report(live_run):
         # The preamble went to logging.info, which the CLI does not print.
         assert "Running benchmark" not in out and "Running user simulation" not in out, name
         assert "BENCHMARK RESULTS" in _sections(out), name
+
+
+def _readme_import_commands() -> list[list[str]]:
+    text = (EXAMPLES / "README.md").read_text().replace("\\\n", " ")
+    lines = [shlex.split(line) for line in text.splitlines() if line.startswith("pywrkr ")]
+    return [argv[1:] for argv in lines if argv[1] in ("har-import", "openapi-import")]
+
+
+@pytest.mark.parametrize("argv", _readme_import_commands(), ids=lambda argv: Path(argv[-1]).name)
+def test_an_imported_example_is_what_its_command_writes(argv, tmp_path):
+    out = tmp_path / "out"
+    assert argv[-2] == "-o"
+    done = subprocess.run(
+        [sys.executable, "-m", "pywrkr", *argv[:-1], str(out)],
+        cwd=EXAMPLES.parent,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    shipped = (EXAMPLES.parent / argv[-1]).read_text()
+    assert shipped == out.read_text(), "run: python examples/regenerate.py imports"
+
+
+def test_the_script_runs_the_import_commands_of_the_readme():
+    spec = importlib.util.spec_from_file_location("regenerate", EXAMPLES / "regenerate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert len(module.IMPORTS) == 4
+    assert module.IMPORTS == _readme_import_commands()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [*EXAMPLES.glob("*scenario*.json"), *EXAMPLES.parent.glob("infra/*/scenarios/*.json")],
+    ids=lambda path: path.name,
+)
+def test_a_shipped_scenario_loads(path):
+    assert load_scenario(str(path)).steps

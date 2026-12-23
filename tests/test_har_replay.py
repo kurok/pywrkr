@@ -13,7 +13,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from pywrkr.config import BenchmarkConfig, load_scenario
-from pywrkr.har_import import HarEntry, HarImportConfig, convert_har, har_to_scenario
+from pywrkr.har_import import (
+    HarEntry,
+    HarImportConfig,
+    convert_har,
+    filter_entries,
+    har_to_scenario,
+)
 from pywrkr.workers import run_benchmark
 
 
@@ -49,23 +55,24 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
     ("example", "config"),
     [
         ("har-import-scenario.json", HarImportConfig()),
-        ("har-import-scenario-with-assertions.json", HarImportConfig(include_static=True)),
+        (
+            "har-import-scenario-with-assertions.json",
+            HarImportConfig(include_static=True, allowed_domains=["api.example.com"]),
+        ),
     ],
 )
 def test_example_scenarios_have_the_pauses_of_their_recording(example, config):
     recording = json.loads((EXAMPLES / "sample-recording.har").read_text())
     entries = [
         HarEntry(
-            # The example with static assets was made for one host.
-            entry["request"]["url"].replace("cdn.example.com", "api.example.com"),
+            entry["request"]["url"],
             method=entry["request"]["method"],
             time_ms=entry["time"],
             started_datetime=entry["startedDateTime"],
         )
         for entry in recording["log"]["entries"]
-        if config.include_static or "cdn." not in entry["request"]["url"]
     ]
-    generated = har_to_scenario(entries, config)["steps"]
+    generated = har_to_scenario(filter_entries(entries, config), config)["steps"]
     steps = load_scenario(str(EXAMPLES / example)).steps
     assert [(s.method, s.path, s.think_time) for s in steps] == [
         (s["method"], s["path"], s.get("think_time")) for s in generated

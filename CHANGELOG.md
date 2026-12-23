@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` puts the path of a relative `servers[].url`, such as `/api/v1`, into the steps, takes the host from `--base-url` or the URL of the spec, and fills server variables with their defaults. The report says how it read the server URL. (#718)
 - **Behaviour change:** a CSV data file or traffic profile with a quoted value that is not closed, or that has text after its closing quote, is an error with the line number (exit 64). Before, one stray quote could hide the rest of the file. A value longer than 131,072 characters is now read. (#719)
 - The `test-otel` CI job runs the whole test suite with the `otel` extra and fails when a test skips itself for a missing package, so the OTel redirect and secret-redaction tests are now a gate. (#720)
+- The import examples are what today's importers write: the documented `har-import --include-static` command works, and `openapi-import-scenario.json` requests the right paths. The hand-written assertions are now in `examples/scenario-assertions.json`. (#721)
 
 ## [6.0.0] - 2026-12-22
 

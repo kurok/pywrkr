@@ -1,6 +1,6 @@
 {
-  "name": "HAR-imported user flow",
-  "description": "Example scenario generated from a browser HAR recording via: pywrkr har-import recording.har -o har-example.json",
+  "name": "Browser user flow",
+  "description": "Example user flow, written by hand. To make a scenario from your own browser recording: pywrkr har-import recording.har -o scenario.json",
   "think_time": 0.5,
   "steps": [
     {
