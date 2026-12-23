@@ -87,6 +87,61 @@ def test_run_settings_are_escaped(tmp_path, monkeypatch):
     assert "&lt;i&gt;9&lt;/i&gt;" in html
 
 
+def _cards(html: str) -> dict[str, tuple[str, str]]:
+    """Each key-figure card as label -> (value, colour class)."""
+    found = re.findall(
+        r'<div class="kpi ?([^"]*)">\s*<div class="kpi-value">([^<]*)</div>'
+        r'\s*<div class="kpi-label">([^<]*)</div>',
+        html,
+    )
+    return {label: (value, css) for css, value, label in found}
+
+
+def test_all_failed_run_shows_no_latency(tmp_path, monkeypatch):
+    html = _run(
+        tmp_path,
+        monkeypatch,
+        total_requests=20,
+        total_errors=20,
+        successful_requests=0,
+        status_codes={},
+        error_types={"ClientConnectorError": 20},
+    )
+    cards = _cards(html)
+    for label in ("Mean Latency", "p50 Latency", "p95 Latency", "p99 Latency"):
+        assert cards[label] == ("n/a", ""), label
+    assert cards["Requests/sec"][1] == ""
+    assert cards["Error Rate"] == ("100.00%", "kpi-bad")
+    assert "All 20 requests failed." in html
+    assert "Every request failed, so there are no response-time percentiles." in html
+    for row in ("Min", "Max", "Mean", "Median", "Stdev", "p50", "p95", "p99.9"):
+        assert f"<tr><td>{row}</td><td>n/a</td></tr>" in html, row
+
+
+def test_one_success_keeps_the_latency(tmp_path, monkeypatch):
+    html = _run(tmp_path, monkeypatch, total_requests=20, total_errors=19, successful_requests=1)
+    cards = _cards(html)
+    assert cards["p95 Latency"] == ("29.36ms", "kpi-good")
+    assert cards["Requests/sec"][1] == "kpi-good"
+    assert "requests failed." not in html
+    assert "n/a" not in html
+
+
+@pytest.mark.parametrize("percentiles", [{}, {"p50": 0.1}, {"p50": 0.1, "p95": None}])
+def test_missing_p95_is_not_good(tmp_path, monkeypatch, percentiles):
+    html = _run(tmp_path, monkeypatch, percentiles=percentiles)
+    assert _cards(html)["p95 Latency"] == ("n/a", "")
+    assert _cards(html)["Mean Latency"] == ("18.34ms", "")
+    assert "requests failed." not in html
+
+
+def test_missing_latency_is_not_zero(tmp_path, monkeypatch):
+    html = _run(tmp_path, monkeypatch, latency={}, percentiles={})
+    assert "0.00ms" not in html
+    assert "<tr><td>Mean</td><td>n/a</td></tr>" in html
+    assert "No data" in html
+
+
 def test_dark_theme_text_colour_reaches_the_charts(tmp_path, monkeypatch):
     html = _run(tmp_path, monkeypatch)
     assert 'fill="#94a3b8"' in html

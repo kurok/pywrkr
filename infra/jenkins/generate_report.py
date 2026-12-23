@@ -66,6 +66,12 @@ def generate_html(data: dict) -> str:
     target_rps = data.get("target_rps")
 
     error_rate = (total_err / total_req * 100) if total_req > 0 else 0
+    # The same rule as pywrkr.reporting.all_requests_failed. The file still holds
+    # the times of the failed attempts, but they are not the target's latency.
+    all_failed = total_err > 0 and total_err >= total_req
+    if all_failed:
+        latency = {}
+        percentiles = dict.fromkeys(percentiles)
 
     def fmt_bytes(b):
         if b >= 1_073_741_824:
@@ -77,6 +83,8 @@ def generate_html(data: dict) -> str:
         return f"{b} B"
 
     def fmt_ms(sec):
+        if sec is None:
+            return "n/a"
         ms = sec * 1000
         if ms >= 1000:
             return f"{ms / 1000:.2f}s"
@@ -86,7 +94,7 @@ def generate_html(data: dict) -> str:
     pct_labels = []
     pct_values = []
     for key in ["p50", "p75", "p90", "p95", "p99", "p99.9", "p99.99"]:
-        if key in percentiles:
+        if percentiles.get(key) is not None:
             pct_labels.append(key)
             pct_values.append(round(percentiles[key] * 1000, 2))
 
@@ -108,7 +116,17 @@ def generate_html(data: dict) -> str:
         else:
             sc_colors.append("#ef4444")
     pct_chart = svg_charts.bar_chart(
-        pct_labels, pct_values, "#6366f1", y_title="ms", unit=" ms", text_color=_TEXT_COLOR
+        pct_labels,
+        pct_values,
+        "#6366f1",
+        y_title="ms",
+        unit=" ms",
+        text_color=_TEXT_COLOR,
+        empty_text=(
+            "Every request failed, so there are no response-time percentiles."
+            if all_failed
+            else "No data"
+        ),
     )
     sc_chart = svg_charts.donut_chart(
         [str(k) for k in sc_labels], sc_values, sc_colors, text_color=_TEXT_COLOR
@@ -148,8 +166,15 @@ def generate_html(data: dict) -> str:
     )
 
     err_cls = "kpi-good" if error_rate < 1 else "kpi-warn" if error_rate < 5 else "kpi-bad"
-    p95_val = percentiles.get("p95", 0)
-    p95_cls = "kpi-good" if p95_val < 0.5 else "kpi-warn" if p95_val < 1 else "kpi-bad"
+    rps_cls = "kpi-good" if rps > 0 and not all_failed else ""
+    p95_val = percentiles.get("p95")
+    if p95_val is None:
+        p95_cls = ""
+    else:
+        p95_cls = "kpi-good" if p95_val < 0.5 else "kpi-warn" if p95_val < 1 else "kpi-bad"
+    banner_html = (
+        f"<div class='banner'>All {total_req:,} requests failed.</div>" if all_failed else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -164,6 +189,8 @@ def generate_html(data: dict) -> str:
   .container {{ max-width: 1200px; margin: 0 auto; }}
   h1 {{ font-size: 1.8rem; margin-bottom: 8px; color: #f8fafc; }}
   .subtitle {{ color: #94a3b8; margin-bottom: 24px; font-size: 0.9rem; }}
+  .banner {{ background: #1e293b; border-left: 4px solid #ef4444; border-radius: 4px;
+             color: #ef4444; padding: 12px 16px; margin-bottom: 16px; font-weight: 600; }}
   .tags {{ margin-bottom: 16px; }}
   .tag {{ background: #1e293b; border: 1px solid #334155; padding: 2px 8px;
           border-radius: 4px; font-size: 0.8rem; color: #94a3b8; margin-right: 6px; }}
@@ -207,13 +234,14 @@ def generate_html(data: dict) -> str:
     {f"Target RPS: {escape(str(target_rps))}" if target_rps else "Unlimited RPS"}
   </div>
   {tags_html}
+  {banner_html}
 
   <div class="kpi-grid">
     <div class="kpi">
       <div class="kpi-value">{total_req:,}</div>
       <div class="kpi-label">Total Requests</div>
     </div>
-    <div class="kpi {"kpi-good" if rps > 0 else ""}">
+    <div class="kpi {rps_cls}">
       <div class="kpi-value">{rps:,.1f}</div>
       <div class="kpi-label">Requests/sec</div>
     </div>
@@ -222,19 +250,19 @@ def generate_html(data: dict) -> str:
       <div class="kpi-label">Error Rate</div>
     </div>
     <div class="kpi">
-      <div class="kpi-value">{fmt_ms(latency.get("mean", 0))}</div>
+      <div class="kpi-value">{fmt_ms(latency.get("mean"))}</div>
       <div class="kpi-label">Mean Latency</div>
     </div>
     <div class="kpi">
-      <div class="kpi-value">{fmt_ms(latency.get("median", 0))}</div>
+      <div class="kpi-value">{fmt_ms(latency.get("median"))}</div>
       <div class="kpi-label">p50 Latency</div>
     </div>
     <div class="kpi {p95_cls}">
-      <div class="kpi-value">{fmt_ms(percentiles.get("p95", 0))}</div>
+      <div class="kpi-value">{fmt_ms(percentiles.get("p95"))}</div>
       <div class="kpi-label">p95 Latency</div>
     </div>
     <div class="kpi">
-      <div class="kpi-value">{fmt_ms(percentiles.get("p99", 0))}</div>
+      <div class="kpi-value">{fmt_ms(percentiles.get("p99"))}</div>
       <div class="kpi-label">p99 Latency</div>
     </div>
     <div class="kpi">
@@ -260,11 +288,11 @@ def generate_html(data: dict) -> str:
       <tr><th>Metric</th><th>Value</th></tr>
     </thead>
     <tbody>
-      <tr><td>Min</td><td>{fmt_ms(latency.get("min", 0))}</td></tr>
-      <tr><td>Max</td><td>{fmt_ms(latency.get("max", 0))}</td></tr>
-      <tr><td>Mean</td><td>{fmt_ms(latency.get("mean", 0))}</td></tr>
-      <tr><td>Median</td><td>{fmt_ms(latency.get("median", 0))}</td></tr>
-      <tr><td>Stdev</td><td>{fmt_ms(latency.get("stdev", 0))}</td></tr>
+      <tr><td>Min</td><td>{fmt_ms(latency.get("min"))}</td></tr>
+      <tr><td>Max</td><td>{fmt_ms(latency.get("max"))}</td></tr>
+      <tr><td>Mean</td><td>{fmt_ms(latency.get("mean"))}</td></tr>
+      <tr><td>Median</td><td>{fmt_ms(latency.get("median"))}</td></tr>
+      <tr><td>Stdev</td><td>{fmt_ms(latency.get("stdev"))}</td></tr>
       {pct_rows}
     </tbody>
   </table>
