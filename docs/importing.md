@@ -177,6 +177,7 @@ pywrkr does not invent data such as ids.
   schema's type is not `string`. For other types, such as `application/x-ndjson`, a string is always
   sent as written.
 - A body example or default that is null or empty is sent as `null` only when the schema allows null.
+  This also applies to each property and array item.
   Otherwise it counts as not given.
 - `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
   every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
