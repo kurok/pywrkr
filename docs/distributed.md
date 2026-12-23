@@ -177,7 +177,10 @@ A worker is missing when it refused the run, sent something invalid, lost its co
 answer in time. The master waits for results for three times `-d` plus 120 seconds, or 600 seconds
 for a run without `-d`.
 
-If not all workers connect within `--worker-wait-timeout`, no load runs and the master exits 1.
+If not all workers connect within `--worker-wait-timeout`, no load runs and the master exits 1. A
+worker that disconnects during this wait gives its place back, with a warning, so a restarted worker
+can connect. The run starts only when all workers are connected. The master cannot see a host that
+lost power or its network without closing the connection.
 
 ## Exit codes
 

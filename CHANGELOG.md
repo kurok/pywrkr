@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** an option that the chosen mode does not use is now always refused with exit code `64`. Before, `--expect-workers`, `--bind`, `--port` or `--worker-secret` without `--master`, `-v` with a `ws://` target, and every option next to `--worker` were dropped without a message. `-v` now works with `--autofind`. (#701)
 - `pywrkr.run(config)` parses threshold strings in a `Config`, as it does for the `thresholds` keyword. Before, the whole benchmark ran and its result was then lost in an `AttributeError`. (#702)
 - Live latency values of a distributed run (`--export-interval`) count each worker by its number of requests, as the final report does. Before, a slow worker with little traffic could set the cluster's p95. The live minimum and maximum are now exact. (#703)
+- A worker that disconnects while the master waits gives its place back, with a warning, and its replacement can connect. Before, the run started without it and failed at the end. A surplus worker is now also rejected when several workers authenticate at the same time. (#704)
 
 ## [6.0.0] - 2026-12-22
 

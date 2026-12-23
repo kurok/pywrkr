@@ -1873,6 +1873,17 @@ def merge_worker_stats(stats_list: list[WorkerStats]) -> WorkerStats:
 DEFAULT_WORKER_WAIT_TIMEOUT = 300.0
 
 
+#: Seconds between two looks at the connected workers while the master waits.
+_WAIT_CHECK_SECONDS = 0.5
+#: Pause between the last worker's arrival and the last look before the run.
+_SETTLE_SECONDS = 0.05
+
+
+def _peer_gone(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
+    """Whether the other side has closed or lost this idle connection."""
+    return reader.at_eof() or reader.exception() is not None or writer.is_closing()
+
+
 async def _wait_or_interrupt(
     event: asyncio.Event, timeout: float, interrupt: "Interrupt | None"
 ) -> bool:
@@ -2061,7 +2072,8 @@ async def run_master(
     *expect_workers* workers to connect and authenticate; if they have not by
     then, it logs the window it waited, closes the workers that did connect,
     and returns None. A worker still authenticating then is closed, not
-    admitted.
+    admitted. A worker that disconnects during the wait gives its place back,
+    with a warning, and another one can take it.
 
     If *worker_secret* is set, each connecting worker must complete an
     HMAC-SHA256 challenge-response before it is admitted.  Workers that fail
@@ -2172,20 +2184,46 @@ async def run_master(
             return False
         return True
 
+    # Set when the wait ends, for a run or without one: nobody is admitted after it.
     wait_over = asyncio.Event()
 
-    async def handle_worker(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        # Reject any connection beyond expect_workers so a late/stale/retrying
-        # peer that lands in the race window cannot linger in the connection
-        # list and later stall result collection on a recv that never replies.
-        if len(worker_connections) >= expect_workers:
-            addr = writer.get_extra_info("peername")
-            logger.warning("  Rejecting surplus worker connection: %s", addr)
+    def drop_gone_workers() -> None:
+        """Give the place of a worker that disconnected during the wait to another one."""
+        for connection in [c for c in worker_connections if _peer_gone(*c)]:
+            worker_connections.remove(connection)
+            writer = connection[1]
+            logger.warning(
+                "  Worker %s disconnected before the run started (%s/%s connected)",
+                writer.get_extra_info("peername"),
+                len(worker_connections),
+                expect_workers,
+            )
             writer.close()
+
+    def reject_surplus(writer: asyncio.StreamWriter) -> bool:
+        """Close a connection beyond expect_workers; return True if it was one.
+
+        A late, stale or retrying peer must not linger in the connection list
+        and later stall result collection on a recv that never replies.
+        """
+        if not wait_over.is_set():
+            drop_gone_workers()
+        if len(worker_connections) < expect_workers:
+            return False
+        addr = writer.get_extra_info("peername")
+        logger.warning("  Rejecting surplus worker connection: %s", addr)
+        writer.close()
+        return True
+
+    async def handle_worker(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        if reject_surplus(writer):
             return
         if worker_secret:
             if not await _authenticate_worker(reader, writer):
                 writer.close()
+                return
+            # Others may have taken the last place during the handshake.
+            if reject_surplus(writer):
                 return
         if wait_over.is_set():
             # The wait window closed while this worker was authenticating: the
@@ -2214,18 +2252,37 @@ async def run_master(
         # Signal that the listener is bound and accepting connections.
         ready.set()
     server_closed = False
+    wait_deadline = time.monotonic() + worker_wait_timeout
     try:
-        # Wait for all workers with a timeout
-        try:
-            if await _wait_or_interrupt(ready_event, worker_wait_timeout, interrupt):
-                logger.warning("Master: interrupted while waiting for workers.")
-                # A worker still authenticating must not be admitted and then
-                # left waiting for a config that never comes.
-                wait_over.set()
-                for _, w in worker_connections:
-                    await _close_peer(w)
-                return await _report_interrupted_without_results(config, expect_workers)
-        except asyncio.TimeoutError:
+        # Wait for all workers with a timeout. A worker sends nothing until it
+        # has its config, so an end of stream here means that it is gone: look
+        # for that regularly, and once more before the run starts.
+        while True:
+            wait_left = max(wait_deadline - time.monotonic(), 0.0)
+            try:
+                if await _wait_or_interrupt(
+                    ready_event, min(wait_left, _WAIT_CHECK_SECONDS), interrupt
+                ):
+                    logger.warning("Master: interrupted while waiting for workers.")
+                    # A worker still authenticating must not be admitted and then
+                    # left waiting for a config that never comes.
+                    wait_over.set()
+                    for _, w in worker_connections:
+                        await _close_peer(w)
+                    return await _report_interrupted_without_results(config, expect_workers)
+            except asyncio.TimeoutError:
+                drop_gone_workers()
+                if time.monotonic() < wait_deadline:
+                    continue
+            else:
+                # The loop has to read a connection once to see that it is closed.
+                await asyncio.sleep(_SETTLE_SECONDS)
+                drop_gone_workers()
+                if len(worker_connections) >= expect_workers:
+                    wait_over.set()
+                    break
+                ready_event.clear()
+                continue
             wait_over.set()
             logger.error(
                 "Master: timed out after %ss waiting for workers (%s/%s connected); "

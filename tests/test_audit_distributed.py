@@ -1217,7 +1217,8 @@ class TestWorkerWaitTimeout(unittest.IsolatedAsyncioTestCase):
                         _ = await worker
                 # A reset connection used to escape the cleanup as a traceback.
                 self.assertIsNone(result)
-                self.assertIn("(1/2 connected)", "\n".join(logs.output))
+                # The dead worker gave its place back, so it is not counted.
+                self.assertIn("waiting for workers (0/2 connected)", "\n".join(logs.output))
                 port_holder[0] = 0
 
     async def test_a_worker_authenticating_past_the_window_is_not_admitted(self):
