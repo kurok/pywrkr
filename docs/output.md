@@ -131,7 +131,9 @@ A `-n` run shows `done/total` requests. A `-u` run also shows the number of acti
 is written even when stdout is redirected. WebSocket runs have no progress line.
 
 `--live` replaces it with a terminal dashboard that refreshes every 0.5 seconds. It needs the
-`tui` extra (`pip install "pywrkr[tui]"`). Without it pywrkr exits with code 64.
+`tui` extra (`pip install "pywrkr[tui]"`). Without it pywrkr exits with code 64. Its percentiles are
+estimates from a random sample of at most about 5,000 latencies; the report at the end uses all
+samples that pywrkr holds.
 
 ```bash
 pywrkr http://localhost:8080/ -c 4 -d 2 --live
