@@ -115,6 +115,7 @@ STATUS_COLOR_2XX = "rgba(76, 175, 80, 0.85)"
 STATUS_COLOR_3XX = "rgba(33, 150, 243, 0.85)"
 STATUS_COLOR_4XX = "rgba(255, 152, 0, 0.85)"
 STATUS_COLOR_5XX = "rgba(244, 67, 54, 0.85)"
+STATUS_COLOR_NONE = "rgba(158, 158, 158, 0.85)"
 
 # ---------------------------------------------------------------------------
 # Values that a reservoir keeps beside its sample
@@ -748,6 +749,17 @@ def _finish_threshold(expr, metric, operator, raw_value, unit, step):
         raw_expr=expr.strip(),
         step=step,
     )
+
+
+def _status_total(stats: "WorkerStats") -> int:
+    """How many attempts could have got a status code: the whole of the status shares.
+
+    A request gets one each. In a WebSocket run a request is a message, and only
+    the handshakes get a status code.
+    """
+    if stats.ws is not None and stats.ws.primary_metric != "steps":
+        return stats.ws.connections_opened + stats.ws.connections_failed
+    return stats.total_requests
 
 
 def all_requests_failed(stats: "WorkerStats") -> bool:
@@ -1633,6 +1645,12 @@ def generate_gatling_html_report(
             sc_colors.append(STATUS_COLOR_4XX)
         else:
             sc_colors.append(STATUS_COLOR_5XX)
+    sc_labels = [status_code_name(c) for c in codes]
+    unanswered = _status_total(stats) - sum(sc_values)
+    if unanswered > 0:
+        sc_labels.append("no response")
+        sc_values.append(unanswered)
+        sc_colors.append(STATUS_COLOR_NONE)
 
     # -- Latency breakdown --
     # The unrounded aggregate, the one the terminal prints from; the results
@@ -1699,9 +1717,7 @@ def generate_gatling_html_report(
         height=320,
         max_labels=20,
     )
-    sc_svg = donut_chart(
-        [status_code_name(c) for c in codes], [float(v) for v in sc_values], sc_colors
-    )
+    sc_svg = donut_chart(sc_labels, [float(v) for v in sc_values], sc_colors)
     # Pre-compute conditional CSS classes and display values
     errors_class = "red" if stats.errors else "green"
     p95_class = "yellow" if percentiles.get("p95", 0) > 1 else ""
@@ -3511,9 +3527,10 @@ def _print_console_results(
         print(f"\n{'=' * 70}", file=out)
         print("  STATUS CODE DISTRIBUTION", file=out)
         print(f"{'=' * 70}", file=out)
+        status_total = _status_total(stats)
         for code in sorted(stats.status_codes):
             count = stats.status_codes[code]
-            pct = count / stats.total_requests * 100 if stats.total_requests else 0
+            pct = count / status_total * 100 if status_total else 0
             print(f"    {status_code_name(code)}: {count:>10,} ({pct:5.1f}%)", file=out)
 
     # Errors
