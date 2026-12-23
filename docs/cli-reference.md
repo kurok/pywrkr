@@ -426,6 +426,9 @@ pywrkr https://api.example.com/ --ca-bundle /etc/ssl/certs/corporate-ca.pem
 `PYWRKR_SSL_VERIFY=0`. `PYWRKR_CA_BUNDLE` together with `PYWRKR_SSL_VERIFY=0` is an error (exit
 `64`). A bundle that cannot be loaded stops the run before the first request, when the run uses TLS.
 
+With verification, pywrkr trusts the CAs of the system. `--ca-bundle` adds the CAs in the file to them.
+This is the same for `https://`, `wss://` and `--http2`.
+
 **Credentials need verification.** A run exits `64`, and sends nothing, when all of these are true:
 
 1. The target, or a scenario step, is `https://` or `wss://`. A step whose address starts with
