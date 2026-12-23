@@ -295,9 +295,9 @@ test_down                  3,940    1,968.0     2.50ms     2.76ms     2.99ms  10
 
 ### pytest-xdist
 
-`--pywrkr-run` with more than one xdist worker (`-n 2`, `-n auto`) is a usage error. Parallel
-benchmarks compete for CPU and load the target together, so their numbers are wrong. Run them
-separately:
+`--pywrkr-run` with more than one xdist worker (`-n 2`, `-n auto`, `--tx '2*popen'`) is a usage
+error. `-n 0` and `-n 1` work. Parallel benchmarks compete for CPU and load the target together, so
+their numbers are wrong. Run them separately:
 
 ```bash
 pytest -n auto -m "not pywrkr"                # fast tests in parallel
