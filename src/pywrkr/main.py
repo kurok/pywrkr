@@ -1519,8 +1519,8 @@ def _run_openapi_import(args: argparse.Namespace) -> None:
         _exit_for_import_oserror(e, args.output)
 
     if args.output:
-        label = "scenario" if args.format == "scenario" else "URL file"
-        print(f"Wrote {label} to {args.output} ({len(report.scenario.get('steps', []))} steps)")
+        label, unit = ("scenario", "steps") if args.format == "scenario" else ("URL file", "URLs")
+        print(f"Wrote {label} to {args.output} ({report.step_count} {unit})")
     else:
         print(content, end="")
 

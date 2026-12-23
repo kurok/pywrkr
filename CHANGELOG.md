@@ -127,6 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** A file from `--save-baseline` lists failed metric exports in `export_errors`, like the `--json` file, so `pywrkr summary` reports them for that file too and exits 4. (#744)
 - **Behaviour change:** the Python API refuses `timeout_sec=None` with a `ValueError` before the run, also in `run_autofind`; every worker of a timed run crashed on it and no request was sent. `None` for `connections`, `threads`, `ramp_up`, `think_time` and `think_time_jitter` gets the same clear error. (#734)
 - When no `--autofind` step fails, the terminal and `pywrkr summary` report `at least N` users instead of a maximum, because the ramp ended before it found a limit. The JSON file has the new key `limit_found` for this case. (#728)
+- The `openapi-import` report now fits the file that was written: it no longer says that `--data` can set a plain `${name}`, it lists required cookie parameters under Skipped and query and cookie API keys as not written, and for a URL file it gives the number of URLs, names only placeholders that are in the file, and says when request bodies or header parameters are lost. (#739)
 
 ### Security
 
