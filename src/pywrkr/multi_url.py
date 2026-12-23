@@ -126,7 +126,12 @@ async def run_multi_url(
         base_config.save_baseline,
         base_config.json_output,
     )
-    check_ca_bundle(base_config.ssl_config, [e.url for e in url_entries], base_config.scenario)
+    check_ca_bundle(
+        base_config.ssl_config,
+        [e.url for e in url_entries],
+        base_config.scenario,
+        follow_redirects=base_config.follow_redirects,
+    )
     token = _reported_write_failures.set(set())
     interrupt = Interrupt()
     uninstall = interrupt.install()

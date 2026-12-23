@@ -228,8 +228,11 @@ def create_cookie_jar(config: "BenchmarkConfig", isolate_cookies: bool = True):
 
 
 def build_ssl_context(config: "BenchmarkConfig") -> "ssl.SSLContext | None":
-    """Create an SSL context for HTTPS targets, or None for plain HTTP."""
-    if urlparse(config.url).scheme != "https":
+    """Create an SSL context, or None for a run that stays on plain HTTP.
+
+    A followed redirect can lead from ``http`` to ``https``.
+    """
+    if urlparse(config.url).scheme != "https" and not config.follow_redirects:
         return None
     return ssl_context_from(config.ssl_config)
 
@@ -359,12 +362,15 @@ def check_ca_bundle(
     urls: Iterable[str],
     scenario: "Scenario | None" = None,
     source: str = "ca_bundle",
+    *,
+    follow_redirects: bool = False,
 ) -> bool:
     """Validate the bundle if this run would open it.
 
-    The bundle is opened only when verification is on and a target or scenario
-    step is https or wss; otherwise the setting is ignored. A templated scheme
-    (``${d.url}``) is not seen, so such a step is checked only when it runs.
+    The bundle is opened only when verification is on and either a target or
+    scenario step is https or wss, or the run follows redirects, which can lead
+    there. Otherwise the setting is ignored. A templated scheme (``${d.url}``)
+    is not seen, so such a step is checked only when it runs.
 
     Returns:
         True if the bundle was checked.
@@ -372,7 +378,9 @@ def check_ca_bundle(
     Raises:
         CABundleError: The bundle cannot be used.
     """
-    if not (ssl_config.verify and ssl_config.ca_bundle and run_uses_tls(urls, scenario)):
+    if not (ssl_config.verify and ssl_config.ca_bundle):
+        return False
+    if not (follow_redirects or run_uses_tls(urls, scenario)):
         return False
     validate_ca_bundle(ssl_config.ca_bundle, source)
     return True
@@ -725,7 +733,7 @@ class AiohttpBackend(Backend):
         self._connector = aiohttp.TCPConnector(
             limit=pool_limit,
             # True is aiohttp's own default ("verify normally"); it is only ever
-            # reached for http:// targets, where the setting is unused anyway.
+            # reached for a run that opens no TLS connection.
             ssl=ssl_ctx if ssl_ctx is not None else True,
             force_close=not config.keepalive,
             # Older interpreters need aiohttp to abort lingering SSL transports.
@@ -1153,9 +1161,8 @@ class HttpxBackend(Backend):
 
     def _verify(self) -> "ssl.SSLContext | bool":
         """The same trust as the default backend. httpx alone reads only certifi's CAs."""
-        if self._cleartext:
-            return True  # unused for http://
-        return ssl_context_from(self._config.ssl_config)
+        context = build_ssl_context(self._config)
+        return True if context is None else context  # True: no TLS in this run
 
     def create_session(self, stats: WorkerStats, isolate_cookies: bool = True) -> BackendSession:
         # Each client keeps its own Cookies, which is what isolates one virtual

@@ -198,6 +198,13 @@ class TestValidateCaBundle(unittest.TestCase):
                 else:
                     self.assertFalse(check_ca_bundle(cfg, urls, scenario, "src"))
 
+    def test_a_run_that_follows_redirects_opens_the_bundle(self):
+        good = SSLConfig(verify=True, ca_bundle="/nope.pem")
+        with self.assertRaisesRegex(CABundleError, "src /nope.pem: no such file"):
+            check_ca_bundle(good, ["http://h/"], None, "src", follow_redirects=True)
+        unverified = _unverified_with_bundle("/nope.pem")
+        self.assertFalse(check_ca_bundle(unverified, ["http://h/"], follow_redirects=True))
+
 
 # ---------------------------------------------------------------------------
 # CLI

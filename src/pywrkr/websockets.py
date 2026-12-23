@@ -670,7 +670,9 @@ async def run_websocket_benchmark(
     all_ws_stats = [WsStats() for _ in range(count)]
     fleet = _Fleet()
     delays = connection_start_times(count, config.ramp_up)
-    ssl_ctx = _build_ssl_context(config) if urlparse(config.url).scheme == "wss" else None
+    # A followed redirect can lead from ws to a TLS address.
+    uses_tls = urlparse(config.url).scheme == "wss" or config.follow_redirects
+    ssl_ctx = _build_ssl_context(config) if uses_tls else None
 
     connector = aiohttp.TCPConnector(
         limit=0,
