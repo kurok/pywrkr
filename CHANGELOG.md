@@ -122,6 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bars of the response time distribution in the HTML report have labels with enough decimals to tell them apart, and a tooltip with the range that the bar covers. The terminal histogram also uses more decimals when latencies above a second, or very close together, gave equal ranges. (#743)
 - **Behaviour change:** a plain `-c` run keeps the server's cookies when the target is an IP address, as it already did for a host name, with `-u` and with `--http2`. Before, every request to `http://127.0.0.1/` started a new session; `--no-session-cookies` gives the old behaviour. (#733)
 - The documentation now describes the current behaviour in four places: `==` in a threshold compares the exact value, `-l` in a scenario compares each step with itself, a scenario `ws:` step can fail with `ws_closed_by_peer`, and a `--url-file` baseline is not saved when an output file cannot be written. (#745)
+- `har-import --assert-status` no longer asserts a recorded 304 or 206 when the request header that leads to it (`If-None-Match`, `If-Modified-Since` or `Range`) is not in the generated scenario, and one warning names these steps. (#738)
 
 ### Security
 

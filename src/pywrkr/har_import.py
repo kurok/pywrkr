@@ -642,6 +642,14 @@ def _template_kinds(value: object) -> set[str]:
     return set()
 
 
+def _listed(steps: list[str]) -> str:
+    """The first of *steps* for a warning, and how many more there are."""
+    shown = "; ".join(steps[:_MAX_LISTED_STEPS])
+    if len(steps) > _MAX_LISTED_STEPS:
+        shown += f"; and {len(steps) - _MAX_LISTED_STEPS} more"
+    return safe_text(shown)
+
+
 def _warn_on_recorded_templates(steps: list[dict]) -> None:
     """Name the steps whose recorded text the scenario runner will treat as a template.
 
@@ -661,9 +669,6 @@ def _warn_on_recorded_templates(steps: list[dict]) -> None:
             affected.append(f"{step['name']} ({', '.join(places)})")
     if not affected:
         return
-    shown = "; ".join(affected[:_MAX_LISTED_STEPS])
-    if len(affected) > _MAX_LISTED_STEPS:
-        shown += f"; and {len(affected) - _MAX_LISTED_STEPS} more"
     advice = []
     if "name" in kinds:
         advice.append(
@@ -678,9 +683,19 @@ def _warn_on_recorded_templates(steps: list[dict]) -> None:
     logger.warning(
         "Recorded text with ${...} becomes a live template in %d step(s): %s. %s",
         len(affected),
-        safe_text(shown),
+        _listed(affected),
         " ".join(advice),
     )
+
+
+#: The request headers without which a server does not answer with the status.
+_STATUS_HEADERS = {304: ("if-none-match", "if-modified-since"), 206: ("range",)}
+
+
+def _can_repeat_status(status: int, headers: dict[str, str]) -> bool:
+    """Whether a request with *headers* can get the recorded *status* again."""
+    needed = _STATUS_HEADERS.get(status)
+    return needed is None or any(name.lower() in needed for name in headers)
 
 
 def har_to_scenario(
@@ -752,6 +767,7 @@ def har_to_scenario(
     )
 
     steps: list[dict] = []
+    not_asserted: list[str] = []
     for i, entry in enumerate(entries):
         parts = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
@@ -795,7 +811,9 @@ def har_to_scenario(
             step["body"] = parsed_body if isinstance(parsed_body, (dict, list)) else entry.body
 
         # Status assertion
-        if config.assert_status and isinstance(entry.status, int) and 200 <= entry.status < 400:
+        assertable = isinstance(entry.status, int) and 200 <= entry.status < 400
+        repeatable = _can_repeat_status(entry.status, headers)
+        if config.assert_status and assertable and repeatable:
             step["assert_status"] = entry.status
 
         # Think time
@@ -811,10 +829,20 @@ def har_to_scenario(
             )
             continue
         steps.append(step)
+        if config.assert_status and not repeatable:
+            not_asserted.append(f"{step['name']} ({entry.status})")
 
     if not steps:
         raise ValueError("Nothing to write: a scenario cannot hold any of the recorded requests")
     _warn_on_recorded_templates(steps)
+    if not_asserted:
+        logger.warning(
+            "No assert_status in %d step(s): %s. The request header that leads to the status is "
+            "not in the scenario (If-None-Match or If-Modified-Since for 304, Range for 206), so "
+            "the server may answer with another one. --preserve-headers keeps recorded headers.",
+            len(not_asserted),
+            _listed(not_asserted),
+        )
 
     # Derive base_url from the first entry's scheme + host
     first_parsed = urlparse(entries[0].url)
