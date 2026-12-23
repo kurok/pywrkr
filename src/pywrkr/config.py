@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Self
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions, warn_without_time_unit
@@ -2022,6 +2022,30 @@ class ScenarioParseError(ValueError):
     """The file could not be decoded as a scenario object."""
 
 
+def _safe_yaml(yaml: Any, content: str) -> object:
+    """``yaml.safe_load``, but a value that does not fit its tag is a YAMLError with a position.
+
+    PyYAML leaves some of them to the lookup that fails: ``!!bool abc`` is a
+    KeyError, ``!!int ""`` an IndexError, ``!!timestamp abc`` an AttributeError.
+    """
+
+    class _Loader(yaml.SafeLoader):
+        def construct_object(self, node: Any, deep: bool = False) -> Any:
+            try:
+                return super().construct_object(node, deep)
+            except (KeyError, IndexError, AttributeError):
+                kind = node.tag.removeprefix("tag:yaml.org,2002:")
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"the value is not a valid {kind}", node.start_mark
+                ) from None
+
+    loader = _Loader(content)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _parse_scenario_content(content: str, ext: str) -> object:
     """Respect explicit formats and try JSON before YAML for other extensions."""
     json_failure = ""
@@ -2044,7 +2068,7 @@ def _parse_scenario_content(content: str, ext: str) -> object:
         raise ImportError(hint) from None
 
     try:
-        return yaml.safe_load(content)
+        return _safe_yaml(yaml, content)
     except yaml.YAMLError as exc:
         # PyYAML's full message can include several lines of scenario contents.
         mark = getattr(exc, "problem_mark", None)
