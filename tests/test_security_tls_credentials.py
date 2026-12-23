@@ -347,9 +347,9 @@ def test_templated_step_path_counts_as_tls_when_credentials_are_used():
     ],
 )
 def test_credential_header_names(name, expected):
-    from pywrkr.backends import _is_credential_header
+    from pywrkr.credential_names import is_credential_name
 
-    assert _is_credential_header(name) is expected
+    assert is_credential_name(name) is expected
 
 
 def test_cli_refuses_a_session_header_and_a_scenario_step_session_header(server, tmp_path):

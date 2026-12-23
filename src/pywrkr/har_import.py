@@ -26,6 +26,7 @@ from pywrkr.config import (
     encode_url_chars,
     loggable_url,
 )
+from pywrkr.credential_names import is_credential_name
 from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
@@ -799,61 +800,6 @@ def har_to_url_file(
 # the scenario. They are not stripped, because scenarios are
 # often replayed against the same environment and an existing test asserts
 # Authorization survives -- so the user is told instead.
-_CREDENTIAL_HEADER_NAMES = frozenset(
-    {
-        "authorization",
-        "cookie",
-        "proxy-authorization",
-        "x-api-key",
-        "x-auth-token",
-        "x-csrf-token",
-    }
-)
-# Which field names look like a credential.
-#
-# The base is the substring rule token|key|secret|password|sig, widened
-# with pass/pwd/session ids, applied to the lower-cased name with separators
-# removed, so "passWord", "x-api-keys" and "apikeyid" all match. The only names
-# it deliberately stops flagging are the ordinary words below: each is cut out
-# of the name before the match, so "monkey" is quiet but "monkey_api_key" is
-# not. Leaning towards warning is intended -- a missed credential is committed
-# silently, a spurious warning costs a glance.
-_ORDINARY_WORDS = tuple(
-    sorted(
-        {
-            # ...key
-            "monkey", "donkey", "turkey", "hockey", "jockey", "whiskey", "turnkey",
-            "keyboard", "keyword", "keynote", "keyframe", "keystroke", "hotkey",
-            "sortkey", "cachekey", "idempotencykey", "partitionkey", "foreignkey",
-            "publickey", "dedupkey",
-            # ...sig
-            "design", "signup", "signin", "signout", "signal", "assign", "assignee",
-            "assigned", "assignment", "consign",
-            "resign", "insight",
-            # ...secret
-            "secretary",
-            # ...pass
-            "passport", "passenger", "passage", "passive", "passed", "passing",
-            "passes", "compass", "bypass", "surpass", "trespass", "overpass",
-            "underpass", "passthrough",
-            # ...token: counts and pagination cursors, not secrets
-            "maxtokens", "maxnewtokens", "prompttokens", "completiontokens",
-            "totaltokens", "inputtokens", "outputtokens", "stoptokens", "numtokens",
-            "tokencount", "tokenizer", "nexttoken", "pagetoken", "nextpagetoken",
-            "continuationtoken",
-        },
-        key=len,
-        reverse=True,
-    )
-)  # fmt: skip
-_CREDENTIAL_COMPACT_RE = re.compile(
-    r"token|key|secret|pass|pwd|sig|credential|sessid|sessionid|jwt"
-)
-_NAME_SEGMENT_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
-# Short words that are a credential only as a whole segment ("sid", "otp"), and
-# ones that are only as the last segment ("card_pin", but not "pin_code_hint").
-_CREDENTIAL_NAME_SEGMENTS = frozenset({"sid", "otp", "bearer", "authorization"})
-_CREDENTIAL_LAST_SEGMENTS = frozenset({"pin", "auth"})
 # Free text has no field names, so only whole words count there. The letter
 # boundaries are case-sensitive so "accessToken" matches but "Secretary" and
 # "tokenizer" do not; long base64-like runs are skipped, since random data
@@ -881,45 +827,6 @@ _FORM_BODY_RE = re.compile(r"[^=&\s]{1,64}=[^&\s]*(?:&[^=&\s]{1,64}=[^&\s]*)*")
 # Deeper JSON than this is kept as a string: encoding it again recurses once
 # per level and overflows the stack on some Python versions.
 _MAX_JSON_DEPTH = 200
-# Longer field names are treated as values, not judged.
-_MAX_NAME_LENGTH = 256
-
-
-def _is_credential_name(name: str) -> bool:
-    """Whether a header, query, form or JSON field name looks like a credential."""
-    if len(name) > _MAX_NAME_LENGTH:
-        # A "name" this long is a value (a base64 blob posted as a form body,
-        # whose "+" the form parser has already turned into spaces), so it is
-        # not judged; the body's own text check still runs when no field is
-        # found.
-        return False
-    segments = [seg.lower() for seg in _NAME_SEGMENT_RE.findall(name)]
-    compact = "".join(segments)
-    # An ordinary word is cut out only where it lines up with the name's own
-    # segment boundaries: "sortKey" and "max_tokens" go quiet, but "common_key"
-    # (not "monkey"), "presignedUrl" (not "resign") and "login_by_password"
-    # (not "bypass") still count.
-    bounds = {0}
-    pos = 0
-    for seg in segments:
-        pos += len(seg)
-        bounds.add(pos)
-    masked = list(compact)
-    for word in _ORDINARY_WORDS:
-        start = compact.find(word)
-        while start != -1:
-            end = start + len(word)
-            if start in bounds and end in bounds:
-                masked[start:end] = "|" * len(word)
-            start = compact.find(word, start + 1)
-    if _CREDENTIAL_COMPACT_RE.search("".join(masked)):
-        return True
-    if any(seg in _CREDENTIAL_NAME_SEGMENTS for seg in segments):
-        return True
-    if any(a == "session" and b == "id" for a, b in zip(segments, segments[1:])):
-        return True
-    words = [seg for seg in segments if not seg.isdigit()]
-    return bool(words) and words[-1] in _CREDENTIAL_LAST_SEGMENTS
 
 
 def _text_mentions_credential(text: str) -> bool:
@@ -963,12 +870,7 @@ def _text_mentions_credential(text: str) -> bool:
 
 def _credential_headers(headers: dict[str, str]) -> list[str]:
     """Header names that look like they carry a credential."""
-    found = [
-        name
-        for name in headers
-        if name.lower() in _CREDENTIAL_HEADER_NAMES or _is_credential_name(name)
-    ]
-    return sorted(found, key=str.lower)
+    return sorted(filter(is_credential_name, headers), key=str.lower)
 
 
 def _display_name(name: str) -> str:
@@ -995,9 +897,9 @@ def _credential_form_fields(encoded: str) -> set[str]:
     found = {
         _display_name(name)
         for name, _ in parse_qsl(pairs, keep_blank_values=True)
-        if _is_credential_name(name)
+        if is_credential_name(name)
     }
-    if any("=" not in part and _is_credential_name(unquote_plus(part)) for part in parts):
+    if any("=" not in part and is_credential_name(unquote_plus(part)) for part in parts):
         found.add(_UNNAMED)
     return found
 
@@ -1062,7 +964,7 @@ def _credential_body_fields(entry: HarEntry) -> tuple[set[str], bool]:
             node = stack.pop()
             if isinstance(node, dict):
                 for key, value in node.items():
-                    if _is_credential_name(key):
+                    if is_credential_name(key):
                         names.add(_display_name(key))
                     stack.append(value)
             elif isinstance(node, list):
@@ -1079,7 +981,7 @@ def _credential_body_fields(entry: HarEntry) -> tuple[set[str], bool]:
             return fields, False
     elif "multipart/" in content_type:
         fields = {
-            _display_name(n) for n in _MULTIPART_NAME_RE.findall(body) if _is_credential_name(n)
+            _display_name(n) for n in _MULTIPART_NAME_RE.findall(body) if is_credential_name(n)
         }
         if fields:
             return fields, False
@@ -1160,12 +1062,6 @@ def _warn_on_credentials(
     )
 
 
-#: Header names whose removal usually means "this scenario will not authenticate".
-_CREDENTIAL_HEADERS = frozenset(
-    {"cookie", "authorization", "proxy-authorization", "x-api-key", "x-auth-token"}
-)
-
-
 def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -> None:
     """Say which request headers --preserve-headers left out, and why once.
 
@@ -1191,7 +1087,7 @@ def _warn_on_skipped_headers(entries: list[HarEntry], config: HarImportConfig) -
     # A skipped header that carries a session is worth a warning rather than an
     # info line: the generated scenario would replay unauthenticated, and nothing
     # in the file says so. Only names are ever printed.
-    carriers = sorted(name for name in dropped if name.lower() in _CREDENTIAL_HEADERS)
+    carriers = sorted(filter(is_credential_name, dropped))
     if carriers:
         logger.warning(
             "Skipped request header(s) that usually carry a session: %s. "

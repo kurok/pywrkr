@@ -434,8 +434,10 @@ This is the same for `https://`, `wss://` and `--http2`.
 1. The target, or a scenario step, is `https://` or `wss://`. A step whose address starts with
    `${...}` counts too.
 2. The run uses `-A`, `-C`, URL userinfo, or a header whose name suggests a credential. Such names
-   contain `auth`, `token`, `api-key`, `apikey`, `api_key`, `secret`, `cookie`, `session`,
-   `password`, `passwd`, `credential`, `csrf` or `signature`, or end in `-key` or `_key`.
+   contain `token`, `key`, `secret`, `pass`, `pwd`, `sig`, `credential`, `session`, `cookie`,
+   `csrf`, `xsrf` or `jwt`, or have `auth`, `authorization`, `authentication`, `bearer`, `sid` or
+   `otp` as a word. Common names without a secret, such as `Idempotency-Key`, `X-Cache-Key` or
+   `X-Author`, do not count. `har-import` uses the same rule for its warning.
 3. Verification is off.
 
 Turn verification on to fix it. For a lab target that you trust, use
