@@ -1,4 +1,4 @@
-"""What the charts of the HTML report say, compared with the terminal (#742)."""
+"""What the charts of the HTML report say, compared with the terminal (#742, #743)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,18 @@ import asyncio
 import io
 import re
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer as Server
 
 from pywrkr.config import BenchmarkConfig, WebSocketConfig, WorkerStats, WsStats
-from pywrkr.reporting import generate_gatling_html_report, print_results
+from pywrkr.reporting import (
+    format_duration,
+    generate_gatling_html_report,
+    print_latency_histogram,
+    print_results,
+)
+from pywrkr.svg_charts import bar_chart
 from pywrkr.websockets import run_websocket_benchmark
 from pywrkr.workers import run_benchmark
 
@@ -132,3 +139,81 @@ def test_websocket_steps_of_a_scenario_count_as_requests():
     ws = WsStats(connections_opened=5, latency_metric="step", primary_metric="steps")
     stats = WorkerStats(total_requests=20, status_codes={101: 5, 200: 15}, ws=ws)
     assert _status_chart(_report(stats)) == {"101": ("5", "25.0"), "200": ("15", "75.0")}
+
+
+_AXIS_LABEL = re.compile(r'<text x="([\d.]+)" y="262" text-anchor="middle"[^>]*>([^<]+)</text>')
+
+
+def _latency_chart(latencies: list[float]) -> tuple[list[tuple[float, str]], list[str]]:
+    """The axis labels with their position, and the tooltips."""
+    stats = WorkerStats(total_requests=len(latencies), latencies=latencies)
+    chart = re.findall(r"<svg.*?</svg>", _report(stats), re.S)[0]
+    tooltips = re.findall(r"<title>([^<]*) requests</title>", chart)
+    return [(float(x), text) for x, text in _AXIS_LABEL.findall(chart)], tooltips
+
+
+def _spread(low: float, high: float) -> list[float]:
+    return [low + (high - low) * i / 1999 for i in range(2000)]
+
+
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [
+        (81e-6, 5.43e-3),
+        (81e-6, 92e-6),
+        (2.001e-3, 2.002e-3),
+        (0.999, 1.004),
+        (12.0, 12.03),
+        (1.5, 60.0),
+    ],
+)
+def test_every_latency_bar_can_be_told_from_the_others(low, high):
+    labels, tooltips = _latency_chart(_spread(low, high))
+    texts = [text for _, text in labels]
+    assert len(tooltips) == 30
+    assert len(set(texts)) == len(texts) >= 5
+    ranges = [tooltip.rsplit(": ", 1)[0] for tooltip in tooltips]
+    edges = [tuple(text.split(" - ")) for text in ranges]
+    assert all(start != end for start, end in edges)
+    # Each bar begins where the one before it ends.
+    assert [end for _, end in edges[:-1]] == [start for start, _ in edges[1:]]
+    # No label runs into the next one (6.6 units for a character).
+    for (x, text), (following, _) in zip(labels, labels[1:]):
+        assert following - x > len(text) * 6.6
+
+
+def test_tooltip_ranges_are_those_of_the_terminal():
+    latencies = _spread(1.0, 1.02)[:500]  # 10 bars
+    _, tooltips = _latency_chart(latencies)
+    out = io.StringIO()
+    print_latency_histogram(latencies, buckets=10, file=out)
+    rows = re.findall(r"^ +(\S+) - +(\S+) \|.*\| +(\d+) ", out.getvalue(), re.M)
+    assert tooltips == [f"{start} - {end}: {count}" for start, end, count in rows]
+    assert len({start for start, _, _ in rows}) == 10
+
+
+@pytest.mark.parametrize(
+    ("value", "label", "tooltip"),
+    [(0.0001168, "0.117", "116.80us"), (0.005, "5.00", "5.00ms"), (2.5, "2500", "2.50s")],
+)
+def test_one_latency_value_has_a_precise_label(value, label, tooltip):
+    labels, tooltips = _latency_chart([value] * 20)
+    assert [text for _, text in labels] == [label]
+    assert tooltips == [f"{tooltip}: 20"]
+
+
+def test_latency_of_zero_or_a_rounding_error_apart():
+    labels, tooltips = _latency_chart([0.0] * 5)
+    assert ([text for _, text in labels], tooltips) == (["0"], ["0.00us: 5"])
+    labels, _ = _latency_chart([0.005, 0.005 + 1e-17])
+    assert all(len(text) <= 11 for _, text in labels)
+
+
+def test_format_duration_keeps_two_decimals_by_default():
+    assert format_duration(1.23456) == "1.23s"
+    assert format_duration(1.23456, 5.0) == "1.23s"
+    assert format_duration(1.23456, 0.002) == "1.2346s"
+
+
+def test_bar_chart_with_one_very_long_label():
+    assert "x" * 200 in bar_chart(["x" * 200, "y"], [1, 2])

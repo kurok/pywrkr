@@ -411,13 +411,23 @@ def format_bytes(n: float) -> str:
     return f"{n:.2f}TB"
 
 
-def format_duration(secs: float) -> str:
-    """Format seconds to human-readable duration string (us/ms/s)."""
+def _step_decimals(step: float) -> int:
+    """Decimals (at most 9) that show a tenth of *step*, so values one step apart differ."""
+    return min(9, max(0, 1 - math.floor(math.log10(step)))) if step > 0 else 0
+
+
+def format_duration(secs: float, step: float = 0.0) -> str:
+    """Format seconds to human-readable duration string (us/ms/s).
+
+    There are two decimals, or more where values *step* seconds apart need them.
+    """
     if secs < 0.001:
-        return f"{secs * 1_000_000:.2f}us"
-    if secs < 1:
-        return f"{secs * 1000:.2f}ms"
-    return f"{secs:.2f}s"
+        scale, unit = 1_000_000, "us"
+    elif secs < 1:
+        scale, unit = 1000, "ms"
+    else:
+        scale, unit = 1, "s"
+    return f"{secs * scale:.{max(2, _step_decimals(step * scale))}f}{unit}"
 
 
 def describe_session_mode(config: BenchmarkConfig) -> str:
@@ -552,7 +562,7 @@ def _print_histogram(summary: LatencySummary, buckets: int = 20, file: TextIO = 
         bar = "#" * bar_len
         pct = count / summary.count * 100
         print(
-            f"    {format_duration(lo):>10} - {format_duration(hi):>10} "
+            f"    {format_duration(lo, width):>10} - {format_duration(hi, width):>10} "
             f"| {bar:<{bar_max}} | {count:>6} ({pct:5.1f}%)",
             file=file,
         )
@@ -1594,6 +1604,7 @@ def generate_gatling_html_report(
 
     # -- Histogram buckets --
     hist_labels: list[str] = []
+    hist_ranges: list[str] = []
     hist_counts: list[int] = []
     hist_colors: list[str] = []
     summary = measured.latency
@@ -1603,11 +1614,18 @@ def generate_gatling_html_report(
         lo, step, hist_counts = histogram
         p50 = percentiles.get("p50", 0)
         p95 = percentiles.get("p95", 0)
+        # A single value has no width: three significant digits.
+        decimals = _step_decimals((step or lo / 10) * 1000)
         for i in range(len(hist_counts)):
             # Color by latency: green < p50, yellow < p95, red >= p95. A single
             # bar (every latency the same, step 0) is green.
             edge_s = lo + i * step
-            hist_labels.append(f"{edge_s * 1000:.0f}")
+            hist_labels.append(f"{edge_s * 1000:.{decimals}f}")
+            hist_ranges.append(
+                f"{format_duration(edge_s, step)} - {format_duration(edge_s + step, step)}"
+                if step
+                else format_duration(edge_s)
+            )
             if step == 0 or edge_s < p50:
                 hist_colors.append(COLOR_GREEN)
             elif edge_s < p95:
@@ -1684,6 +1702,7 @@ def generate_gatling_html_report(
             else "Count"
         ),
         unit=" requests",
+        tooltip_labels=hist_ranges,
         empty_text=(
             "Every request failed, so there is no response-time distribution."
             if all_failed
