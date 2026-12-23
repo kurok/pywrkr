@@ -10,10 +10,12 @@ import logging
 import math
 import os
 import re
+import socket
 import stat
 import statistics
 import sys
 import textwrap
+import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
@@ -2536,6 +2538,38 @@ def _refuse_otel_redirects(exporter: object) -> list[int]:
     return redirects
 
 
+#: How long a push waits for a collector that accepts no connection. The SDK would
+#: go on trying for its whole timeout (10 s), twice for each push.
+_OTEL_CONNECT_SECONDS = 3.0
+
+
+def _otel_unreachable(url: str) -> "str | None":
+    """Why no connection to the collector at *url* can be opened, or None.
+
+    Tries again until ``_OTEL_CONNECT_SECONDS`` are over, so that a collector that
+    is just starting is not given up. A URL that goes through a proxy is not
+    checked: only the proxy knows whether the collector is there.
+    """
+    parts = urlsplit(url)
+    if not parts.hostname:
+        return None
+    proxies = urllib.request.getproxies()
+    if proxies.keys() & {parts.scheme, "all"} and not urllib.request.proxy_bypass(parts.hostname):
+        return None
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    deadline = time.monotonic() + _OTEL_CONNECT_SECONDS
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            socket.create_connection((parts.hostname, port), timeout=max(left, 0.1)).close()
+            return None
+        except OSError as exc:
+            if time.monotonic() + 0.25 >= deadline:
+                reason = "timed out" if isinstance(exc, TimeoutError) else exc.strerror or str(exc)
+                return f"cannot connect to the collector: {reason}"
+        time.sleep(0.25)
+
+
 def export_to_otel(
     results: dict,
     endpoint: str,
@@ -2578,7 +2612,17 @@ def export_to_otel(
         outcomes: list[object] = []
         deliver = exporter.export
 
+        unreachable: list[str] = []
+
         def recording_export(*args: object, **kwargs: object) -> object:
+            # shutdown() sends the same values once more. After a failed push
+            # that is only a second wait.
+            if any(outcome is not MetricExportResult.SUCCESS for outcome in outcomes):
+                return MetricExportResult.FAILURE
+            if reason := _otel_unreachable(signal_endpoint):
+                unreachable.append(reason)
+                outcomes.append(MetricExportResult.FAILURE)
+                return MetricExportResult.FAILURE
             # The SDK's reader logs and swallows an exception from export(), so
             # record it here or a raising exporter would read as success.
             try:
@@ -2631,6 +2675,15 @@ def export_to_otel(
         )
         if error_sink is not None:
             error_sink.append(reason)
+        return False
+    if unreachable:
+        _logger.error(
+            "OTel export failed (endpoint=%s): %s",
+            safe_text(loggable_url(signal_endpoint)),
+            unreachable[0],
+        )
+        if error_sink is not None:
+            error_sink.append(unreachable[0])
         return False
     if not outcomes:
         _logger.error(

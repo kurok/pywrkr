@@ -63,6 +63,9 @@ has no path. A URL with a path is used as given.
 - The instrumentation scope is `pywrkr`.
 - Each push uses a new meter provider, so the start time of the series changes on every push.
 - A push normally reaches the collector twice with the same values (a flush, then a shutdown).
+- When no connection to the collector can be opened, a push gives up after about 3 seconds. A
+  collector that accepts the connection but does not answer holds it for up to 10 seconds, or for
+  `OTEL_EXPORTER_OTLP_TIMEOUT`. The run waits for its last pushes before it ends.
 
 The exporter reads the standard `OTEL_EXPORTER_OTLP_*` environment variables, for example
 `OTEL_EXPORTER_OTLP_HEADERS` for an API key.

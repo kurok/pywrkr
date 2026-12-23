@@ -3595,6 +3595,7 @@ class TestOtelExport(unittest.TestCase):
             patch("pywrkr.reporting.MeterProvider", Provider, create=True),
             patch("pywrkr.reporting.Resource", MagicMock(), create=True),
             patch("pywrkr.reporting.MetricExportResult", result_enum, create=True),
+            patch("pywrkr.reporting._otel_unreachable", return_value=None),  # "c" is no host
         ]
         for p in patches:
             p.start()
@@ -3628,6 +3629,27 @@ class TestOtelExport(unittest.TestCase):
             ok = pywrkr.export_to_otel(self._make_results(), "http://c:4318", {})
         self.assertFalse(ok)
         self.assertTrue(any("no metric batch" in line for line in cm.output))
+
+    def test_export_result_nothing_is_sent_after_a_failure(self):
+        """shutdown() exports the same values again; that was only a second wait (#853)."""
+        exporter_cls = self._fake_sdk([False, True])
+        send = exporter_cls.return_value.export
+        with self.assertLogs("pywrkr.reporting", level="ERROR"):
+            ok = pywrkr.export_to_otel(self._make_results(), "http://c:4318", {})
+        self.assertFalse(ok)
+        self.assertEqual(send.call_count, 1)
+
+    def test_export_result_an_unreachable_collector_is_failure(self):
+        exporter_cls = self._fake_sdk([True, True])
+        send = exporter_cls.return_value.export
+        errors: list[str] = []
+        with patch("pywrkr.reporting._otel_unreachable", return_value="nobody there") as check:
+            with self.assertLogs("pywrkr.reporting", level="ERROR") as cm:
+                ok = pywrkr.export_to_otel(self._make_results(), "http://c:4318", {}, errors)
+        self.assertFalse(ok)
+        self.assertEqual(errors, ["nobody there"])
+        self.assertEqual((check.call_count, send.call_count), (1, 0))
+        self.assertIn("endpoint=http://c:4318/v1/metrics", cm.output[0])
 
     def test_export_result_a_malformed_endpoint_is_failure_not_a_crash(self):
         self._fake_sdk([True])

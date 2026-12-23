@@ -514,6 +514,8 @@ def test_otel_export_failure_logs_never_contain_the_secrets(caplog, monkeypatch)
     # A short exporter timeout keeps the SDK's retries (and its "Transient error"
     # warnings, which this test checks) but brings the test from ~20 s to ~1 s.
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "1")
+    # Let the SDK meet the closed port itself, although pywrkr would stop before it.
+    monkeypatch.setattr("pywrkr.reporting._otel_unreachable", lambda url: None)
 
     from pywrkr.reporting import export_to_otel
 
@@ -564,6 +566,7 @@ class TestOtelTracebackRedaction:
 
         self_url = self.SECRET_URL
         monkeypatch.setattr(OTLPMetricExporter, "export", boom)
+        monkeypatch.setattr("pywrkr.reporting._otel_unreachable", lambda url: None)
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
         root = logging.getLogger()
