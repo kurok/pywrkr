@@ -128,9 +128,10 @@ pywrkr har-import examples/sample-recording.har -o examples/har-import-scenario.
 # Convert HAR to URL file for --url-file mode:
 pywrkr har-import examples/sample-recording.har --format url-file -o examples/har-import-urls.txt
 
-# Include static assets and add status assertions:
-pywrkr har-import examples/sample-recording.har --include-static --assert-status \
-    -o examples/har-import-scenario-with-assertions.json
+# Include static assets and add status assertions. A scenario has one host, and the
+# recording also has a file from cdn.example.com, so --domain is needed:
+pywrkr har-import examples/sample-recording.har --include-static --domain api.example.com \
+    --assert-status -o examples/har-import-scenario-with-assertions.json
 
 # Then run the generated scenario:
 pywrkr --scenario examples/har-import-scenario.json -u 50 -c 50 -d 30 https://api.example.com
@@ -140,10 +141,12 @@ pywrkr --scenario examples/har-import-scenario.json -u 50 -c 50 -d 30 https://ap
 - [`sample-recording.har`](sample-recording.har) — sample HAR file with GET, POST, PUT, DELETE requests plus static assets
 
 **Output files:**
-- [`har-import-scenario.json`](har-import-scenario.json) — generated scenario (API requests only, with think times).
-  A new import names the steps `Step 1: GET /users` and so on
+- [`har-import-scenario.json`](har-import-scenario.json) — generated scenario (API requests only, with think times)
 - [`har-import-urls.txt`](har-import-urls.txt) — generated URL file
-- [`har-import-scenario-with-assertions.json`](har-import-scenario-with-assertions.json) — scenario with static assets and status assertions
+- [`har-import-scenario-with-assertions.json`](har-import-scenario-with-assertions.json) — generated scenario with the static asset of the same host and status assertions
+
+[`scenario-assertions.json`](scenario-assertions.json) is written by hand. It is the same flow with the
+other [assertions](../docs/scenarios.md#assertions): body text and JSON, headers and latency.
 
 ### 8. Scripted Scenario with Correlation
 
@@ -225,6 +228,11 @@ pywrkr https://api.example.com --scenario examples/scenario-websocket.json \
 ```
 
 ### OpenAPI Import
+
+```bash
+pywrkr openapi-import examples/openapi-widget-api.json --method GET --method POST \
+    --exclude flush --assert-status -o examples/openapi-import-scenario.json
+```
 
 [`openapi-import-scenario.json`](openapi-import-scenario.json) is generated from
 [`openapi-widget-api.json`](openapi-widget-api.json). Read
