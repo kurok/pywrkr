@@ -67,7 +67,9 @@ Aliases: `mean_latency` is `avg_latency`, `p50_latency` is `p50`, `requests_per_
 ### Operators
 
 `<`, `<=`, `>`, `>=` and `==`. `==` works only on `total_requests`, `total_errors`, `total_bytes`
-and `error_rate`. It allows a difference of 1e-9, so 7 errors in 25 requests equals `28%`.
+and `error_rate`. It compares the exact value, so use it only for a rate that has a short decimal
+form, such as `0%` or `28%` (7 errors in 25 requests). One error in 3 requests does not equal
+`33.3333333333%`.
 
 ### Units
 
@@ -403,7 +405,8 @@ Read these lines or use `--strict-config`.
 
 Endpoints that did not run because of an interrupt are listed as `NOT RUN`, and the exit code is
 `130`. Each endpoint's `exit_code` in `--json` includes the gate's verdict. `--save-baseline` writes
-nothing when the run was interrupted or any endpoint failed.
+nothing when the run was interrupted, any endpoint failed or an output file could not be written. See
+[When the save is skipped](#when-the-save-is-skipped).
 
 ## GitHub Action
 

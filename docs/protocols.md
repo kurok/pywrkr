@@ -258,7 +258,8 @@ stays the only error.
 A scenario can mix HTTP steps and `ws:` steps. See [scenarios.md](scenarios.md) for the syntax. A
 redirected handshake in a step fails, unless `--follow-redirects` is set. A failed handshake in a step
 is one error, listed under both `ws_handshake_302` and `WSHandshake 302` (for a `302`). Other
-step errors include `WSTimeout` and `WsExpect: no message containing '...'`.
+step errors include `WSTimeout`, `WsExpect: no message containing '...'` and `ws_closed_by_peer`, when
+the server closes the socket during `hold` or before the expected message.
 
 Socket.IO, SockJS, gRPC and server-sent events are not supported.
 
