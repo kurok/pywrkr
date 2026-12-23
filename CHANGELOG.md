@@ -123,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** a plain `-c` run keeps the server's cookies when the target is an IP address, as it already did for a host name, with `-u` and with `--http2`. Before, every request to `http://127.0.0.1/` started a new session; `--no-session-cookies` gives the old behaviour. (#733)
 - The documentation now describes the current behaviour in four places: `==` in a threshold compares the exact value, `-l` in a scenario compares each step with itself, a scenario `ws:` step can fail with `ws_closed_by_peer`, and a `--url-file` baseline is not saved when an output file cannot be written. (#745)
 - `har-import --assert-status` no longer asserts a recorded 304 or 206 when the request header that leads to it (`If-None-Match`, `If-Modified-Since` or `Range`) is not in the generated scenario, and one warning names these steps. (#738)
+- **Behaviour change:** a method or a header name that HTTP cannot send (`-m 'GE T'`, `-H 'a b: x'`, `PYWRKR_HEADERS`, scenario steps, the Python API) and a negative `--ws-reconnect-delay` are refused before the run with exit code 64, instead of failing request by request. `-m get` is now the same as `-m GET` with `--autofind` and a `ws://` target. (#729)
 
 ### Security
 

@@ -97,7 +97,7 @@ It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every 
 
 | Option | Default | Allowed values and notes |
 |---|---|---|
-| `-m`, `--method` | `GET` | HTTP method, upper-cased |
+| `-m`, `--method` | `GET` | HTTP method, one word, upper-cased |
 | `-H`, `--header` | none | `'Name: Value'`, repeatable. `@FILE` reads one header per line. See [Credentials](#credentials) |
 | `-b`, `--body` | none | Request body string |
 | `-p`, `--post-file` | none | File with the request body. Wins over `-b` |
@@ -233,7 +233,7 @@ These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.m
 | `--ws-max-message-size` | `4194304` | Bytes, > 0 |
 | `--ws-close-timeout` | `5.0` | Seconds, > 0 |
 | `--ws-reconnect` | off | Reopen a socket that the server closed |
-| `--ws-reconnect-delay` | `1.0` | Seconds to wait before every reconnect |
+| `--ws-reconnect-delay` | `1.0` | Seconds to wait before every reconnect, >= 0. `0` reconnects at once |
 
 A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-l`, `-R`, `--http2`,
 `--latency-breakdown`, `--rate`, `--rate-ramp`, `--traffic-profile`, `--scenario`, `--autofind`,
@@ -404,6 +404,7 @@ Rules for files and variables:
 - pywrkr warns when a credential file is readable by group or others.
 - An empty variable counts as unset.
 - Headers and cookies may not contain CR, LF or NUL.
+- A header name may hold ASCII letters, digits and ``!#$%&'*+-.^_`|~``, but no space.
 - Error messages name the source and the line, never the value.
 
 The command line reads these variables. The [library API](python-api.md) does not.

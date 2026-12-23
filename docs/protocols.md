@@ -145,7 +145,7 @@ pywrkr wss://ws.example.com/feed -c 1000 -d 300 --ramp-up 30
 | `--ws-max-message-size BYTES` | `4194304` | Largest accepted message. A larger one is a `ws_transport_error`. Must be `> 0`. |
 | `--ws-close-timeout SECONDS` | `5.0` | How long to wait for the server's close frame. Must be `> 0`. |
 | `--ws-reconnect` | off | Open a new socket when one ends. |
-| `--ws-reconnect-delay SECONDS` | `1.0` | Pause before every reconnect, after a closed socket and after a failed handshake. |
+| `--ws-reconnect-delay SECONDS` | `1.0` | Pause before every reconnect, after a closed socket and after a failed handshake. 0 or more. |
 
 Without `--ws-reconnect`, a closed socket is not replaced. When no socket is left, the run ends
 before `-d`.

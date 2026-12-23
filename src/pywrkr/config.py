@@ -247,6 +247,32 @@ def check_verbosity(value: object) -> None:
         raise ValueError(f"--verbosity (-v) must be between 0 and 4, got {value!r}")
 
 
+#: What HTTP calls a token: the only text that a method or a header name can be.
+_HTTP_TOKEN_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def check_method(method: object, where: str) -> None:
+    """Raise ValueError unless *method* can be sent as an HTTP method."""
+    if not isinstance(method, str) or not _HTTP_TOKEN_RE.fullmatch(method):
+        raise ValueError(f"{where} must be one word such as GET, got {method!r}")
+
+
+def check_header(name: str, value: str, where: str) -> None:
+    """Refuse a header that would make every request fail.
+
+    Raises:
+        ValueError: The name is not an HTTP token, or the value holds CR, LF or
+            NUL. The message quotes neither, because they may carry a token.
+    """
+    if any(c in name or c in value for c in "\r\n\0"):
+        raise ValueError(f"{where}: names and values may not contain CR, LF or NUL")
+    if not _HTTP_TOKEN_RE.fullmatch(name):
+        raise ValueError(
+            f"{where}: a header name must be ASCII letters, digits or any of "
+            "!#$%&'*+-.^_`|~, without spaces"
+        )
+
+
 def check_url_chars(url: object, context: str = "") -> None:
     """Refuse a URL that holds whitespace or a control character.
 
@@ -405,7 +431,8 @@ def check_scenario(
             not start with ``/``, ``?`` or ``#`` (it would change the target
             host). Also: a ``think_time``, ``hold`` or ``max_latency`` that is
             not a finite number >= 0, a name that is not a string, a body that
-            JSON cannot hold, assertions on a ``ws`` step, ``send``,
+            JSON cannot hold, a method or header that HTTP cannot send,
+            assertions on a ``ws`` step, ``send``,
             ``expect_message_contains`` or ``hold`` on an HTTP step, or a
             placeholder that can never be filled (see
             :func:`validate_scenario_templates`).
@@ -448,6 +475,7 @@ def check_scenario(
             elif not step.path.startswith("${"):
                 check_url_scheme(step.path, where, WS_SCHEMES)
         else:
+            check_method(step.method, f"Scenario step {i}{context} 'method'")
             if "${" not in step.path:
                 check_url_chars(step.path, f" in scenario step {i} path{context}")
             # A path that starts with ${ is only known once rendered; the rest
@@ -1860,6 +1888,12 @@ def _validate_step_templates(
         for header_name, header_value in step.headers.items():
             if not isinstance(header_name, str) or not isinstance(header_value, str):
                 raise ValueError(f"{where}: 'headers' names and values must be strings")
+            # Text with a placeholder is only known once rendered.
+            check_header(
+                "x" if "${" in header_name else header_name,
+                "" if "${" in header_value else header_value,
+                f"{where}: 'headers'",
+            )
             check(header_name, where)
             check(header_value, where)
         walk(step.body, where)
