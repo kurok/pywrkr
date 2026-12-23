@@ -45,7 +45,6 @@ async def _drive(statuses, stats, assertions=None):
             config.url,
             {},
             None,
-            False,
             1,
             stats,
             config,

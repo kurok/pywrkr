@@ -36,7 +36,6 @@ __all__ = [
     "StepResult",
     "ScenarioStep",
     "Scenario",
-    "load_scenario",
     "parse_data_spec",
     "parse_extract_spec",
     "validate_scenario_templates",

@@ -664,7 +664,19 @@ def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
 
 
 def find_header(headers: Mapping[str, str], name: str) -> "str | None":
-    """The first header called *name*, ignoring case: *headers* can be a plain dict."""
+    """One header's value, whatever the case of its name (HTTP names are case-insensitive).
+
+    aiohttp hands over a case-insensitive mapping; the httpx backend copies its
+    headers into a plain dict whose keys are lower-case (and HTTP/2 mandates
+    lower-case). A plain ``.get("Content-Encoding")`` therefore misses every
+    HTTP/2 response, so callers go through here (#450).
+    """
+    if not isinstance(headers, dict):
+        # aiohttp's mapping ignores the case itself. Not for a dict with two
+        # spellings of the name: the first one counts, not the exact one.
+        value = headers.get(name)
+        if value is not None:
+            return value
     wanted = name.lower()
     return next((v for k, v in headers.items() if k.lower() == wanted), None)
 

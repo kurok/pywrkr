@@ -291,7 +291,6 @@ def test_v4_line_is_redacted_without_filter():
                 "http://127.0.0.1:1/p?token=hunter2",
                 {},
                 None,
-                True,
                 5.0,
                 WorkerStats(),
                 config,

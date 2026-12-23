@@ -169,7 +169,7 @@ class TestStepBudget(WsStepServerCase):
         self.assertEqual(stats.ws.connections_opened, 1)
 
     async def test_message_that_the_peer_does_not_read_is_an_error(self):
-        with patch("pywrkr.websockets.DEFAULT_CLOSE_TIMEOUT", 0.1):
+        with patch("pywrkr.websockets.DEFAULT_WS_CLOSE_TIMEOUT", 0.1):
             stats, _ = await self.run_steps(
                 self.step("deaf", send="x" * 16_000_000), num_requests=2, timeout_sec=1.5
             )

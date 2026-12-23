@@ -675,35 +675,6 @@ class TestBenchmarkConfig(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Unit tests for parse_header
-# ---------------------------------------------------------------------------
-
-
-class TestParseHeader(unittest.TestCase):
-    def test_valid(self):
-        from pywrkr.main import parse_header
-
-        name, value = parse_header("Content-Type: application/json")
-        self.assertEqual(name, "Content-Type")
-        self.assertEqual(value, "application/json")
-
-    def test_value_with_colon(self):
-        from pywrkr.main import parse_header
-
-        name, value = parse_header("X-Custom: val:with:colons")
-        self.assertEqual(name, "X-Custom")
-        self.assertEqual(value, "val:with:colons")
-
-    def test_invalid(self):
-        import argparse
-
-        from pywrkr.main import parse_header
-
-        with self.assertRaises(argparse.ArgumentTypeError):
-            parse_header("no-colon-here")
-
-
-# ---------------------------------------------------------------------------
 # Unit tests for WorkerStats merging
 # ---------------------------------------------------------------------------
 

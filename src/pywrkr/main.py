@@ -47,9 +47,16 @@ from pywrkr.compare import (
     render_report,
 )
 from pywrkr.config import (
+    DEFAULT_AUTOFIND_MAX_ERROR_RATE,
+    DEFAULT_AUTOFIND_MAX_P95,
+    DEFAULT_AUTOFIND_MAX_USERS,
+    DEFAULT_AUTOFIND_START_USERS,
+    DEFAULT_AUTOFIND_STEP_DURATION,
+    DEFAULT_AUTOFIND_STEP_MULTIPLIER,
     DEFAULT_CONNECTIONS,
     DEFAULT_DURATION,
     DEFAULT_MASTER_PORT,
+    DEFAULT_THINK_TIME_JITTER,
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
     DEFAULT_WS_CLOSE_TIMEOUT,
@@ -156,14 +163,6 @@ def _header_check(s: str) -> tuple[str, str]:
     name, value = name.strip(), value.strip()
     check_header(name, value, "Invalid header")
     return name, value
-
-
-def parse_header(s: str) -> tuple[str, str]:
-    """Parse a 'Name: Value' header string into a (name, value) tuple."""
-    try:
-        return _header_check(s)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _check_cookie(value: str, where: str) -> None:
@@ -647,8 +646,9 @@ def _add_user_simulation_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--think-jitter",
         type=_finite_float,
-        default=0.5,
-        help="Think time jitter factor 0-1 (default: 0.5, e.g. 1s +/-50%%)",
+        default=DEFAULT_THINK_TIME_JITTER,
+        help="Think time jitter factor 0-1 "
+        f"(default: {DEFAULT_THINK_TIME_JITTER}, e.g. 1s +/-50%%)",
     )
 
 
@@ -726,38 +726,42 @@ def _add_autofind_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--max-error-rate",
         type=_finite_float,
-        default=1.0,
-        help="Autofind: stop when error rate exceeds this percent (default: 1.0)",
+        default=DEFAULT_AUTOFIND_MAX_ERROR_RATE,
+        help="Autofind: stop when error rate exceeds this percent "
+        f"(default: {DEFAULT_AUTOFIND_MAX_ERROR_RATE})",
     )
     parser.add_argument(
         "--max-p95",
         type=_finite_float,
-        default=5.0,
-        help="Autofind: stop when p95 latency exceeds this in seconds (default: 5.0)",
+        default=DEFAULT_AUTOFIND_MAX_P95,
+        help="Autofind: stop when p95 latency exceeds this in seconds "
+        f"(default: {DEFAULT_AUTOFIND_MAX_P95})",
     )
     parser.add_argument(
         "--step-duration",
         type=_finite_float,
-        default=30.0,
-        help="Autofind: duration of each step test in seconds (default: 30)",
+        default=DEFAULT_AUTOFIND_STEP_DURATION,
+        help="Autofind: duration of each step test in seconds "
+        f"(default: {DEFAULT_AUTOFIND_STEP_DURATION:g})",
     )
     parser.add_argument(
         "--start-users",
         type=int,
-        default=10,
-        help="Autofind: starting number of users (default: 10)",
+        default=DEFAULT_AUTOFIND_START_USERS,
+        help=f"Autofind: starting number of users (default: {DEFAULT_AUTOFIND_START_USERS})",
     )
     parser.add_argument(
         "--max-users",
         type=int,
-        default=10000,
-        help="Autofind: maximum users to try (default: 10000)",
+        default=DEFAULT_AUTOFIND_MAX_USERS,
+        help=f"Autofind: maximum users to try (default: {DEFAULT_AUTOFIND_MAX_USERS})",
     )
     parser.add_argument(
         "--step-multiplier",
         type=_finite_float,
-        default=2.0,
-        help="Autofind: multiply users by this each step (default: 2.0)",
+        default=DEFAULT_AUTOFIND_STEP_MULTIPLIER,
+        help="Autofind: multiply users by this each step "
+        f"(default: {DEFAULT_AUTOFIND_STEP_MULTIPLIER})",
     )
 
 
@@ -1868,7 +1872,6 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
     """
     sources: list[str] = []
     args.credential_cli_headers = bool(args.headers)
-    args.credential_cli_cookies = bool(args.cookies)
 
     basic = os.environ.get("PYWRKR_BASIC_AUTH", "")
     if basic.strip() and args.basic_auth is None:
@@ -2580,15 +2583,6 @@ def _parse_and_validate_args(
 
     _run_check(parser, check_step_thresholds, config)
     _validate_rate_and_traffic(parser, args, config)
-
-    # Scenario mode defaults to 10s if no duration/count is specified
-    if (
-        config.scenario
-        and config.users is None
-        and config.duration is None
-        and config.num_requests is None
-    ):
-        config.duration = 10.0
 
     if config.scenario is not None and config.scenario.data:
         # Checked here rather than at scenario load: capacity depends on the

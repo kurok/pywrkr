@@ -112,21 +112,29 @@ class TestConsole(unittest.TestCase):
         self.assertNotIn("Body Encoding:", self._print(stats))
 
 
-class TestHeaderValue(unittest.TestCase):
+class TestFindHeader(unittest.TestCase):
     def test_plain_dict_with_lower_case_keys(self):
         """What the httpx backend hands over, and what HTTP/2 mandates."""
-        from pywrkr.backends import header_value
+        from pywrkr.templating import find_header
 
-        self.assertEqual(header_value({"content-encoding": "gzip"}, "Content-Encoding"), "gzip")
-        self.assertEqual(header_value({"Content-Length": "5"}, "content-length"), "5")
-        self.assertIsNone(header_value({"x": "1"}, "Content-Length"))
+        self.assertEqual(find_header({"content-encoding": "gzip"}, "Content-Encoding"), "gzip")
+        self.assertEqual(find_header({"Content-Length": "5"}, "content-length"), "5")
+        self.assertIsNone(find_header({"x": "1"}, "Content-Length"))
 
     def test_case_insensitive_mapping(self):
         from multidict import CIMultiDict
 
-        from pywrkr.backends import header_value
+        from pywrkr.templating import find_header
 
-        self.assertEqual(header_value(CIMultiDict({"content-length": "7"}), "Content-Length"), "7")
+        self.assertEqual(find_header(CIMultiDict({"content-length": "7"}), "Content-Length"), "7")
+
+    def test_other_mapping_types(self):
+        """Python callers may pass any mapping to apply_extractors()."""
+        from types import MappingProxyType
+
+        from pywrkr.templating import find_header
+
+        self.assertEqual(find_header(MappingProxyType({"x-id": "7"}), "X-Id"), "7")
 
 
 class TestHtmlRows(unittest.TestCase):

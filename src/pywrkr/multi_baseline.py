@@ -161,7 +161,6 @@ class EndpointComparison:
     #: This endpoint's own gate code: 3 for a regression, 1 for a config
     #: mismatch under ``--strict-config``, else 0.
     exit_code: int = 0
-    interrupted: bool = False
 
 
 @dataclass
@@ -242,7 +241,7 @@ def compare_multi_results(
         report.label = f"#{index} {key}" + (" (interrupted, partial)" if interrupted else "")
         gate = report.exit_code
         method, url = _split_key(key)
-        result.endpoints.append(EndpointComparison(index, method, url, report, gate, interrupted))
+        result.endpoints.append(EndpointComparison(index, method, url, report, gate))
         codes[index - 1] = gate
 
     result.not_run = [(i, k) for i, k in enumerate(entry_keys, 1) if i > len(current)]

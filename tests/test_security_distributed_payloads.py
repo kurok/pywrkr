@@ -205,9 +205,9 @@ class TestMasterExporterIsolation(unittest.IsolatedAsyncioTestCase):
         exporter = self.make()
         with patch.object(_MasterExporter, "_export", side_effect=OverflowError("boom")):
             await exporter.start()
-            with self.assertLogs("pywrkr", level="WARNING"):
+            with self.assertLogs("pywrkr", level="WARNING") as logs:
                 await exporter.aclose(1.0)
-        self.assertGreaterEqual(exporter.failed, 1)
+        self.assertIn("streaming export interval failed", logs.output[-1])
 
     async def test_failed_export_does_not_end_the_loop(self):
         exporter = self.make()
@@ -223,7 +223,7 @@ class TestMasterExporterIsolation(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("pywrkr", level="WARNING"):
                 await exporter.aclose(1.0)
         self.assertGreaterEqual(len([c for c in calls if not c]), 2)
-        self.assertGreaterEqual(exporter.failed, 3)
+        self.assertTrue(calls[-1])
 
 
 def _good_stats() -> WorkerStats:
