@@ -184,3 +184,36 @@ def test_every_option_that_a_rule_names_has_a_flag():
     for field, flag in _FLAGS.items():
         assert flag.split(" (")[0] in known, field
         assert field in pywrkr.Config.__dataclass_fields__
+
+
+def _run_config(**options):
+    """The config that a run of ``Config(**options)`` starts with."""
+    engine = AsyncMock(side_effect=InterruptedError)
+    with patch.object(pywrkr.api, "run_benchmark", engine), pytest.raises(InterruptedError):
+        pywrkr.run(pywrkr.Config(url=URL, **options))
+    return engine.call_args.args[0]
+
+
+def test_threshold_strings_in_a_config_are_parsed():
+    """They used to end the whole run in an AttributeError (#702)."""
+    parsed = pywrkr.parse_threshold("rps > 5")
+    given = ["p95 < 1s", parsed]
+    thresholds = _run_config(thresholds=given).thresholds
+    assert thresholds == [pywrkr.parse_threshold("p95 < 1s"), parsed]
+    assert given == ["p95 < 1s", parsed], "the caller's list was changed"
+
+
+@pytest.mark.parametrize(
+    ("thresholds", "error", "message"),
+    [
+        (["p95 is low"], ValueError, "p95 is low"),
+        (["step:home p95 < 1s"], ValueError, "needs scenario"),
+        ("p95 < 1s", TypeError, "must be a list"),
+        ([5], TypeError, "a string or a Threshold, got 5"),
+    ],
+)
+def test_bad_thresholds_are_refused_before_the_run(thresholds, error, message):
+    config = pywrkr.Config(url=URL, thresholds=thresholds)
+    for call in (lambda: pywrkr.run(config), lambda: pywrkr.run(URL, thresholds=thresholds)):
+        with pytest.raises(error, match=message):
+            call()
