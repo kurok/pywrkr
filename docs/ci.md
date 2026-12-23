@@ -424,7 +424,15 @@ report with `pywrkr summary`, writes the job summary and can comment on the pull
 - run: echo "p95 was ${{ steps.perf.outputs.p95 }}s at ${{ steps.perf.outputs.rps }} req/s"
 ```
 
-The baseline file must exist: `summary` rejects a missing one (verdict `usage-error`).
+The baseline file must exist: `summary` rejects a missing one (verdict `usage-error`). `fail-on` rules
+with an empty `baseline` are rejected in the same way. If an earlier step finds the baseline and there
+may be none yet, leave out the rules too:
+
+```yaml
+    baseline: ${{ steps.find.outputs.path }}
+    fail-on: ${{ steps.find.outputs.path != '' && 'p95 > +10%' || '' }}
+```
+
 `comment-pr` needs the permission `pull-requests: write`.
 
 ### Inputs
@@ -435,7 +443,7 @@ The baseline file must exist: `summary` rejects a missing one (verdict `usage-er
 | `args` | `""` | Other pywrkr options, for example `-c 50 -d 30 --rate 200`. Split with shell-like quoting, never run by a shell |
 | `thresholds` | `""` | Thresholds, one per line |
 | `baseline` | `""` | Results file or glob to compare with. It must not name or match a file that this run writes |
-| `fail-on` | `""` | Regression rules, one per line. Used only with `baseline` |
+| `fail-on` | `""` | Regression rules, one per line. Needs `baseline` |
 | `save-baseline` | `""` | Also write this run's results here. Skipped under the [save rules](#when-the-save-is-skipped) |
 | `version` | `latest` | pywrkr version to install (for example `6.0.0`), `latest`, or `local` for the checked-out tree |
 | `comment-pr` | `false` | Post or update the report on the pull request |
