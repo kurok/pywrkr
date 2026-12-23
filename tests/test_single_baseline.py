@@ -1090,3 +1090,51 @@ def test_docs_move_recipe_removes_the_stale_file_first():
     for line in docs.splitlines():
         if "&& mv " in line:
             assert "rm -f new.json" in docs[: docs.index(line)]
+
+
+# ---------------------------------------------------------------------------
+# #744: the saved baseline is the --json document
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_baseline_and_json_hold_the_same_document(mode, target, tmp_path):
+    """Only the verdicts of --threshold are left out, as docs/output.md says."""
+    save, out_json = tmp_path / "saved.json", tmp_path / "out.json"
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, code = _mode_run(
+            mode,
+            target,
+            save,
+            json_output=str(out_json),
+            thresholds=[parse_threshold("error_rate < 100%")],
+            prom_remote_write=closed_port_url(),
+            export_interval=0.2,
+            tags={"env": "ci"},
+        )
+    assert code == exit_codes.EXIT_EXPORT_FAILED
+    document, saved = json.loads(out_json.read_text()), json.loads(save.read_text())
+    verdicts = document.pop("thresholds")
+    assert [v["passed"] for v in verdicts] == [True]
+    assert [e["phase"] for e in saved["export_errors"]].count("final") == 1
+    assert saved == document
+
+
+def test_summary_of_a_baseline_reports_the_failed_export(target, tmp_path):
+    save = tmp_path / "saved.json"
+    export = ["--prom-remote-write", closed_port_url()]
+    done = cli(target.base + "/", "-n", "4", "-c", "1", "--save-baseline", str(save), *export)
+    assert done.returncode == exit_codes.EXIT_EXPORT_FAILED, done
+    done = cli("summary", str(save))
+    assert done.returncode == exit_codes.EXIT_EXPORT_FAILED, done
+    assert "Export failed" in done.stdout
+
+
+def test_baseline_with_a_failed_export_can_be_compared(target, tmp_path):
+    save = tmp_path / "saved.json"
+    run_http(http_config(target.base + "/", save, prom_remote_write=closed_port_url()))
+    assert json.loads(save.read_text())["export_errors"]
+    _, code = run_http(
+        http_config(target.base + "/", tmp_path / "new.json", baseline=str(save), fail_on=[])
+    )
+    assert code == exit_codes.EXIT_OK
