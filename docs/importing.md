@@ -169,7 +169,8 @@ To add write operations, name all the methods you want: `--method GET --method P
 pywrkr does not invent data such as ids.
 
 - A schema value comes from `example`, then `examples[0]`, `default`, the first `enum` value or
-  `const`. A parameter's or request body's own `example` wins. For `allOf`, `anyOf` and `oneOf`,
+  `const`. A parameter's or request body's own `example` wins, then the first entry with a `value` in
+  its `examples`. For `allOf`, `anyOf` and `oneOf`,
   only the first option is read.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
 - An optional parameter with no such value is left out. Cookie parameters are not written.

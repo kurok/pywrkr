@@ -929,6 +929,27 @@ def openapi_to_scenario(
     )
 
 
+def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
+    """The first usable value in the ``examples`` map of a parameter or media type.
+
+    An entry without a ``value`` (an ``externalValue``, for example) and a ``$ref``
+    that does not resolve count as not given. So does a null that *schema* does
+    not allow. The flag says whether there is a value.
+    """
+    examples = holder.get("examples")
+    if not isinstance(examples, dict):
+        return None, False
+    for entry in examples.values():
+        with suppress(SpecError):
+            entry = _resolve(entry, spec)
+            if not isinstance(entry, dict) or "value" not in entry:
+                continue
+            value = entry["value"]
+            if value is not None or _schema_allows(schema, "null", spec):
+                return value, True
+    return None, False
+
+
 def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
     """The body example to send, and whether the spec gave it exactly."""
     if not isinstance(operation.body, dict):
@@ -938,7 +959,8 @@ def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
     example = operation.body.get("example")
     if example is not None or ("example" in operation.body and nullable):
         return example, True
-    return _schema_value(schema, spec)
+    value, given = _named_example(operation.body, schema, spec)
+    return (value, True) if given else _schema_value(schema, spec)
 
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
@@ -1185,8 +1207,11 @@ def _render_parameters(
         required = bool(param.get("required")) or location == "path"
         schema = param.get("schema", param)
         value, exact = _example_from_schema(schema, spec)
+        named, given = _named_example(param, schema, spec)
         if "example" in param:
             value, exact = param["example"], True
+        elif given:
+            value, exact = named, True
         missing = (required and not exact) or (location == "path" and value is None)
         values.append((name, location, value, exact, missing, index))
 
