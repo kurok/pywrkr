@@ -157,6 +157,17 @@ def test_both_accept_it(options, argv):
             assert getattr(from_library, field) == getattr(config, field)
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["timeout_sec", "connections", "threads", "ramp_up", "think_time", "think_time_jitter"],
+)
+@pytest.mark.parametrize("mode", [{}, {"users": 3}, {"duration": None, "num_requests": 20}])
+def test_none_is_refused_where_a_value_is_needed(field, mode):
+    """The command line always has a value; ``timeout_sec=None`` crashed every worker (#734)."""
+    with pytest.raises(ValueError, match=f"^{field} must be .* got None"):
+        _library({**mode, field: None})
+
+
 def test_a_config_object_is_checked_too():
     with pytest.raises(ValueError, match="users requires duration"):
         pywrkr.run(pywrkr.Config(url=URL, users=2, duration=None))
