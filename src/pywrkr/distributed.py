@@ -1879,6 +1879,27 @@ _WAIT_CHECK_SECONDS = 0.5
 _SETTLE_SECONDS = 0.05
 
 
+#: Seconds of silence before the system asks whether a worker's host is still
+#: there, seconds between two such probes, and the probes without an answer after
+#: which it closes the connection: about two minutes in all.
+_KEEPALIVE = (60, 15, 4)
+
+
+def _watch_for_lost_host(writer: asyncio.StreamWriter) -> None:
+    """Have the system close the connection when the other host disappears.
+
+    A worker sends nothing during a run. Without this, one that lost its power or
+    its network looks the same as one that is still working.
+    """
+    sock = writer.get_extra_info("socket")
+    # macOS calls the first of the three TCP_KEEPALIVE.
+    idle = "TCP_KEEPIDLE" if hasattr(socket, "TCP_KEEPIDLE") else "TCP_KEEPALIVE"
+    with contextlib.suppress(OSError, AttributeError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in zip((idle, "TCP_KEEPINTVL", "TCP_KEEPCNT"), _KEEPALIVE):
+            sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
 def _peer_gone(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
     """Whether the other side has closed or lost this idle connection."""
     return reader.at_eof() or reader.exception() is not None or writer.is_closing()
@@ -2075,6 +2096,10 @@ async def run_master(
     admitted. A worker that disconnects during the wait gives its place back,
     with a warning, and another one can take it.
 
+    With a duration, the master waits for the results for three times the
+    duration plus 120 seconds. A run without one has no known length, so the
+    master waits for each worker until its connection ends.
+
     If *worker_secret* is set, each connecting worker must complete an
     HMAC-SHA256 challenge-response before it is admitted.  Workers that fail
     authentication or do not respond within ``_WORKER_AUTH_TIMEOUT_SECONDS``
@@ -2236,6 +2261,7 @@ async def run_master(
             writer.close()
             return
         addr = writer.get_extra_info("peername")
+        _watch_for_lost_host(writer)
         worker_connections.append((reader, writer))
         logger.info(
             "  Worker connected: %s:%s (%s/%s)",
@@ -2363,8 +2389,17 @@ async def run_master(
         # worker cannot block reads from already-finished workers and the
         # timeout is an overall budget rather than per-worker (N * timeout).
         loop = asyncio.get_event_loop()
-        collect_budget = float(config.duration * 3 + 120 if config.duration else 600)
-        deadline = loop.time() + collect_budget
+        # Without a duration nobody knows how long the run takes: a fixed budget
+        # threw away the results of healthy workers after ten minutes.
+        run_start = loop.time()
+        collect_budget = float(config.duration * 3 + 120) if config.duration else None
+
+        def longest_run() -> float:
+            """No result can cover more seconds than this; it bounds what a peer may claim."""
+            if collect_budget is not None:
+                return collect_budget
+            return max(600.0, loop.time() - run_start + 60)
+
         all_stats: list[WorkerStats] = []
         all_have_per_second = True
         all_have_ws = True
@@ -2385,9 +2420,10 @@ async def run_master(
             nonlocal all_have_per_second, all_have_ws
             try:
                 while True:
-                    msg = await asyncio.wait_for(
-                        _recv_msg(reader), timeout=max(0.0, deadline - loop.time())
-                    )
+                    left = None
+                    if collect_budget is not None:
+                        left = max(0.0, run_start + collect_budget - loop.time())
+                    msg = await asyncio.wait_for(_recv_msg(reader), timeout=left)
                     if msg.get("type") != MSG_PROGRESS:
                         break
                     if aggregator is not None:
@@ -2419,7 +2455,7 @@ async def run_master(
                     )
                 elif msg.get("type") == "result":
                     try:
-                        ws = _deserialize_stats(msg["stats"], max_span=collect_budget)
+                        ws = _deserialize_stats(msg["stats"], max_span=longest_run())
                         # A value that slipped past validation fails here and
                         # is charged to this worker, not to the whole merge.
                         merge_worker_stats([ws])
@@ -2445,7 +2481,7 @@ async def run_master(
                                 "version?); min, max and the connection counts are estimates.",
                                 idx,
                             )
-                        reported = _reported_duration(msg.get("duration"), collect_budget)
+                        reported = _reported_duration(msg.get("duration"), longest_run())
                         if reported is not None:
                             worker_durations.append(reported)
                         elif msg.get("duration") is not None:
@@ -2454,7 +2490,7 @@ async def run_master(
                                 "it must be a number from 0 to %ss",
                                 idx,
                                 msg.get("duration"),
-                                f"{collect_budget:g}",
+                                f"{longest_run():g}",
                             )
                         # Only a real true counts: a result from before the
                         # field existed has none, and anything else is noise.
@@ -2475,7 +2511,10 @@ async def run_master(
                         "  Worker %s: unexpected message type: %s", idx, _peer_repr(msg.get("type"))
                     )
             except (asyncio.TimeoutError, ConnectionError, OSError) as e:
-                logger.error("  Worker %s: error receiving results: %s", idx, e)
+                if isinstance(e, TimeoutError) and not str(e):  # the budget, not the network
+                    logger.error("  Worker %s: no result within %gs", idx, collect_budget)
+                else:
+                    logger.error("  Worker %s: error receiving results: %s", idx, e)
             finally:
                 # A misbehaving peer may have already reset the connection, or
                 # stopped reading; neither may crash or hang the collection.

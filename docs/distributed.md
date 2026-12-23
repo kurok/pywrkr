@@ -174,13 +174,16 @@ for. The master still prints the merged report, and exits 1. `--allow-partial` a
 `workers_reported` and `workers_expected` tags identify a partial run in both cases.
 
 A worker is missing when it refused the run, sent something invalid, lost its connection or did not
-answer in time. The master waits for results for three times `-d` plus 120 seconds, or 600 seconds
-for a run without `-d`.
+answer in time. The master waits for results for three times `-d` plus 120 seconds. A run without `-d`
+has no such limit, because its length is not known: the master waits for every worker that is still
+connected. Press Ctrl-C to stop such a run and get the results so far.
 
 If not all workers connect within `--worker-wait-timeout`, no load runs and the master exits 1. A
 worker that disconnects during this wait gives its place back, with a warning, so a restarted worker
-can connect. The run starts only when all workers are connected. The master cannot see a host that
-lost power or its network without closing the connection.
+can connect. The run starts only when all workers are connected.
+
+When the host of a worker loses its power or its network, the connection is not closed. The master
+then notices the loss after about two minutes without an answer from that host.
 
 ## Exit codes
 
