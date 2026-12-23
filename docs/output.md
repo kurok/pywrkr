@@ -566,6 +566,7 @@ pywrkr http://localhost:8080/ -c 50 -d 30 --html-report report.html
 
 The report is one HTML file with inline SVG charts. It uses no script and no external asset, so
 it opens offline and from a CI artifact. Hover over a bar, point or slice to see its value.
+A bar of the response time distribution shows the range of latencies that it covers.
 
 It contains:
 

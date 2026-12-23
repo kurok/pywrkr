@@ -148,6 +148,7 @@ def bar_chart(
     max_labels: int = 15,
     text_color: str = _TEXT,
     empty_text: str = "No data",
+    tooltip_labels: Sequence[str] | None = None,
 ) -> str:
     """Render a bar chart as inline SVG.
 
@@ -161,9 +162,11 @@ def bar_chart(
         unit: Text appended to values in tooltips, for example ``" ms"``.
         width: viewBox width.
         height: viewBox height.
-        max_labels: Maximum category labels drawn on a vertical-bar axis.
+        max_labels: Maximum category labels drawn on a vertical-bar axis; fewer
+            when they would overlap.
         text_color: Colour of axis labels and titles.
         empty_text: Text drawn when there is nothing to plot.
+        tooltip_labels: One label per bar for the tooltip, if not the axis label.
 
     Returns:
         An ``<svg>`` string.
@@ -198,9 +201,11 @@ def bar_chart(
 
     slot = (ph if horizontal else pw) / n
     thick = slot * 0.8
-    shown = _pick_labels(n, max_labels)
+    tips = labels if tooltip_labels is None else tooltip_labels
+    widest = max(len(str(label)) for label in labels[:n]) * _CHAR_W + 6
+    shown = _pick_labels(n, max(1, min(max_labels, int(pw / widest))))
     for i in range(n):
-        title = f"<title>{_esc(labels[i])}: {_esc(_fmt(vals[i]))}{_esc(unit)}</title>"
+        title = f"<title>{_esc(tips[i])}: {_esc(_fmt(vals[i]))}{_esc(unit)}</title>"
         length = vals[i] / top * (pw if horizontal else ph)
         if horizontal:
             y = up + i * slot + (slot - thick) / 2

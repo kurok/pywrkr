@@ -673,7 +673,9 @@ class TestGatlingHtmlReport(unittest.TestCase):
         # samples at the actual 5 ms value. Previously the code emitted
         # ~10 buckets with the entire count piled into the first and
         # stretched the chart across whole seconds.
-        self.assertEqual(re.findall(r"<title>([^<]*requests)</title>", html), ["5: 50 requests"])
+        self.assertEqual(
+            re.findall(r"<title>([^<]*requests)</title>", html), ["5.00ms: 50 requests"]
+        )
 
 
 class TestBuildResultsDictRpsTimeline(unittest.TestCase):

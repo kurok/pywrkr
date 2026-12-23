@@ -28,6 +28,11 @@ def _load_script():
 generate_report = _load_script()
 
 
+def _sample_ms(block: str, name: str) -> str:
+    """A latency of the sample as the report shows it, also after the sample is made again."""
+    return f"{json.loads(_EXAMPLE.read_text())[block][name] * 1000:.2f}ms"
+
+
 def _run(tmp_path, monkeypatch, **overrides) -> str:
     data = json.loads(_EXAMPLE.read_text())
     data.update(overrides)
@@ -121,7 +126,7 @@ def test_all_failed_run_shows_no_latency(tmp_path, monkeypatch):
 def test_one_success_keeps_the_latency(tmp_path, monkeypatch):
     html = _run(tmp_path, monkeypatch, total_requests=20, total_errors=19, successful_requests=1)
     cards = _cards(html)
-    assert cards["p95 Latency"] == ("29.36ms", "kpi-good")
+    assert cards["p95 Latency"] == (_sample_ms("percentiles", "p95"), "kpi-good")
     assert cards["Requests/sec"][1] == "kpi-good"
     assert "requests failed." not in html
     assert "n/a" not in html
@@ -131,7 +136,7 @@ def test_one_success_keeps_the_latency(tmp_path, monkeypatch):
 def test_missing_p95_is_not_good(tmp_path, monkeypatch, percentiles):
     html = _run(tmp_path, monkeypatch, percentiles=percentiles)
     assert _cards(html)["p95 Latency"] == ("n/a", "")
-    assert _cards(html)["Mean Latency"] == ("18.34ms", "")
+    assert _cards(html)["Mean Latency"] == (_sample_ms("latency", "mean"), "")
     assert "requests failed." not in html
 
 
