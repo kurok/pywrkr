@@ -351,7 +351,8 @@ split into separate slices, one per worker.
 
 - A file ending in `.json` must hold a list of flat objects, all with the same fields.
 - Any other file is read as CSV with a header row. Blank lines are skipped. Quoted values may span
-  lines. Every row needs as many values as the header.
+  lines, and a quote inside one is written as `""`. Every row needs as many values as the header. A
+  quoted value that is not closed, or has text after its closing quote, is an error (exit code 64).
 - All values are strings. JSON values keep their JSON spelling.
 - A column name with a space, `.`, `{`, `}`, `(` or `)` cannot be referenced.
 - A relative `file` is resolved from the scenario file's directory.

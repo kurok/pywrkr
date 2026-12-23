@@ -6,6 +6,10 @@ without a byte order mark, and every failure has a one-line message.
 
 from __future__ import annotations
 
+import csv
+import io
+from collections.abc import Generator
+
 
 def _named_error(exc: Exception, path: str, what: str) -> Exception:
     """The same kind of error, with a message for the user in place of the errno text."""
@@ -58,3 +62,39 @@ def read_input_text(
             return handle.read()
     except (OSError, ValueError) as exc:
         raise _named_error(exc, shown or path, what) from None
+
+
+def iter_csv(text: str, source: str) -> Generator[tuple[int, list[str]], None, None]:
+    """Yield ``(line number, values)`` for each record of a CSV text.
+
+    The line number is that of the record's last line. A value may be as long as
+    the text itself: the limit of the ``csv`` module is raised until the generator
+    ends or is closed.
+
+    Raises:
+        ValueError: A quoted value is not closed, or has text after its closing
+            quote. The message starts with *source* and names the line where the
+            record starts.
+    """
+    # strict: without it, an unclosed quote takes in the rest of the file. The
+    # text keeps its line ends, which a quoted value may contain.
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    limit = csv.field_size_limit()
+    csv.field_size_limit(max(limit, len(text)))
+    line = 0
+    try:
+        for values in reader:
+            line = reader.line_num
+            yield line, values
+    except csv.Error as exc:
+        problem = str(exc)
+        if problem == "unexpected end of data":
+            problem = "a quoted value is not closed"
+        elif "expected after" in problem:
+            problem = (
+                "a quoted value has text after its closing quote; is a quote missing? "
+                'A quote inside a quoted value is written as ""'
+            )
+        raise ValueError(f"{source}: line {line + 1}: {problem}") from None
+    finally:
+        csv.field_size_limit(limit)

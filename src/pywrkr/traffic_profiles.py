@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import bisect
-import csv
-import io
 import math
 import time
 from collections.abc import Iterable
 
-from pywrkr.input_files import read_input_text
+from pywrkr.input_files import iter_csv, read_input_text
 
 # ---------------------------------------------------------------------------
 # Traffic profiles -- advanced traffic shaping
@@ -474,7 +472,7 @@ class CsvProfile(TrafficProfile):
     def _load(self, filepath: str) -> None:
         """Load and parse CSV data points from file."""
         text = read_input_text(filepath, "CSV traffic profile", newline="")
-        rows = list(csv.reader(io.StringIO(text, newline="")))
+        rows = [row for _, row in iter_csv(text, f"CSV traffic profile {filepath}")]
         if not rows:
             raise ValueError(f"CSV traffic profile is empty: {filepath}")
 
