@@ -38,6 +38,7 @@ from pywrkr.compare import (
     step_metric_value,
 )
 from pywrkr.config import Threshold
+from pywrkr.input_files import read_input_text
 from pywrkr.markdown import code_span, inline_text
 from pywrkr.reporting import (
     CUT_OFF_LEGEND,
@@ -682,8 +683,7 @@ def load_results(path: str) -> dict:
             malformed field. The endpoints of a ``--url-file`` file are checked
             by :func:`endpoint_outcomes`.
     """
-    with open(path, "r", encoding="utf-8") as handle:
-        data: Any = json.load(handle)
+    data: Any = json.loads(read_input_text(path, "Results file"))
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
     unsupported = schema_version_error(data)

@@ -26,6 +26,7 @@ from pywrkr.config import (
     encode_url_chars,
     loggable_url,
 )
+from pywrkr.input_files import read_input_text
 from pywrkr.multi_types import HTTP_METHODS
 from pywrkr.terminal import safe_text
 
@@ -197,17 +198,14 @@ def _encode_form_params(params: object, content_type: object) -> str | None:
 def parse_har(path: str) -> list[HarEntry]:
     """Parse a HAR file and return a list of HarEntry objects.
 
-    Raises FileNotFoundError if the file doesn't exist, ValueError if the
-    file is not valid HAR JSON.
+    Raises FileNotFoundError if the file doesn't exist, another OSError if it
+    cannot be read, ValueError if the file is not valid HAR JSON.
     """
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"HAR file not found: {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        try:
-            data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in HAR file: {e}")
+    text = read_input_text(path, "HAR file")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON in HAR file: {e}")
 
     if not isinstance(data, dict) or "log" not in data:
         raise ValueError("Invalid HAR file: missing 'log' key")

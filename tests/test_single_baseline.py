@@ -884,14 +884,14 @@ def test_baseline_glob_matching_an_existing_json_file_uses_its_earlier_content(
 
 
 def _deny_reading(path: Path):
-    """Make compare.py's open() fail for *path* (chmod would not stop root)."""
+    """Make the open() of a named input file fail for *path* (chmod would not stop root)."""
 
     def deny(name, *args, **kwargs):
         if str(name) == str(path):
             raise PermissionError(13, "Permission denied", str(path))
         return open(name, *args, **kwargs)
 
-    return patch("pywrkr.compare.open", deny, create=True)
+    return patch("pywrkr.input_files.open", deny, create=True)
 
 
 @pytest.mark.parametrize("mode", MODES)

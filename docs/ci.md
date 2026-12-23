@@ -186,7 +186,8 @@ fired.
 
 ### Missing or invalid baseline
 
-- A file that exists but is not a usable results file exits `64` before any request.
+- A file that exists but is not a usable results file exits `64` before any request. A pipe, such as
+  `<(cmd)`, is read after the run, so an unusable one exits `1`.
 - A missing file, or a glob that matches nothing, is reported after the run and exits `1`
   (`Baseline pattern matched no files: ...`). `--save-baseline` still writes, so a rolling job
   works from its second run.

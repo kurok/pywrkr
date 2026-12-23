@@ -87,6 +87,7 @@ from pywrkr.exit_codes import (
 )
 from pywrkr.feeders import FEEDER_STRATEGIES, load_feeder, validate_unique_capacity
 from pywrkr.har_import import HarImportConfig, convert_har
+from pywrkr.input_files import read_input_bytes
 from pywrkr.multi_baseline import check_multi_url_baseline, load_multi_baseline
 from pywrkr.multi_url import endpoint_reports, load_url_file, run_multi_url
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets
@@ -1882,7 +1883,7 @@ def _validate_url_and_mode(
     if args.url_file is not None:
         try:
             entries = load_url_file(args.url_file)
-        except (FileNotFoundError, ValueError) as e:
+        except (OSError, ValueError) as e:
             parser.error(str(e))  # exits; never returns
         else:
             for entry in entries:
@@ -2151,10 +2152,10 @@ def _resolve_body(
 ) -> bytes | None:
     """Resolve request body from --post-file or --body."""
     if args.post_file:
-        if not os.path.isfile(args.post_file):
-            parser.error(f"Post file not found: {args.post_file}")
-        with open(args.post_file, "rb") as f:
-            return f.read()
+        try:
+            return read_input_bytes(args.post_file, "Post file")
+        except (OSError, ValueError) as e:
+            parser.error(str(e))
     elif args.body:
         return args.body.encode()
     return None
@@ -2344,7 +2345,9 @@ def _check_baseline_input(args: argparse.Namespace) -> None:
     else:
         paths = [spec]
     for path in paths:
-        if not os.path.isfile(path):
+        # A missing file is reported after the run. A pipe can be read only once,
+        # so it is left for the comparison.
+        if not os.path.exists(path) or not (os.path.isfile(path) or os.path.isdir(path)):
             continue
         try:
             if getattr(args, "url_file", None) is not None:
