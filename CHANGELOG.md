@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The multi-region pipeline refuses more than 4 workers per region, and a CPU and memory pair that Fargate does not have, in `Validate Parameters`. Before, such a build stopped only at `terraform apply`. (#713)
 - `har-import` and `openapi-import` check what they write with the rules of the scenario and URL-file loaders. A recorded request with a template that cannot be filled is left out with a warning, header values and bodies of another JSON type become text, an empty URL file is an error (exit 64), and `--think-time`, `--think-time-multiplier` and the `openapi-import` `--timeout` refuse negative, NaN and infinite values. (#714)
 - `har-import` names the steps whose recorded path, headers or body hold `${...}`, which the scenario runs as a template. (#715)
+- `openapi-import` puts auth headers only on the operations that need them: it reads each operation's own `security`, and `security: []` gives a step without an auth header. (#716)
 
 ## [6.0.0] - 2026-12-22
 

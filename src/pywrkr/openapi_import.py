@@ -144,6 +144,8 @@ class Operation:
     body: Any = None
     body_content_type: "str | None" = None
     success_status: "int | None" = None
+    #: Names of the security schemes it needs; None: the spec's top-level list applies.
+    security: "list[str] | None" = None
 
     @property
     def name(self) -> str:
@@ -586,6 +588,7 @@ def _build_operation(
         body=body,
         body_content_type=content_type,
         success_status=_success_status(raw),
+        security=_security_schemes(raw.get("security")),
     )
 
 
@@ -792,59 +795,89 @@ _UNTEMPLATED_AUTH = (
 )
 
 
-def _auth_requirements(spec: dict, operations: "Iterable[Operation]") -> tuple[dict, list[str]]:
-    """Templated auth headers plus guidance. Credentials are never invented."""
+def _security_schemes(security: Any) -> "list[str] | None":
+    """The schemes a ``security`` list names, or None when there is no such list."""
+    if not isinstance(security, list):
+        return None
+    return [
+        name for requirement in security if isinstance(requirement, dict) for name in requirement
+    ]
+
+
+def _declares_operation_security(spec: dict) -> bool:
+    """Whether any operation of the spec, selected or not, has its own ``security``."""
+    for path_item in spec["paths"].values():
+        if not isinstance(path_item, dict):
+            continue
+        path_item = _resolve(path_item, spec)
+        for method in _ALL_METHODS:
+            raw = path_item.get(method.lower())
+            if isinstance(raw, dict) and isinstance(raw.get("security"), list):
+                return True
+    return False
+
+
+def _auth_requirements(
+    spec: dict, operations: "Sequence[Operation]"
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The templated auth headers of each operation, plus guidance.
+
+    An operation's own ``security`` wins over the top-level list, and an empty one
+    makes it public. Credentials are never invented.
+    """
     schemes = ((spec.get("components") or {}).get("securitySchemes")) or {}
     if not isinstance(schemes, dict) or not schemes:
-        return {}, []
+        return [{} for _ in operations], []
 
-    required = spec.get("security")
-    names: list[str] = []
-    if isinstance(required, list):
-        for requirement in required:
-            if isinstance(requirement, dict):
-                names.extend(requirement)
-    if not names:
-        names = list(schemes)
+    default = _security_schemes(spec.get("security"))
+    if default is None:
+        # Schemes that nothing refers to: assume that every operation needs them.
+        default = [] if _declares_operation_security(spec) else list(schemes)
 
-    headers: dict[str, str] = {}
+    by_scheme: dict[str, dict[str, str]] = {}
     notes: list[str] = []
-    for name in dict.fromkeys(names):
-        scheme = schemes.get(name)
-        if not isinstance(scheme, dict):
-            continue
-        kind = str(scheme.get("type", "")).lower()
-        if kind == "http":
-            style = str(scheme.get("scheme", "")).lower()
-            if "${" in str(scheme.get("scheme", "")):
-                notes.append(_UNTEMPLATED_AUTH.format(name=name))
-                continue
-            label = "Bearer" if style == "bearer" else style.title() or "Bearer"
-            headers["Authorization"] = _Generated(f"{label} ${{token}}")
-            notes.append(
-                f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
-                "`${token}`. Supply it with --data or extract it from a login step."
-            )
-        elif kind == "apikey":
-            location = str(scheme.get("in", "header")).lower()
-            key = str(scheme.get("name", "X-API-Key"))
-            if "${" in key:
-                notes.append(_UNTEMPLATED_AUTH.format(name=name))
-                continue
-            variable = _placeholder_name(key)
-            if location == "header":
-                headers[key] = _Generated(f"${{{variable}}}")
-            notes.append(
-                f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
-                f"`${{{variable}}}`."
-                + ("" if location == "header" else " Add it to the query string yourself.")
-            )
-        else:
-            notes.append(
-                f"`{name}` is `{kind or 'unknown'}`, which pywrkr does not template. "
-                "Add the credentials to the scenario by hand."
-            )
-    return headers, notes
+    result: list[dict[str, str]] = []
+    for operation in operations:
+        headers: dict[str, str] = {}
+        for name in default if operation.security is None else operation.security:
+            if name not in by_scheme:
+                by_scheme[name], note = _scheme_header(name, schemes.get(name))
+                if note:
+                    notes.append(note)
+            headers.update(by_scheme[name])
+        result.append(headers)
+    return result, notes
+
+
+def _scheme_header(name: str, scheme: Any) -> "tuple[dict[str, str], str | None]":
+    """The header that one security scheme needs, if any, and what to tell the user."""
+    if not isinstance(scheme, dict):
+        return {}, None
+    kind = str(scheme.get("type", "")).lower()
+    if kind == "http":
+        style = str(scheme.get("scheme", "")).lower()
+        if "${" in style:
+            return {}, _UNTEMPLATED_AUTH.format(name=name)
+        label = "Bearer" if style == "bearer" else style.title() or "Bearer"
+        return {"Authorization": _Generated(f"{label} ${{token}}")}, (
+            f"`{name}` is HTTP {style or 'bearer'}: the Authorization header is templated as "
+            "`${token}`. Supply it with --data or extract it from a login step."
+        )
+    if kind == "apikey":
+        location = str(scheme.get("in", "header")).lower()
+        key = str(scheme.get("name", "X-API-Key"))
+        if "${" in key:
+            return {}, _UNTEMPLATED_AUTH.format(name=name)
+        variable = _placeholder_name(key)
+        in_header = location == "header"
+        return {key: _Generated(f"${{{variable}}}")} if in_header else {}, (
+            f"`{name}` is an apiKey in the {location} named `{key}`: templated as "
+            f"`${{{variable}}}`." + ("" if in_header else " Add it to the query string yourself.")
+        )
+    return {}, (
+        f"`{name}` is `{kind or 'unknown'}`, which pywrkr does not template. "
+        "Add the credentials to the scenario by hand."
+    )
 
 
 def openapi_to_scenario(
@@ -864,8 +897,8 @@ def openapi_to_scenario(
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
-    for operation in operations:
-        step = _build_step(operation, spec, config, auth_headers, placeholders, skipped)
+    for operation, headers in zip(operations, auth_headers, strict=True):
+        step = _build_step(operation, spec, config, headers, placeholders, skipped)
         if step is not None:
             steps.append(step)
 

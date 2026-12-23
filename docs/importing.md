@@ -188,10 +188,12 @@ pywrkr does not invent data such as ids.
   sent as written.
 - A body example or default that is null or empty is sent as `null` only when the schema allows null.
   Otherwise it counts as not given. This also applies to each property and array item.
-- `components.securitySchemes` named by the top-level `security` (or all of them) become headers on
-  every step: HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
+- The `components.securitySchemes` that an operation needs become headers of its step. These are the
+  ones in its own `security`, or in the top-level `security` if it has none. `security: []` means
+  public, so such a step (a login, for example) gets no auth header. If the spec has no `security`
+  at all, every step gets all schemes. HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
-  the report. Per-operation `security` is not read. No credentials are written.
+  the report. No credentials are written.
 
 Steps are named after `operationId`, or `METHOD /path`.
 
