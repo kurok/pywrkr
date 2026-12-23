@@ -253,7 +253,7 @@ def _json_types_loader(yaml: Any) -> Any:
         def construct_object(self, node: Any, deep: bool = False) -> Any:
             try:
                 return super().construct_object(node, deep)
-            except (KeyError, ValueError):  # !!bool x, !!int x, 0x_
+            except (KeyError, IndexError, ValueError):  # !!bool x, !!int "", !!int x, 0x_
                 kind = node.tag.removeprefix(_YAML_TAG)
                 raise yaml.constructor.ConstructorError(
                     None, None, f"the value is not a valid {kind}", node.start_mark

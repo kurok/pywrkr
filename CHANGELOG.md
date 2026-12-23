@@ -129,6 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When no `--autofind` step fails, the terminal and `pywrkr summary` report `at least N` users instead of a maximum, because the ramp ended before it found a limit. The JSON file has the new key `limit_found` for this case. (#728)
 - The `openapi-import` report now fits the file that was written: it no longer says that `--data` can set a plain `${name}`, it lists required cookie parameters under Skipped and query and cookie API keys as not written, and for a URL file it gives the number of URLs, names only placeholders that are in the file, and says when request bodies or header parameters are lost. (#739)
 - A scenario step with an `assert_max_latency` that has no time unit, such as `500`, now logs a warning that names the step when the file loads, as `--threshold` does. The number still means seconds. (#736)
+- A YAML scenario with a value that does not fit its tag, such as `!!bool abc`, ended in a traceback and exit code 1. It now gives one line with the position and exit code 64. `openapi-import` had the same fault for an empty `!!int` or `!!float`. (#850)
 
 ### Security
 
