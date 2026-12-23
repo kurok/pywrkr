@@ -1646,7 +1646,7 @@ _OPTION_MODES: dict[str, frozenset[_Mode]] = {
     "ca_bundle": _TARGET,
     # Output, export and gates
     "verbosity": _HTTP,
-    "live": _HTTP_LOAD,
+    "live": _HTTP_LOAD - _ONLY_MASTER,  # the workers run without a terminal
     "latency_breakdown": _HTTP_LOAD,
     "json": _TARGET,
     "csv": _LOAD,
@@ -1766,6 +1766,12 @@ def _refuse_ignored_options(parser: argparse.ArgumentParser, args: argparse.Name
         parser.error(
             f"{named(labels)} {verb(labels, 'does', 'do')} not apply to --worker: a worker gets "
             "the target and all settings from the master"
+        )
+    if mode is _Mode.MASTER:
+        parser.error(
+            f"{named(labels)} {verb(labels, 'is', 'are')} not supported with --master, which has "
+            "no numbers to show before the workers finish. To follow the run, export its metrics "
+            "with --export-interval and --otel-endpoint or --prom-remote-write"
         )
     if mode is _Mode.AUTOFIND:
         parser.error(
