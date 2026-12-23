@@ -124,6 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The table of `pywrkr compare` and `--baseline` escapes control characters and line breaks in step names, paths, warnings and notes. The error messages of `compare` and `summary` do the same. (#724)
 
+### Changed
+
+- **Behaviour change:** a scenario file with an unknown key, such as a misspelled `assert_statuss`, or with `send`, `expect_message_contains` or `hold` in a step without `ws`, is now refused with exit code 64 and a hint; before, the key was ignored and the run could pass without its check. For notes use `description` or a key that starts with `_`, `$`, `#`, `//` or `x-`. (#727)
+
 ## [6.0.0] - 2026-12-22
 
 A correctness release: settings that were silently ignored now work or are refused, distributed runs evaluate every scenario assertion, scenario steps run as the file describes them, the Terraform stacks and Jenkins pipelines start valid runs and report the real verdict, and the documentation is rewritten.
