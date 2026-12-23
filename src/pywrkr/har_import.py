@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlparse, urlsplit
+from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlencode, urlparse, urlsplit
 
 from pywrkr.config import (
     _WORD_SHAPE_RE,
@@ -46,6 +46,8 @@ class HarEntry:
     status: int = 0
     time_ms: float = 0.0
     started_datetime: str = ""  # ISO 8601 timestamp from HAR startedDateTime
+    #: The recording has form parameters that could not be turned into ``body``.
+    form_lost: bool = False
 
 
 @dataclass
@@ -160,6 +162,37 @@ def _matches_patterns(url: str, patterns: list[re.Pattern[str]]) -> bool:
     return False
 
 
+_CHARSET_RE = re.compile(r"\bcharset\s*=\s*\"?([\w.:-]+)", re.IGNORECASE)
+
+
+def _encode_form_params(params: object, content_type: object) -> str | None:
+    """The URL-encoded body that a recording lists as ``postData.params``.
+
+    Order and repeated names are kept. None when *params* cannot be sent this
+    way: another content type, such as multipart, an uploaded file, or an
+    entry that is not a name with a text value.
+    """
+    if not isinstance(content_type, str) or not isinstance(params, list):
+        return None
+    media_type, _, options = content_type.partition(";")
+    if media_type.strip().lower() != "application/x-www-form-urlencoded":
+        return None
+    charset = _CHARSET_RE.search(options)
+    pairs = []
+    for param in params:
+        if not isinstance(param, dict) or param.get("fileName"):
+            return None
+        name, value = param.get("name"), param.get("value")
+        value = "" if value is None else value
+        if not isinstance(name, str) or not isinstance(value, str):
+            return None
+        pairs.append((name, value))
+    try:
+        return urlencode(pairs, encoding=charset[1] if charset else "utf-8", errors="strict")
+    except (LookupError, UnicodeError):  # unknown charset, or text it cannot hold
+        return None
+
+
 def parse_har(path: str) -> list[HarEntry]:
     """Parse a HAR file and return a list of HarEntry objects.
 
@@ -249,6 +282,7 @@ def parse_har(path: str) -> list[HarEntry]:
         # different payload from the one the browser sent.
         body = None
         content_type = None
+        form_lost = False
         post_data = request.get("postData")
         # A well-formed HAR records postData as an object; some exporters emit
         # a bare string/list. Guard so a non-dict postData is ignored rather
@@ -267,6 +301,10 @@ def parse_har(path: str) -> list[HarEntry]:
                         safe_text(loggable_url(url)),
                         exc,
                     )
+            elif not text and post_data.get("params"):
+                # The spec has either text or params. Text is what was sent, so it wins.
+                body = _encode_form_params(post_data["params"], content_type)
+                form_lost = body is None
             else:
                 body = text
 
@@ -304,6 +342,7 @@ def parse_har(path: str) -> list[HarEntry]:
                 headers=headers,
                 body=body if body else None,
                 content_type=content_type,
+                form_lost=form_lost,
                 status=status,
                 time_ms=time_ms,
                 started_datetime=started_datetime,
@@ -645,6 +684,13 @@ def har_to_scenario(
             step["headers"] = headers
 
         # Body
+        if entry.form_lost:
+            logger.warning(
+                "%s has no body: the recording lists form parameters that cannot be sent as a "
+                "URL-encoded form (a multipart form, a file, or a value that is not text). "
+                "Add the body to the scenario by hand.",
+                safe_text(step["name"]),
+            )
         if entry.body:
             # Try to parse as JSON for cleaner output, but only adopt the
             # parsed value when it is structured (dict/list). A plain-text
@@ -1233,7 +1279,7 @@ def convert_har(
         # The url-file format cannot carry request bodies. If any filtered
         # entry recorded a body, warn so the user knows POST/PUT payloads are
         # dropped (and can switch to --format scenario to preserve them).
-        dropped = sum(1 for e in filtered if e.body)
+        dropped = sum(1 for e in filtered if e.body or e.form_lost)
         if dropped > 0:
             logger.warning(
                 "%d HAR entries with request bodies were dropped; "
