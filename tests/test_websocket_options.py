@@ -90,7 +90,6 @@ class TestWebSocketTargetOptions(CliCase):
             ("--think-time", "2"),
             ("--think-jitter", "0.1"),
             ("--no-keepalive",),
-            ("--no-session-cookies",),
             ("--no-read-body",),
         ):
             with self.subTest(argv=argv):
@@ -117,6 +116,10 @@ class TestWebSocketTargetOptions(CliCase):
         message = self.rejected(self.URL, "-C", "a=b")
         self.assertIn("-C/--cookie ", message)
         self.assertNotIn("--cookies", message)
+
+    def test_no_session_cookies_is_accepted(self):
+        config, _ = self.parse(self.URL, "--no-session-cookies")
+        self.assertFalse(config.session_cookies)
 
     def test_follow_redirects_is_accepted(self):
         config, _ = self.parse(self.URL, "--follow-redirects")

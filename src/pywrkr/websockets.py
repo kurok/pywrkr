@@ -39,7 +39,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from pywrkr.backends import create_redirect_refusal_trace
+from pywrkr.backends import create_cookie_jar, create_redirect_refusal_trace
 from pywrkr.config import (
     DEFAULT_WS_CLOSE_TIMEOUT,
     WS_SCHEMES,
@@ -679,12 +679,18 @@ async def run_websocket_benchmark(
         ssl=ssl_ctx if ssl_ctx is not None else True,
         socket_factory=socket_factory_for_env(),
     )
+    # One session per socket: each is a client of its own, with its own cookies.
     # ws_connect() follows redirects on its own; refuse them unless asked.
-    session = aiohttp.ClientSession(
-        connector=connector,
-        trace_configs=None if config.follow_redirects else [create_redirect_refusal_trace()],
-        middlewares=(aiohttp_redirect_middleware,) if config.follow_redirects else (),
-    )
+    sessions = [
+        aiohttp.ClientSession(
+            connector=connector,
+            connector_owner=False,
+            cookie_jar=create_cookie_jar(config),
+            trace_configs=None if config.follow_redirects else [create_redirect_refusal_trace()],
+            middlewares=(aiohttp_redirect_middleware,) if config.follow_redirects else (),
+        )
+        for _ in range(count)
+    ]
     stop_stamp: list[float] = []
     forcer: "asyncio.Task[None] | None" = None
     interrupted = False
@@ -694,7 +700,7 @@ async def run_websocket_benchmark(
         tasks = [
             asyncio.create_task(
                 _socket_worker(
-                    session,
+                    sessions[i],
                     config.url,
                     config,
                     ws_config,
@@ -727,7 +733,9 @@ async def run_websocket_benchmark(
         relay_task.cancel()
         if forcer is not None:
             forcer.cancel()
-        await session.close()
+        for session in sessions:
+            await session.close()
+        await connector.close()
 
     crashed_workers = report_crashes(results, "Socket", logger)
 
