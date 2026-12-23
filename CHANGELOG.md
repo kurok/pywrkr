@@ -104,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` puts auth headers only on the operations that need them: it reads each operation's own `security`, and `security: []` gives a step without an auth header. (#716)
 - `openapi-import` uses the first entry with a `value` in the `examples` of a parameter or a request body, after its `example` and before the schema. (#717)
 - `openapi-import` puts the path of a relative `servers[].url`, such as `/api/v1`, into the steps, takes the host from `--base-url` or the URL of the spec, and fills server variables with their defaults. The report says how it read the server URL. (#718)
+- **Behaviour change:** a CSV data file or traffic profile with a quoted value that is not closed, or that has text after its closing quote, is an error with the line number (exit 64). Before, one stray quote could hide the rest of the file. A value longer than 131,072 characters is now read. (#719)
 
 ## [6.0.0] - 2026-12-22
 
