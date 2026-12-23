@@ -205,6 +205,9 @@ A placeholder such as `${widgetId}` is a plain variable. Set it with an `extract
 to `${set.column}` and add a [data set](scenarios.md#data-sets). `--data` cannot set a plain
 variable.
 
+Characters that a placeholder name cannot have become `_`. If two parameters of an operation, such as
+`user-id` and `user_id`, would then get the same name, one of them gets a number: `${user_id_2}`.
+
 Which `POST` produces the id a later `GET` needs is not inferred. When nothing matches, pywrkr
 writes a scenario with no steps, which cannot be run.
 

@@ -701,6 +701,31 @@ def _placeholder_name(raw: str) -> str:
     return cleaned
 
 
+def _placeholder_names(raw_names: Iterable[str]) -> dict[str, str]:
+    """A ``${...}`` name for each of *raw_names*, different for different names.
+
+    ``user-id`` and ``user_id`` both clean up to ``user_id``. The name that needs
+    no clean-up keeps it, whatever the order, and the other one gets a number.
+    """
+    unique = list(dict.fromkeys(raw_names))
+    names = {raw: raw for raw in unique if _placeholder_name(raw) == raw}
+    taken = set(names)
+    for raw in unique:
+        if raw not in names:
+            base = candidate = _placeholder_name(raw)
+            number = 1
+            while candidate in taken:
+                number += 1
+                candidate = f"{base}_{number}"
+            names[raw] = candidate
+            taken.add(candidate)
+    return names
+
+
+#: A ``{name}`` in a path of the spec.
+_PATH_TOKEN = re.compile(r"\{([^{}]+)\}")
+
+
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
@@ -1018,22 +1043,32 @@ def _render_parameters(
     operation: Operation, spec: dict, placeholders: list[Placeholder]
 ) -> tuple[str, str, dict[str, str]]:
     """Fill path/query/header parameters, recording every one that was guessed."""
-    # Only whitespace and control characters are encoded; {name} stays intact.
-    path = encode_url_chars(operation.path)
+    tokens = list(dict.fromkeys(_PATH_TOKEN.findall(operation.path)))
+    path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
 
+    values: list[tuple[str, str, Any, bool, bool]] = []
     for param in operation.parameters:
         name = str(param["name"])
         location = str(param.get("in", "query")).lower()
+        if location == "path" and name not in tokens:
+            continue  # nowhere to put it, so there is no value to ask for
         required = bool(param.get("required")) or location == "path"
         schema = param.get("schema", param)
         value, exact = _example_from_schema(schema, spec)
         if "example" in param:
             value, exact = param["example"], True
+        missing = (required and not exact) or (location == "path" and value is None)
+        values.append((name, location, value, exact, missing))
 
-        if not exact and (location == "path" or required):
-            variable = _placeholder_name(name)
+    declared = {name for name, location, *_ in values if location == "path"}
+    leftovers = [token for token in tokens if token not in declared]
+    variables = _placeholder_names([v[0] for v in values if v[-1]] + leftovers)
+
+    for name, location, value, exact, missing in values:
+        if missing:
+            variable = variables[name]
             rendered: str = _Generated(f"${{{variable}}}")
             generated = True
             placeholders.append(
@@ -1067,7 +1102,7 @@ def _render_parameters(
         # finding it. A `${...}` in a spec example is data, and is encoded.
         if location == "path":
             encoded = _encode_value(rendered, safe="", generated=generated)
-            path = path.replace(f"{{{name}}}", encoded)
+            path_values[name] = encoded
         elif location == "query":
             encoded = _encode_value(rendered, safe="", generated=generated)
             query_parts.append(f"{quote(name, safe='')}={encoded}")
@@ -1077,15 +1112,24 @@ def _render_parameters(
 
     # A path template the spec never declared a parameter for still has to go
     # somewhere a human will see it, rather than being sent as a literal brace.
-    # The lookbehind matters: a `${name}` just written above is itself a braced
-    # group, and matching it again would produce `$${name}` and a duplicate
-    # entry in the report.
-    for leftover in re.findall(r"(?<!\$)\{([^{}]+)\}", path):
-        variable = _placeholder_name(leftover)
-        path = path.replace(f"{{{leftover}}}", f"${{{variable}}}")
+    for leftover in leftovers:
+        path_values[leftover] = f"${{{variables[leftover]}}}"
         placeholders.append(
-            Placeholder(operation.name, "path", variable, "no matching parameter in the spec")
+            Placeholder(
+                operation.name, "path", variables[leftover], "no matching parameter in the spec"
+            )
         )
+
+    # One pass over the spec's own path. Replacing one name after another would
+    # also match inside a value or a ${placeholder} that was just written (#679).
+    path = ""
+    end = 0
+    for token in _PATH_TOKEN.finditer(operation.path):
+        # Only whitespace and control characters of the literal text are encoded.
+        path += encode_url_chars(operation.path[end : token.start()])
+        path += path_values[token[1]]
+        end = token.end()
+    path += encode_url_chars(operation.path[end:])
 
     query = f"?{'&'.join(query_parts)}" if query_parts else ""
     return path, query, headers
