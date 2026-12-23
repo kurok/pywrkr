@@ -104,7 +104,7 @@ All jobs run on `push` to main and on every PR:
 3. **test** — ubuntu-latest × 3.14 (Ubuntu 26.04 LTS python3), with coverage (85% threshold). macOS is not tested here: see `macos-tests.yml` below
 4. **typecheck** — mypy with configured overrides
 5. **security** — bandit + pip-audit
-6. **test-otel** — the OTel export tests with the `[otel]` extra installed
+6. **test-otel** — the whole suite with the `[otel]` extra installed; fails when a test is skipped for a reason that `.github/scripts/check_skipped_tests.py` does not list
 7. **release-build** — builds the sdist/wheel from the hash-pinned `requirements-build.txt`
 8. **all-checks-pass** — gate job that fails unless every job above succeeded
 
