@@ -263,7 +263,7 @@ usage error.
 | Name | Where | Description |
 |------|-------|-------------|
 | `--pywrkr-run` | command line | Run the benchmarks |
-| `--pywrkr-json DIR` | command line | Write each result to `DIR` as JSON, named after the test's node id |
+| `--pywrkr-json DIR` | command line | Write each result to `DIR` as JSON, named after the test's node id plus a short hash of it |
 | `pywrkr_base_url` | ini | Prefix for a relative target. A URL with `://` is used as is |
 | `pywrkr_duration` | ini | Default duration in seconds |
 | `pywrkr_connections` | ini | Default connection count |
@@ -313,9 +313,12 @@ own selection.
 
 ```bash
 pytest -p no:xdist -m pywrkr --pywrkr-run --pywrkr-json perf-results/
-pywrkr compare baseline.json perf-results/test_perf.py-test_health_meets_slo.json \
+pywrkr compare baseline.json perf-results/test_perf.py-test_health_meets_slo-*.json \
     --fail-on "p95 > +10%"
 ```
+
+The `*` stands for the hash, which keeps the files of similar tests apart. It is the same in every
+run, so a CI job can also use the full name.
 
 See [`examples/test_perf_example.py`](../examples/test_perf_example.py) and
 [`pywrkr compare`](ci.md#pywrkr-compare).
