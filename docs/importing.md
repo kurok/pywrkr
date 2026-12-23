@@ -79,6 +79,9 @@ scenario runs.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
 - A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
   headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+- A URL-encoded form that the recording lists as parameters (`postData.params`) becomes the body, with
+  the order and repeated names kept. The recorded text wins if there is one. For a multipart form or a
+  file listed this way, the step has no body and pywrkr warns.
 - The pause on a step runs after its request. It is the time between the end of this request and the
   start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
   Without timestamps, this request's duration is used. A zero pause is not written, and the last
