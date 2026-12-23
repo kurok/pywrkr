@@ -24,7 +24,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import re
 import ssl
 import time
 from abc import ABC, abstractmethod
@@ -37,6 +36,7 @@ import aiohttp
 from aiohttp import connector as aiohttp_connector
 
 from pywrkr.config import LatencyBreakdown, WorkerStats
+from pywrkr.credential_names import is_credential_name
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 from pywrkr.redirects import (
     HTTPX_CHAIN,
@@ -312,34 +312,6 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
     return any(is_tls(u) for u in candidates)
 
 
-_CREDENTIAL_HEADER_WORDS = (
-    "auth",
-    "token",
-    "api-key",
-    "apikey",
-    "api_key",
-    "secret",
-    "cookie",
-    "session",
-    "password",
-    "passwd",
-    "credential",
-    "csrf",
-    "signature",
-)
-# A name ending in "key" after a separator (Ocp-Apim-Subscription-Key, X_Key),
-# but not an unrelated word such as Monkey.
-_KEY_SUFFIX = re.compile(r"[-_]key$")
-
-
-def _is_credential_header(name: str) -> bool:
-    """Whether a request header name usually carries a credential."""
-    lowered = name.strip().lower()
-    return any(word in lowered for word in _CREDENTIAL_HEADER_WORDS) or bool(
-        _KEY_SUFFIX.search(lowered)
-    )
-
-
 def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> bool:
     """True when the run sends a credential: Basic auth, cookies, a credential
     header (on the config or on a scenario step) or userinfo in a target URL."""
@@ -349,7 +321,7 @@ def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> boo
     if config.scenario is not None:
         for step in config.scenario.steps:
             names += list(step.headers or {})
-    if any(_is_credential_header(name) for name in names):
+    if any(is_credential_name(name) for name in names):
         return True
     for target in targets:
         try:
