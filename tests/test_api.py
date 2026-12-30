@@ -313,6 +313,22 @@ class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(_build_config(config, {}).ssl_config.verify)
             self.assertFalse(source.ssl_config.verify)
 
+    def test_api_reused_ssl_default_reads_env_only_on_prebuilt_config(self):
+        from pywrkr.api import _build_config
+
+        url = "https://example.com"
+        untouched = pywrkr.Config(url=url).ssl_config
+        prebuilt = pywrkr.Config(url=url, ssl_config=untouched)
+        env = {"PYWRKR_SSL_VERIFY": "1", "PYWRKR_ALLOW_INSECURE_CREDENTIALS": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            inherited = _build_config(prebuilt, {}).ssl_config
+            literal = _build_config(url, {"ssl_config": untouched}).ssl_config
+
+        self.assertTrue(inherited.verify)
+        self.assertTrue(inherited.allow_insecure_credentials)
+        self.assertFalse(literal.verify)
+        self.assertFalse(literal.allow_insecure_credentials)
+
     def test_api_default_ssl_reads_env_at_run_time_unless_modified(self):
         from pywrkr.api import _build_config
 

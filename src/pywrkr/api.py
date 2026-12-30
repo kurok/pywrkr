@@ -447,7 +447,10 @@ async def arun(
             A prebuilt :class:`Config` keeps its duration. Set
             ``duration=None`` on it for no time limit.
             Omit ``ssl_config`` or pass ``None`` to read TLS settings from the
-            environment at run time. An explicit :class:`SSLConfig` takes precedence.
+            environment at run time. An untouched default reused in another
+            :class:`Config` still reads the environment. Passing that same object
+            as a URL keyword uses its field values. Supply a fresh ``SSLConfig()``
+            to override the environment in either form.
             ``thresholds``, here or in the :class:`Config`, also accepts
             expression strings such as ``"p95 < 300ms"``.
 

@@ -205,9 +205,14 @@ All of these are raised before any request is sent.
 Request failures such as timeouts and HTTP 500 are not exceptions. They are counted in the result.
 
 When you omit `ssl_config` or pass `None`, the library reads `PYWRKR_SSL_VERIFY`, `PYWRKR_CA_BUNDLE`
-and `PYWRKR_ALLOW_INSECURE_CREDENTIALS` at the start of each run. This also applies to a prebuilt
-`Config` with untouched TLS settings. Supplying an `SSLConfig` (even `SSLConfig(verify=False)`)
-or editing `config.ssl_config` takes precedence over all three environment variables.
+and `PYWRKR_ALLOW_INSECURE_CREDENTIALS` at the start of each run. To override all three variables,
+supply a fresh `SSLConfig()` or edit `config.ssl_config`. For example, `SSLConfig(verify=False)`
+keeps verification disabled even when `PYWRKR_SSL_VERIFY=1`.
+
+An untouched default `ssl_config` keeps reading the environment when you reuse it in another
+prebuilt `Config`, including the setting that allows credentials over unverified TLS.
+Passing that same object directly to `run(url, ssl_config=other_config.ssl_config)` or
+`arun(url, ssl_config=other_config.ssl_config)` uses its field values and ignores the environment.
 See [TLS verification](cli-reference.md#tls-verification) and
 [Credentials](cli-reference.md#credentials).
 
