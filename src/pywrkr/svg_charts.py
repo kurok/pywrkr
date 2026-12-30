@@ -23,6 +23,7 @@ __all__ = ["bar_chart", "line_chart", "donut_chart", "nice_ticks"]
 
 _TEXT = "#999"
 _GRID = "rgba(255,255,255,0.1)"
+_DEFAULT_BAR_COLOR = "#4caf50"
 _MAX_VALUE = 1e15  # larger values are clamped so formatting and geometry stay finite
 _MIN_AXIS = 1e-9  # a maximum below this is indistinguishable from zero on an axis
 _CHAR_W = 6.6  # estimated width of one 11px tick-label character
@@ -54,6 +55,9 @@ def _fmt(value: float) -> str:
         return f"{int(value):,}"
     if abs(value) >= 100:
         return f"{value:,.0f}"
+    # A 0.005 step can yield five default-axis ticks above zero, through 0.025.
+    if abs(value) <= 0.025:
+        return f"{value:.3g}"
     return f"{value:,.2f}".rstrip("0").rstrip(".")
 
 
@@ -137,7 +141,7 @@ def _pick_labels(count: int, limit: int) -> set[int]:
 def bar_chart(
     labels: Sequence[str],
     values: Sequence[float],
-    colors: Sequence[str] | str = "#4caf50",
+    colors: Sequence[str] | str = _DEFAULT_BAR_COLOR,
     *,
     x_title: str = "",
     y_title: str = "",
@@ -155,7 +159,8 @@ def bar_chart(
     Args:
         labels: One label per bar (also used in the hover tooltip).
         values: One value per bar; non-finite or negative values count as 0.
-        colors: A single colour or one colour per bar.
+        colors: A single colour or a sequence cycled across bars. An empty
+            sequence uses the default colour.
         x_title: Title under the horizontal axis.
         y_title: Title beside the vertical axis.
         horizontal: Draw horizontal bars (categories on the vertical axis).
@@ -166,7 +171,8 @@ def bar_chart(
             when they would overlap.
         text_color: Colour of axis labels and titles.
         empty_text: Text drawn when there is nothing to plot.
-        tooltip_labels: One label per bar for the tooltip, if not the axis label.
+        tooltip_labels: Override labels for bar tooltips. Bars without an
+            override use their axis label.
 
     Returns:
         An ``<svg>`` string.
@@ -175,11 +181,16 @@ def bar_chart(
     if n == 0:
         return _empty(width, height, y_title or "Bar chart", text_color, empty_text)
     vals = _clean(values[:n])
+    if not isinstance(colors, str) and len(colors) == 0:
+        colors = _DEFAULT_BAR_COLOR
     cols = [colors] * n if isinstance(colors, str) else [colors[i % len(colors)] for i in range(n)]
     ticks = nice_ticks(max(vals))
     top = ticks[-1]
     left = 110 if horizontal else _left_margin(ticks, y_title)
     right, up, down = 16, 12, 54
+    if horizontal:
+        # The final tick is centered on the right edge of the plot.
+        right = max(right, math.ceil(len(_fmt(top)) * _CHAR_W / 2) + 2)
     pw, ph = width - left - right, height - up - down
     parts = [_open(width, height, y_title or x_title or "Bar chart")]
 
@@ -201,11 +212,12 @@ def bar_chart(
 
     slot = (ph if horizontal else pw) / n
     thick = slot * 0.8
-    tips = labels if tooltip_labels is None else tooltip_labels
+    tips = () if tooltip_labels is None else tooltip_labels
     widest = max(len(str(label)) for label in labels[:n]) * _CHAR_W + 6
     shown = _pick_labels(n, max(1, min(max_labels, int(pw / widest))))
     for i in range(n):
-        title = f"<title>{_esc(tips[i])}: {_esc(_fmt(vals[i]))}{_esc(unit)}</title>"
+        label = tips[i] if i < len(tips) else labels[i]
+        title = f"<title>{_esc(label)}: {_esc(_fmt(vals[i]))}{_esc(unit)}</title>"
         length = vals[i] / top * (pw if horizontal else ph)
         if horizontal:
             y = up + i * slot + (slot - thick) / 2
@@ -335,10 +347,19 @@ def _arc(cx: float, cy: float, r_out: float, r_in: float, a0: float, a1: float) 
         return f"{_num(cx + r * math.sin(a))} {_num(cy - r * math.cos(a))}"
 
     large = 1 if a1 - a0 > math.pi else 0
-    return (
-        f"M {pt(r_out, a0)} A {_num(r_out)} {_num(r_out)} 0 {large} 1 {pt(r_out, a1)} "
-        f"L {pt(r_in, a1)} A {_num(r_in)} {_num(r_in)} 0 {large} 0 {pt(r_in, a0)} Z"
-    )
+
+    def edge(r: float, start: float, end: float, sweep: int) -> str:
+        first, last = pt(r, start), pt(r, end)
+        radius = _num(r)
+        arc = f"A {radius} {radius} 0"
+        if large and first == last:
+            # SVG omits an arc whose endpoints coincide. Split a nearly full
+            # edge at its midpoint so rounding cannot erase the ring.
+            midpoint = pt(r, (start + end) / 2)
+            return f"{first} {arc} 0 {sweep} {midpoint} {arc} 0 {sweep} {last}"
+        return f"{first} {arc} {large} {sweep} {last}"
+
+    return f"M {edge(r_out, a0, a1, 1)} L {edge(r_in, a1, a0, 0)} Z"
 
 
 def donut_chart(
