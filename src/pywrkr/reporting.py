@@ -2215,7 +2215,7 @@ _EXPORT_METRICS: list[_MetricSpec] = [
 
 
 # Valid Prometheus label name per the text exposition format spec.
-_PROM_LABEL_NAME_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_PROM_LABEL_NAME_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*\Z")
 
 
 def _escape_prom_label_value(v: str) -> str:
