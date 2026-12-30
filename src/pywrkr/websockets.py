@@ -615,7 +615,7 @@ async def _send_loop(
             index += 1
             try:
                 await ws.send_str(payload)
-            except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as exc:
+            except (aiohttp.ClientError, OSError, RuntimeError) as exc:
                 return exc
             ws_stats.messages_sent += 1
             ws_stats.bytes_sent += len(payload.encode())
@@ -963,7 +963,7 @@ async def execute_ws_step(
         return outcome
     except (
         aiohttp.ClientError,
-        ConnectionResetError,
+        OSError,
         RuntimeError,
         UnicodeEncodeError,
         asyncio.TimeoutError,  # the send: the waits below it handle their own
