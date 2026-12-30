@@ -162,11 +162,27 @@ class DataRuntime:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class _JsonNumber:
+    text: str
+    type_name: str
+
+
+def _parse_json_int(text: str) -> _JsonNumber:
+    # Keep the interpreter's integer digit limit that json.loads uses by default.
+    int(text)
+    return _JsonNumber(text, "int")
+
+
+def _json_type_name(value: object) -> str:
+    return value.type_name if isinstance(value, _JsonNumber) else type(value).__name__
+
+
 def _row_from_mapping(raw: object, source: str, index: int) -> dict[str, str]:
     """Coerce one parsed record into a flat row of strings."""
     if not isinstance(raw, dict):
         raise ValueError(
-            f"{source}: record {index} must be an object, got {type(raw).__name__}; "
+            f"{source}: record {index} must be an object, got {_json_type_name(raw)}; "
             f"a JSON data file must be a list of flat objects"
         )
     row: dict[str, str] = {}
@@ -179,7 +195,7 @@ def _row_from_mapping(raw: object, source: str, index: int) -> dict[str, str]:
                 f"data rows must be flat -- nested values are not addressable as "
                 f"${{name.field}}"
             )
-        row[key] = stringify(value)
+        row[key] = value.text if isinstance(value, _JsonNumber) else stringify(value)
     if not row:
         raise ValueError(f"{source}: record {index} is empty")
     return row
@@ -187,12 +203,16 @@ def _row_from_mapping(raw: object, source: str, index: int) -> dict[str, str]:
 
 def _load_json_rows(text: str, source: str) -> list[dict[str, str]]:
     try:
-        data = json.loads(text)
+        data = json.loads(
+            text,
+            parse_int=_parse_json_int,
+            parse_float=lambda token: _JsonNumber(token, "float"),
+        )
     except ValueError as exc:
         raise ValueError(f"{source}: not valid JSON: {exc}") from None
     if not isinstance(data, list):
         raise ValueError(
-            f"{source}: must contain a JSON array of objects, got {type(data).__name__}"
+            f"{source}: must contain a JSON array of objects, got {_json_type_name(data)}"
         )
     return [_row_from_mapping(raw, source, i) for i, raw in enumerate(data)]
 
