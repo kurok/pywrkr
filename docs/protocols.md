@@ -61,7 +61,10 @@ all responses used one protocol. Check the `HTTP Versions` line or `http_version
 connections is usually much lower than `-c`. Keep this in mind when you compare an HTTP/1.1 run with
 an HTTP/2 run.
 
-All virtual users share one transport. Each virtual user keeps its own cookies.
+Virtual users share a transport and keep separate cookies. When a run starts on `http://` with
+`--follow-redirects`, users share one transport per scheme. An HTTPS hop negotiates HTTP/2 or
+HTTP/1.1 over TLS. Both pools can keep idle connections open, but a shared semaphore enforces
+one `-c` limit on requests in flight across both schemes.
 
 ### What the HTTP/2 backend does not do
 

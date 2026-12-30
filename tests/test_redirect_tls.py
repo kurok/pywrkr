@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ssl
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
@@ -126,6 +127,35 @@ def test_http2_redirect_connections_are_shared_and_evicted_together(pki):
                 for first, second, after_eviction in clients.values():
                     assert first == second
                     assert after_eviction != first
+            finally:
+                await backend.aclose()
+
+    asyncio.run(run())
+
+
+def test_http2_redirect_shutdown_cleans_up_after_primary_close_fails(pki):
+    async def run():
+        async with _servers(pki) as (url, _):
+            config = pywrkr.BenchmarkConfig(url=url, http2=True, follow_redirects=True)
+            backend = HttpxBackend(config, pool_limit=1)
+            try:
+                async with backend.create_session(pywrkr.WorkerStats()) as session:
+                    response = await session.send("GET", url, {}, None, 5)
+                    assert response.status == 200
+
+                # Simulate httpcore dropping a connection while a request still owns it.
+                detached = backend._transport._pool._connections.pop()
+                backend._detached.add(detached)
+                (tls,) = backend._pooled_connections()
+                assert not detached.is_closed() and not tls.is_closed()
+                error = OSError("primary close failed")
+                with patch.object(backend._transport, "aclose", side_effect=error):
+                    with pytest.raises(OSError) as raised:
+                        await backend.aclose()
+                assert raised.value is error
+                assert tls.is_closed()
+                assert detached.is_closed()
+                assert not backend._detached
             finally:
                 await backend.aclose()
 
