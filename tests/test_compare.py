@@ -120,6 +120,41 @@ class TestParseFailOn(unittest.TestCase):
         self.assertEqual(rule.metric, "step:checkout.mean")
         self.assertAlmostEqual(rule.amount, 0.02)
 
+    def test_step_metrics_accept_aliases_and_dotted_names(self):
+        cases = (
+            ("step:auth.login.avg_latency > 1ms", "step:auth.login.mean"),
+            ("step:GET /a.json rps < -5%", "step:GET /a.json.requests_per_sec"),
+            ("step:auth.login.p99.9 > 1ms", "step:auth.login.p99.9"),
+        )
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(parse_fail_on(expr).metric, expected)
+
+    def test_parse_fail_on_rejects_unknown_step_field(self):
+        for expr in (
+            "step:login.nonexistent > 5",
+            "step:auth.login.nonexistent > 5",
+            "step:login.p99.999 > 5%",
+            "step:login nonexistent > 5",
+            "step:login. > 5",
+            "step:.p95 > 5ms",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                parse_fail_on(expr)
+
+    def test_parse_fail_on_rejects_non_finite_amount(self):
+        huge = "9" * 400
+        for expr in (
+            f"rps > {huge}",
+            f"rps < -{huge}%",
+            f"p95 > {huge}ms",
+            f"step:login.p99.9 > {huge}us",
+            "rps > inf",
+            "rps > nan",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                parse_fail_on(expr)
+
     def test_alias_is_canonicalised(self):
         self.assertEqual(parse_fail_on("mean_latency > +5%").metric, "avg_latency")
 
@@ -471,6 +506,13 @@ class TestLoading(unittest.TestCase):
         merged = average_results([BASE, variant(requests_per_sec=2000.0)])
         self.assertEqual(merged["config"]["url_host"], "api.example.com")
         self.assertAlmostEqual(merged["requests_per_sec"], 1500.0)
+
+    def test_average_node_order_independent_with_none(self):
+        runs = [{"percentiles": {"p95": p95, "p99": None}} for p95 in (None, 0, 10)]
+        for ordered in (runs, runs[::-1]):
+            with self.subTest(first=ordered[0]):
+                merged = average_results(ordered)
+                self.assertEqual(merged["percentiles"], {"p95": 5.0, "p99": None})
 
 
 MULTI_URL = {
