@@ -7,11 +7,14 @@ from pywrkr.main import _build_parser, _parse_and_validate_args
 
 
 @pytest.fixture(autouse=True)
-def clean_tls_environment(monkeypatch):
+def clean_preflight_environment(monkeypatch):
     for key in (
         "PYWRKR_SSL_VERIFY",
         "PYWRKR_CA_BUNDLE",
         "PYWRKR_ALLOW_INSECURE_CREDENTIALS",
+        "PYWRKR_BASIC_AUTH",
+        "PYWRKR_COOKIE",
+        "PYWRKR_HEADERS",
     ):
         monkeypatch.delenv(key, raising=False)
 
