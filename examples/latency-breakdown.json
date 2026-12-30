@@ -158,7 +158,8 @@
     "keep_alive": true,
     "threads": 4,
     "timeout_sec": 30.0,
-    "read_body": true
+    "read_body": true,
+    "max_response_bytes": 16777216
   },
   "latency": {
     "min": 0.005559665965847671,

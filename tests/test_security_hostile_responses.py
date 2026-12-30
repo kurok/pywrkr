@@ -8,6 +8,7 @@ the rest of the run. The text of a JSON parse error, chosen by the server, also
 became an error key.
 """
 
+import gzip
 import json
 import logging
 import os
@@ -20,10 +21,10 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
-from pywrkr.backends import HttpxBackend, UnsendableRequestError
-from pywrkr.config import BenchmarkConfig, WorkerStats, WsStats
+from pywrkr.backends import HttpxBackend, UnsendableRequestError, create_backend
+from pywrkr.config import BenchmarkConfig, DeclaredLengths, WorkerStats, WsStats
 from pywrkr.templating import TemplateError, apply_extractors, compile_extractor
-from pywrkr.workers import _prepare_step_body
+from pywrkr.workers import _execute_request, _prepare_step_body
 from tests.helpers import _H2Server, requires_http2
 
 SURROGATE_JSON = '{"token":"\\ud800"}'
@@ -282,6 +283,116 @@ class TestHttpxUnsendable(unittest.IsolatedAsyncioTestCase):
             await backend.aclose()
         self.assertNotIsInstance(ctx.exception, UnsendableRequestError)
         self.assertEqual(str(ctx.exception), "other")
+
+
+class _ResponseServer(_H2Server):
+    """One loopback server for HTTP/1.1 and h2c, with tiny decoded bodies."""
+
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+        self.peers = []
+
+    async def _app(self, scope, receive, send):
+        if scope["type"] != "http":
+            return
+        while (await receive()).get("more_body"):
+            pass
+        path = scope["path"]
+        self.paths.append(path)
+        self.peers.append(scope["client"])
+        status, headers, body = 200, [], b"x" * 32
+        if path == "/gzip":
+            body = gzip.compress(b"x" * 33)
+            headers = [(b"content-encoding", b"gzip")]
+        elif path in ("/redirect", "/large-hop", "/loop"):
+            location = {"/redirect": b"/gzip", "/large-hop": b"/ok", "/loop": b"/loop"}
+            status, headers = 302, [(b"location", location[path])]
+            body = b"x" * 33 if path == "/large-hop" else b""
+        if path != "/chunked":
+            headers.append((b"content-length", str(len(body)).encode()))
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        if path == "/chunked":
+            for chunk in (body, b"!"):
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            # Waiting for EOF before checking the limit would time out here.
+            await self._shutdown.wait()
+            return
+        await send({"type": "http.response.body", "body": body})
+
+
+@requires_http2
+class TestResponseLimit(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.server = _ResponseServer()
+        await self.server.start()
+        self.addAsyncCleanup(self.server.stop)
+
+    async def test_oversized_response_body_is_bounded_and_counted_as_error(self):
+        for http2 in (False, True):
+            paths = ["chunked", "gzip", "redirect"]
+            if http2:
+                # HTTPX also reads intermediate redirects. aiohttp releases them.
+                paths.append("large-hop")
+            for path in paths:
+                with self.subTest(http2=http2, path=path):
+                    config = BenchmarkConfig(
+                        url=self.server.url,
+                        http2=http2,
+                        follow_redirects=True,
+                        latency_breakdown=True,
+                        max_response_bytes=32,
+                    )
+                    backend = create_backend(config, pool_limit=1)
+                    self.addAsyncCleanup(backend.aclose)
+                    stats = WorkerStats()
+                    self.server.paths.clear()
+                    async with backend.create_session(stats) as session:
+                        result = await _execute_request(
+                            session,
+                            "GET",
+                            config.url + path,
+                            {},
+                            None,
+                            2,
+                            stats,
+                            config,
+                            {},
+                            DeclaredLengths(),
+                            capture_response=True,
+                            transport_errors=backend.transport_errors,
+                        )
+                        self.assertEqual(stats.error_types, {"ResponseTooLargeError": 1})
+                        self.assertEqual(
+                            (stats.total_requests, stats.errors, stats.total_bytes), (1, 1, 0)
+                        )
+                        self.assertFalse(stats.status_codes)
+                        self.assertFalse(stats.breakdowns)
+                        self.assertIsNone(result.body)
+                        self.assertEqual(
+                            self.server.paths,
+                            ["/redirect", "/gzip"] if path == "redirect" else ["/" + path],
+                        )
+                        # A body exactly at the limit succeeds on the same one-slot pool.
+                        response = await session.send("GET", config.url + "ok", {}, None, 2, {})
+                        self.assertEqual(response.body, b"x" * 32)
+                        self.assertEqual(len(stats.breakdowns), 1)
+                        if http2 and path == "chunked":
+                            # An unfinished stream can leak even if the next
+                            # request succeeds. It must use a fresh connection.
+                            self.assertNotEqual(self.server.peers[-2], self.server.peers[-1])
+
+    async def test_httpx_respects_the_redirect_hop_limit(self):
+        import httpx
+
+        config = BenchmarkConfig(url=self.server.url, http2=True, follow_redirects=True)
+        backend = create_backend(config, pool_limit=1)
+        self.addAsyncCleanup(backend.aclose)
+        async with backend.create_session(WorkerStats()) as session:
+            session._client.max_redirects = 1
+            with self.assertRaises(httpx.TooManyRedirects):
+                await session.send("GET", config.url + "loop", {}, None, 2)
+        self.assertEqual(self.server.paths, ["/loop", "/loop"])
 
 
 class _TokenH2Server(_H2Server):

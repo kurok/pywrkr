@@ -162,6 +162,15 @@ def test_same_origin_redirect_keeps_headers(backend, location):
     _run(body)
 
 
+def test_httpx_does_not_restart_auth_from_a_redirect_location():
+    async def body(s: _Servers) -> None:
+        location = f"http://test:unused@127.0.0.1:{s.ports['B']}/end"
+        await _send("httpx", s.to(location), {})
+        assert "Authorization" not in s.headers_at("B")
+
+    _run(body)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_another_host_name_is_another_origin(backend):
     async def body(s: _Servers) -> None:

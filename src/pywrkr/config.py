@@ -238,6 +238,12 @@ def check_basic_auth(value: object) -> None:
         raise ValueError("--basic-auth (-A) expects user:pass (no ':' found)")
 
 
+def check_max_response_bytes(value: object, name: str = "max_response_bytes") -> None:
+    """Require a finite byte budget even when a config did not come from the CLI."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+
+
 def check_verbosity(value: object) -> None:
     """Refuse a verbosity level outside 0-4 (a bool or a non-int is refused too).
 
@@ -513,6 +519,7 @@ DEFAULT_CONNECTIONS = 10
 DEFAULT_DURATION = 10.0
 DEFAULT_THREADS = 4
 DEFAULT_TIMEOUT = 30.0
+DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_THINK_TIME_JITTER = 0.5
 DEFAULT_MASTER_PORT = 9220
 
@@ -1544,6 +1551,8 @@ class BenchmarkConfig:
     # opt-in because it changes what is measured -- see needs_body() and the
     # docs/load-modes.md. A step that inspects the body reads it regardless.
     read_body: bool = True
+    #: Maximum decoded bytes per HTTP response body read.
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
 
 
 @dataclass
@@ -1616,6 +1625,7 @@ class AutofindConfig:
     export_interval: float | None = None
     #: 0 to 4, for the requests of every step. See ``BenchmarkConfig.verbosity``.
     verbosity: int = 0
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
 
 
 def error_percentage(errors: int, total: int) -> float:

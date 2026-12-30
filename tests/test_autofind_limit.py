@@ -22,6 +22,15 @@ def _ramp(server: str, path, *options: str):  # noqa: F811
     return cli(server, *ramp, "--json", str(path), *options)
 
 
+def test_autofind_applies_response_limit_to_each_step(server, tmp_path):  # noqa: F811
+    # The fixture serves two bytes. One byte must fail even the first step.
+    path = tmp_path / "af.json"
+    done = _ramp(server, path, "--max-users", "3", "--max-response-bytes", "1")
+    assert done.returncode == 1, done
+    (step,) = json.loads(path.read_text())["steps"]
+    assert step["total_errors"] == step["total_requests"] > 0
+
+
 def test_ramp_without_a_failure_reports_a_lower_bound(server, tmp_path):  # noqa: F811
     path = tmp_path / "af.json"
     done = _ramp(server, path, "--max-users", "7")

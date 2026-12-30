@@ -17,6 +17,7 @@ from pywrkr.config import (
     BenchmarkConfig,
     check_cookie,
     check_header,
+    check_max_response_bytes,
     check_method,
     check_url_chars,
     check_url_scheme,
@@ -86,12 +87,15 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
 
 
 def check_request_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:
-    """Refuse an invalid method, header, or static cookie.
+    """Refuse an invalid method, header, static cookie or response limit.
 
     Raises:
         ValueError: The method, header mapping or list of cookie strings has
             an invalid type or contains malformed request data.
     """
+    check_max_response_bytes(
+        config.max_response_bytes, names.get("max_response_bytes", "max_response_bytes")
+    )
     check_method(config.method, names.get("method", "method"))
     option = names.get("headers", "headers")
     if not isinstance(config.headers, Mapping):

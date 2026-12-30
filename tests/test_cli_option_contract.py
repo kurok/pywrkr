@@ -54,6 +54,7 @@ _MAIN = (
     Option("--ssl-verify", "ssl_verify"),
     Option("--allow-insecure-credentials", "allow_insecure_credentials"),
     Option("--ca-bundle", "ca_bundle", "test-ca.pem"),
+    Option("--max-response-bytes", "max_response_bytes", 4096),
     Option("--no-read-body", "no_read_body"),
     Option("-R --random-param", "random_param"),
     Option("-e --csv", "csv", "percentiles.csv"),

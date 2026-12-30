@@ -61,6 +61,7 @@ any logging setup Python writes them to stderr.
 | `http2` | `False` | Use HTTP/2 (needs the `http2` extra) |
 | `follow_redirects` | `False` | Follow 3xx responses |
 | `verify_content_length` | `False` | Check response lengths |
+| `max_response_bytes` | `16777216` | Positive integer. Limit per decoded HTTP body read. Larger responses count as `ResponseTooLargeError` |
 | `read_body` | `True` | Read response bodies |
 | `random_param` | `False` | Add a random query parameter per request |
 | `latency_breakdown` | `False` | Record DNS, connect, TLS and transfer times |
