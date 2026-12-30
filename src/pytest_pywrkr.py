@@ -31,6 +31,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -96,7 +97,7 @@ def resolve_target(url: str, base_url: "str | None") -> str:
     An absolute URL always wins, so one test can point somewhere else.
     """
     __tracebackhide__ = True  # keep the raw target out of pytest tracebacks
-    if "://" in url:
+    if urlsplit(url).scheme:
         return url
     if not base_url:
         # Imported here: this module must not import pywrkr at the top level.
