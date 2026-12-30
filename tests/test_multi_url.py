@@ -211,3 +211,41 @@ class TestRunMultiUrlReportsCrashes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[1].exit_code, 0)
         counts = [e["crashed_workers"] for e in data["endpoints"]]
         self.assertEqual(counts, [1, 0])
+
+
+class TestRunMultiUrlInterruption(unittest.IsolatedAsyncioTestCase):
+    async def test_sigint_during_finish_run_exits_130_and_skips_remaining_endpoint(self):
+        import json
+        from unittest.mock import patch
+
+        from pywrkr.config import BenchmarkConfig, WorkerStats
+        from pywrkr.exit_codes import EXIT_INTERRUPTED
+        from pywrkr.multi_url import run_multi_url
+
+        entries = [UrlEntry(url="http://example.com/a"), UrlEntry(url="http://example.com/b")]
+
+        for runner_code in (0, 1):
+            with self.subTest(runner_code=runner_code), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+
+                async def fake_runner(config, *, interrupt, on_complete):
+                    calls.append(config.url)
+                    on_complete(WorkerStats(), 1.0, 1)
+                    interrupt.interrupted.set()
+                    return WorkerStats(), runner_code
+
+                output = os.path.join(tmp, "combined.json")
+                config = BenchmarkConfig(url=entries[0].url, json_output=output, _quiet=True)
+                with patch("pywrkr.multi_url.run_benchmark", fake_runner):
+                    results = await run_multi_url(entries, config)
+
+                with open(output) as report:
+                    data = json.load(report)
+
+                self.assertEqual(calls, [entries[0].url])
+                self.assertEqual(len(results), 1)
+                self.assertTrue(results[0].interrupted)
+                self.assertEqual(results[0].exit_code, EXIT_INTERRUPTED)
+                self.assertTrue(data["interrupted"])
+                self.assertEqual(data["endpoints"][0]["exit_code"], EXIT_INTERRUPTED)
+                self.assertEqual(data["exit_code"], EXIT_INTERRUPTED)
