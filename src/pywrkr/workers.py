@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Coroutine, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
@@ -849,14 +849,31 @@ async def _stop_at_deadline(deadline: float, stop_event: asyncio.Event) -> None:
     stop_event.set()
 
 
-async def _cancel_task(task: "asyncio.Task | None") -> None:
-    """Cancel *task* (if any) and wait for it to finish."""
-    if task is None:
-        return
-    if not task.done():
+async def _join_cleanup(tasks: list[asyncio.Task]) -> asyncio.CancelledError | None:
+    """Wait for all children and return the first cancellation of the caller."""
+    cancelled = None
+    while any(not task.done() for task in tasks):
+        try:
+            # Unlike awaiting a child directly, wait() neither propagates its
+            # cancellation to us nor forwards our cancellation to its siblings.
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def _cancel_tasks(*tasks: asyncio.Task | None) -> None:
+    """Cancel siblings together, ignoring only the children's own cancellations."""
+    owned = [task for task in tasks if task is not None]
+    for task in owned:
         task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        _ = await task
+    cancelled = await _join_cleanup(owned)
+    errors = [task.exception() for task in owned if not task.cancelled()]
+    if cancelled is not None:
+        raise cancelled
+    for error in errors:
+        if error is not None:
+            raise error
 
 
 # ---------------------------------------------------------------------------
@@ -1796,9 +1813,10 @@ async def _wait_for_tail(pending: set[asyncio.Task], tail: StepTail, interrupt: 
         await asyncio.wait(
             {answered, signalled}, timeout=tail.grace, return_when=asyncio.FIRST_COMPLETED
         )
-    finally:
-        await _cancel_task(answered)
-        await _cancel_task(signalled)
+    except BaseException:
+        await _finish_cleanup(_cancel_tasks(answered, signalled), rollback=True)
+        raise
+    await _cancel_tasks(answered, signalled)
     tail.over = not interrupt.interrupted.is_set()
 
 
@@ -1860,13 +1878,60 @@ async def _await_workers(
                 task.cancel()
             if pending:
                 await asyncio.wait(pending)
-    finally:
-        for waiter in waiters:
-            waiter.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await waiter
+    except BaseException:
+        # A second cancellation during the join must not replace the first.
+        await _finish_cleanup(_cancel_tasks(*waiters), rollback=True)
+        raise
+    await _cancel_tasks(*waiters)
 
     return [_task_outcome(task) for task in tasks]
+
+
+async def _finish_cleanup(
+    cleanup: Coroutine[object, object, None], *, rollback: bool = False
+) -> None:
+    """Finish cleanup despite repeated cancellations, preserving the first failure."""
+    task = asyncio.create_task(cleanup)
+    cancelled = await _join_cleanup([task])
+    try:
+        task.result()
+    except (Exception, asyncio.CancelledError) as exc:
+        if not rollback and cancelled is None:
+            raise
+        # A transport exception can contain private connection details.
+        logger.warning("Run cleanup failed (%s)", type(exc).__name__)
+    if not rollback and cancelled is not None:
+        raise cancelled
+
+
+async def _abort_run(
+    tasks: list[asyncio.Task],
+    stop_event: asyncio.Event,
+    progress_task: asyncio.Task | None,
+    backend: Backend,
+    deadline_task: asyncio.Task | None,
+    relay_task: asyncio.Task | None,
+    streaming: StreamingExporter | None,
+) -> None:
+    """Reap a run's tasks before releasing the connection pool, even during startup."""
+    stop_event.set()
+    # On cancellation a worker can still be blocked in send(), unable to see
+    # stop_event. Collect even finished workers' exceptions on a failed start.
+    owned = [task for task in (progress_task, deadline_task, relay_task) if task is not None]
+    owned.extend(tasks)
+    for task in owned:
+        if not task.done():
+            task.cancel()
+
+    async def reap() -> None:
+        try:
+            await asyncio.gather(*owned, return_exceptions=True)
+            if streaming is not None:
+                await streaming.abort()
+        finally:
+            await backend.aclose()
+
+    await _finish_cleanup(reap(), rollback=True)
 
 
 async def _finalize_run(
@@ -1885,6 +1950,7 @@ async def _finalize_run(
     streaming: "StreamingExporter | None" = None,
     force_event: "asyncio.Event | None" = None,
     deadline_task: "asyncio.Task | None" = None,
+    relay_task: "asyncio.Task | None" = None,
     started_at: str | None = None,
     interrupt: "Interrupt | None" = None,
     tail: StepTail | None = None,
@@ -1919,7 +1985,6 @@ async def _finalize_run(
         # increments, so awaiting it can block up to ~1s past the real end of
         # load, which would inflate the reported duration and deflate RPS.
         end_time = time.monotonic()
-        await _cancel_task(deadline_task)
 
         # Surface (rather than silently swallow) any unexpected worker crash.
         # _execute_request only catches network errors; any other exception
@@ -1931,23 +1996,25 @@ async def _finalize_run(
         # race conditions where a still-running worker mutates stats during merge.
         stop_event.set()
         _ = await progress_task
-    finally:
-        # Cancellation-safe teardown: ensure the progress/dashboard task is
-        # always stopped (it loops on `while not stop.is_set()`), even if this
-        # coroutine is cancelled while awaiting gather above.
-        stop_event.set()
-        await _cancel_task(deadline_task)
-        if not progress_task.done():
-            progress_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await progress_task
-        await backend.aclose()
+        await _cancel_tasks(deadline_task, relay_task)
+    except BaseException:
+        await _abort_run(
+            tasks, stop_event, progress_task, backend, deadline_task, relay_task, streaming
+        )
+        raise
 
     streaming_errors: list[dict[str, str]] = []
+    try:
+        await _finish_cleanup(backend.aclose())
+        if streaming is not None:
+            # Emit a final snapshot even for a run cut short by SIGINT.
+            await streaming.aclose()
+    except BaseException:
+        # Cancellation can skip or interrupt the final drain.
+        if streaming is not None:
+            await _finish_cleanup(streaming.abort(), rollback=True)
+        raise
     if streaming is not None:
-        # Emits a final snapshot, so a run cut short by SIGINT still leaves its
-        # last state in the TSDB.
-        await streaming.aclose()
         # Closed, so the counts are final. A push that failed mid-run is a
         # failed export even if the closing push got through.
         streaming_errors = streaming.export_errors()
@@ -2095,97 +2162,101 @@ async def run_benchmark(
     data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
     length_refs = _LengthRefs(DeclaredLengths)
 
+    progress_task: asyncio.Task | None = None
+    deadline_task: asyncio.Task | None = None
+    relay_task: asyncio.Task | None = None
+    streaming: StreamingExporter | None = None
     backend = create_backend(config, config.connections)
-
-    for i in range(config.connections):
-        ws = WorkerStats()
-        all_stats.append(ws)
-        if config.scenario:
-            tasks.append(
-                asyncio.create_task(
-                    scenario_worker(
-                        i,
-                        config,
-                        ws,
-                        backend,
-                        stop_event,
-                        start_time,
-                        None,
-                        request_counter,
-                        rate_limiter,
-                        data_runtime,
-                        deadline,
-                        length_refs=length_refs,
-                    )
-                )
-            )
-        else:
-            tasks.append(
-                asyncio.create_task(
-                    worker(
-                        config,
-                        ws,
-                        backend,
-                        stop_event,
-                        request_counter,
-                        rate_limiter,
-                        deadline,
-                        start_time,
-                        length_refs=length_refs,
-                    )
-                )
-            )
-
-    progress_task = _create_progress_task(
-        config,
-        all_stats,
-        start_time,
-        stop_event,
-        duration=config.duration,
-        num_requests=config.num_requests,
-        quiet=quiet,
-        on_tick=on_tick,
-    )
-
-    streaming = _create_streaming_exporter(
-        config, all_stats, start_time, rate_limiter=rate_limiter, on_snapshot=on_snapshot
-    )
-    if streaming is not None:
-        await streaming.start()
-
-    deadline_task = (
-        asyncio.create_task(_stop_at_deadline(deadline, stop_event))
-        if deadline is not None
-        else None
-    )
-    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
     try:
-        return await _finalize_run(
-            tasks,
-            stop_event,
-            progress_task,
-            backend,
+        for i in range(config.connections):
+            ws = WorkerStats()
+            all_stats.append(ws)
+            if config.scenario:
+                tasks.append(
+                    asyncio.create_task(
+                        scenario_worker(
+                            i,
+                            config,
+                            ws,
+                            backend,
+                            stop_event,
+                            start_time,
+                            None,
+                            request_counter,
+                            rate_limiter,
+                            data_runtime,
+                            deadline,
+                            length_refs=length_refs,
+                        )
+                    )
+                )
+            else:
+                tasks.append(
+                    asyncio.create_task(
+                        worker(
+                            config,
+                            ws,
+                            backend,
+                            stop_event,
+                            request_counter,
+                            rate_limiter,
+                            deadline,
+                            start_time,
+                            length_refs=length_refs,
+                        )
+                    )
+                )
+
+        progress_task = _create_progress_task(
+            config,
             all_stats,
             start_time,
-            config,
-            rate_limiter,
-            config.connections,
+            stop_event,
+            duration=config.duration,
+            num_requests=config.num_requests,
             quiet=quiet,
-            on_complete=on_complete,
-            streaming=streaming,
-            force_event=force_event,
-            deadline_task=deadline_task,
-            started_at=started_at,
-            interrupt=interrupt,
-            length_refs=length_refs,
+            on_tick=on_tick,
         )
-    finally:
-        # Normal finalization drains the exporter. Cancellation can skip or
-        # interrupt that drain, so always reap any tasks still running.
+
+        streaming = _create_streaming_exporter(
+            config, all_stats, start_time, rate_limiter=rate_limiter, on_snapshot=on_snapshot
+        )
         if streaming is not None:
-            await streaming.abort()
-        await _cancel_task(deadline_task)
-        await _cancel_task(relay_task)
+            await streaming.start()
+
+        deadline_task = (
+            asyncio.create_task(_stop_at_deadline(deadline, stop_event))
+            if deadline is not None
+            else None
+        )
+        relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
+    except BaseException:
+        # Only startup owns the pool here. Once started, _finalize_run owns it.
+        await _abort_run(
+            tasks, stop_event, progress_task, backend, deadline_task, relay_task, streaming
+        )
+        raise
+
+    return await _finalize_run(
+        tasks,
+        stop_event,
+        progress_task,
+        backend,
+        all_stats,
+        start_time,
+        config,
+        rate_limiter,
+        config.connections,
+        quiet=quiet,
+        on_complete=on_complete,
+        streaming=streaming,
+        force_event=force_event,
+        deadline_task=deadline_task,
+        relay_task=relay_task,
+        started_at=started_at,
+        interrupt=interrupt,
+        length_refs=length_refs,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2265,7 +2336,6 @@ async def run_user_simulation(
     # a connection simultaneously.  Cap the pool at the configured connections
     # value (defaults to 10) or num_users, whichever is smaller.
     pool_limit = min(num_users, config.connections)
-    backend = create_backend(config, pool_limit)
     logger.debug(
         "User simulation: %d users, pool_limit=%d",
         num_users,
@@ -2288,47 +2358,46 @@ async def run_user_simulation(
     tasks = []
     active_users = ActiveUsers()
     LiveDashboard.warm_up(config)
-    start_time = time.monotonic()
-    started_at = started_at_now()
-    deadline = start_time + duration
+    progress_task: asyncio.Task | None = None
     deadline_task: asyncio.Task | None = None
-    # One runtime for the whole run: row cursors are shared so `unique` is unique
-    # across users, and counter() is monotonic across the run rather than per user.
-    data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
-    length_refs = _LengthRefs(DeclaredLengths)
-
-    # Ramp-up: stagger user launches
-    ramp_delay = config.ramp_up / num_users if config.ramp_up > 0 and num_users > 1 else 0
-
-    progress_task = _create_progress_task(
-        config,
-        all_stats,
-        start_time,
-        stop_event,
-        duration=duration,
-        active_users=active_users,
-        quiet=quiet,
-        on_tick=on_tick,
-    )
-
-    streaming = _create_streaming_exporter(
-        config,
-        all_stats,
-        start_time,
-        active_users=active_users,
-        rate_limiter=rate_limiter,
-        on_snapshot=on_snapshot,
-    )
-    if streaming is not None:
-        await streaming.start()
-
-    # Guard the window between backend creation and _finalize_run (which owns
-    # backend close + task teardown on normal completion). If this coroutine is
-    # cancelled during ramp-up -- a window that can span seconds to minutes --
-    # the pool and already-spawned worker tasks would otherwise be orphaned
-    # (leaked sockets, never-cancelled tasks).
-    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
+    relay_task: asyncio.Task | None = None
+    streaming: StreamingExporter | None = None
+    backend = create_backend(config, pool_limit)
     try:
+        start_time = time.monotonic()
+        started_at = started_at_now()
+        deadline = start_time + duration
+        # One runtime for the whole run: row cursors are shared so `unique` is unique
+        # across users, and counter() is monotonic across the run rather than per user.
+        data_runtime = DataRuntime.for_feeders(config.scenario.data if config.scenario else None)
+        length_refs = _LengthRefs(DeclaredLengths)
+
+        # Ramp-up: stagger user launches
+        ramp_delay = config.ramp_up / num_users if config.ramp_up > 0 and num_users > 1 else 0
+
+        progress_task = _create_progress_task(
+            config,
+            all_stats,
+            start_time,
+            stop_event,
+            duration=duration,
+            active_users=active_users,
+            quiet=quiet,
+            on_tick=on_tick,
+        )
+
+        streaming = _create_streaming_exporter(
+            config,
+            all_stats,
+            start_time,
+            active_users=active_users,
+            rate_limiter=rate_limiter,
+            on_snapshot=on_snapshot,
+        )
+        if streaming is not None:
+            await streaming.start()
+
+        relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop_event, force_event))
         deadline_task = asyncio.create_task(_stop_at_deadline(deadline, stop_event))
         for i in range(num_users):
             if stop_event.is_set():
@@ -2379,49 +2448,34 @@ async def run_user_simulation(
                 # at once instead of holding the run for the rest of the delay.
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop_event.wait(), timeout=ramp_delay)
-
-        return await _finalize_run(
-            tasks,
-            stop_event,
-            progress_task,
-            backend,
-            all_stats,
-            start_time,
-            config,
-            rate_limiter,
-            num_users,
-            quiet=quiet,
-            on_complete=on_complete,
-            streaming=streaming,
-            force_event=force_event,
-            deadline_task=deadline_task,
-            started_at=started_at,
-            interrupt=interrupt,
-            tail=tail,
-            length_refs=length_refs,
-        )
     except BaseException:
-        # Cancellation (or any other failure) before/within _finalize_run:
-        # stop and reap outstanding worker tasks, cancel the progress task,
-        # and close the pool if _finalize_run did not already do so.
-        stop_event.set()
-        await _cancel_task(deadline_task)
-        await _cancel_task(relay_task)
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        if not progress_task.done():
-            progress_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await progress_task
-        # aclose() is idempotent on both backends, so no "already closed" check.
-        await backend.aclose()
+        # Only startup owns the pool here. Once started, _finalize_run owns it.
+        await _abort_run(
+            tasks, stop_event, progress_task, backend, deadline_task, relay_task, streaming
+        )
         raise
-    finally:
-        # Also covers cancellation during ramp-up, before _finalize_run.
-        if streaming is not None:
-            await streaming.abort()
-        await _cancel_task(relay_task)
+
+    return await _finalize_run(
+        tasks,
+        stop_event,
+        progress_task,
+        backend,
+        all_stats,
+        start_time,
+        config,
+        rate_limiter,
+        num_users,
+        quiet=quiet,
+        on_complete=on_complete,
+        streaming=streaming,
+        force_event=force_event,
+        deadline_task=deadline_task,
+        relay_task=relay_task,
+        started_at=started_at,
+        interrupt=interrupt,
+        tail=tail,
+        length_refs=length_refs,
+    )
 
 
 # ---------------------------------------------------------------------------
