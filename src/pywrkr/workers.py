@@ -849,14 +849,31 @@ async def _stop_at_deadline(deadline: float, stop_event: asyncio.Event) -> None:
     stop_event.set()
 
 
-async def _cancel_task(task: "asyncio.Task | None") -> None:
-    """Cancel *task* (if any) and wait for it to finish."""
-    if task is None:
-        return
-    if not task.done():
+async def _join_cleanup(tasks: list[asyncio.Task]) -> asyncio.CancelledError | None:
+    """Wait for all children and return the first cancellation of the caller."""
+    cancelled = None
+    while any(not task.done() for task in tasks):
+        try:
+            # Unlike awaiting a child directly, wait() neither propagates its
+            # cancellation to us nor forwards our cancellation to its siblings.
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def _cancel_tasks(*tasks: asyncio.Task | None) -> None:
+    """Cancel siblings together, ignoring only the children's own cancellations."""
+    owned = [task for task in tasks if task is not None]
+    for task in owned:
         task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        _ = await task
+    cancelled = await _join_cleanup(owned)
+    errors = [task.exception() for task in owned if not task.cancelled()]
+    if cancelled is not None:
+        raise cancelled
+    for error in errors:
+        if error is not None:
+            raise error
 
 
 # ---------------------------------------------------------------------------
@@ -1796,9 +1813,10 @@ async def _wait_for_tail(pending: set[asyncio.Task], tail: StepTail, interrupt: 
         await asyncio.wait(
             {answered, signalled}, timeout=tail.grace, return_when=asyncio.FIRST_COMPLETED
         )
-    finally:
-        await _cancel_task(answered)
-        await _cancel_task(signalled)
+    except BaseException:
+        await _finish_cleanup(_cancel_tasks(answered, signalled), rollback=True)
+        raise
+    await _cancel_tasks(answered, signalled)
     tail.over = not interrupt.interrupted.is_set()
 
 
@@ -1860,11 +1878,11 @@ async def _await_workers(
                 task.cancel()
             if pending:
                 await asyncio.wait(pending)
-    finally:
-        for waiter in waiters:
-            waiter.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await waiter
+    except BaseException:
+        # A second cancellation during the join must not replace the first.
+        await _finish_cleanup(_cancel_tasks(*waiters), rollback=True)
+        raise
+    await _cancel_tasks(*waiters)
 
     return [_task_outcome(task) for task in tasks]
 
@@ -1874,14 +1892,7 @@ async def _finish_cleanup(
 ) -> None:
     """Finish cleanup despite repeated cancellations, preserving the first failure."""
     task = asyncio.create_task(cleanup)
-    cancelled = None
-    while not task.done():
-        try:
-            # Cancelling wait() leaves the child running. Keep a strong reference
-            # and join it before returning control to the caller.
-            await asyncio.wait({task})
-        except asyncio.CancelledError as exc:
-            cancelled = cancelled or exc
+    cancelled = await _join_cleanup([task])
     try:
         task.result()
     except (Exception, asyncio.CancelledError) as exc:
@@ -1974,7 +1985,6 @@ async def _finalize_run(
         # increments, so awaiting it can block up to ~1s past the real end of
         # load, which would inflate the reported duration and deflate RPS.
         end_time = time.monotonic()
-        await _cancel_task(deadline_task)
 
         # Surface (rather than silently swallow) any unexpected worker crash.
         # _execute_request only catches network errors; any other exception
@@ -1986,7 +1996,7 @@ async def _finalize_run(
         # race conditions where a still-running worker mutates stats during merge.
         stop_event.set()
         _ = await progress_task
-        await _cancel_task(relay_task)
+        await _cancel_tasks(deadline_task, relay_task)
     except BaseException:
         await _abort_run(
             tasks, stop_event, progress_task, backend, deadline_task, relay_task, streaming

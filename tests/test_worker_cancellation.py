@@ -65,6 +65,51 @@ class TestWorkerCancellation(unittest.IsolatedAsyncioTestCase):
                     await task
                 self.assertEqual(backend.pending_at_close, [set()])
 
+    async def test_caller_cancellation_while_joining_side_tasks_is_not_lost(self):
+        for target in ("_relay_interrupt", "_stop_at_deadline", "Event.wait", "_wait_stop"):
+            with self.subTest(target=target):
+                async with asyncio.timeout(2):
+                    backend = _BlockedBackend()
+                    # Without streaming, the only Event.wait tasks are the stop/force pair.
+                    snapshots = []
+                    task = self._start_run(
+                        run_benchmark,
+                        backend,
+                        on_snapshot=None if target == "Event.wait" else snapshots.append,
+                    )
+                    await backend.in_send.wait()
+                    children = asyncio.all_tasks() - backend.before_run
+                    child = next(t for t in children if t.get_coro().__qualname__.endswith(target))
+                    if target == "_wait_stop":
+                        # Cancel one event-loop turn after progress stops, as the
+                        # runner joins the interrupt relay.
+                        loop = asyncio.get_running_loop()
+                        child.add_done_callback(lambda _: loop.call_soon(task.cancel, "lost"))
+                    else:
+                        child.add_done_callback(lambda _: task.cancel("lost"))
+                    for worker in backend.workers:
+                        worker.cancel()
+                    with self.assertRaises(asyncio.CancelledError) as caught:
+                        await task
+                    self.assertEqual(caught.exception.args, ("lost",))
+                    self.assertEqual(backend.pending_at_close, [set()])
+                    self.assertEqual(asyncio.all_tasks() - backend.before_run, set())
+
+    async def test_second_cancellation_during_waiter_cleanup_preserves_the_first(self):
+        backend = _BlockedBackend()
+        task = self._start_run(run_benchmark, backend)
+        async with asyncio.timeout(2):
+            await backend.in_send.wait()
+            children = asyncio.all_tasks() - backend.before_run
+            waiter = next(t for t in children if t.get_coro().__qualname__ == "Event.wait")
+            waiter.add_done_callback(lambda _: task.cancel("second"))
+            task.cancel("first")
+            with self.assertRaises(asyncio.CancelledError) as caught:
+                await task
+        self.assertEqual(caught.exception.args, ("first",))
+        self.assertEqual(backend.pending_at_close, [set()])
+        self.assertEqual(asyncio.all_tasks() - backend.before_run, set())
+
     async def test_cancellation_during_backend_close_aborts_exporter(self):
         closing = asyncio.Event()
         release = asyncio.Event()
