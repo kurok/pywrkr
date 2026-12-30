@@ -133,6 +133,47 @@ def test_a_ramp_says_that_the_target_is_an_average(caplog):
 
 
 @pytest.mark.parametrize(
+    ("rate", "floor", "threshold_fails", "existing", "expected_code", "save"),
+    [
+        pytest.param(100, 90, False, False, 1, False, id="rate-floor-miss"),
+        pytest.param(100, 90, True, True, 2, False, id="rate-floor-and-threshold-miss"),
+        pytest.param(10, 90, False, False, 0, True, id="rate-floor-met"),
+        pytest.param(100, 5, False, False, 0, True, id="advisory-shortfall"),
+    ],
+)
+def test_baseline_save_uses_rate_floor_verdict(
+    rate, floor, threshold_fails, existing, expected_code, save, tmp_path, capsys
+):
+    baseline, report = tmp_path / "baseline.json", tmp_path / "report.json"
+    if existing:
+        baseline.write_bytes(b"prior baseline")
+    config = BenchmarkConfig(
+        url="http://h/",
+        duration=1.0,
+        rate=rate,
+        fail_on_rate=floor,
+        thresholds=[parse_threshold("p95 < 0ms")] if threshold_fails else [],
+        save_baseline=str(baseline),
+        json_output=str(report),
+    )
+
+    code = _finish(config, WorkerStats(total_requests=10, latencies=[0.01] * 10))
+
+    assert code == expected_code
+    verdict = json.loads(report.read_text())["rate_verdict"]
+    assert verdict["floor_failed"] is (not save)
+    assert verdict["passed"] is (rate == 10)
+    if save:
+        assert json.loads(baseline.read_text())["rate_verdict"] == verdict
+    else:
+        if existing:
+            assert baseline.read_bytes() == b"prior baseline"
+        else:
+            assert not baseline.exists()
+        assert f"Baseline not saved to {baseline}:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     ("options", "expected"),
     [
         ({}, 0),

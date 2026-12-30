@@ -203,17 +203,18 @@ What is requested is not compared: the path, method, headers, body and the steps
 
 ### When the save is skipped
 
-`--save-baseline` never replaces a file with an incomplete run. It writes nothing and prints
-`Baseline not saved to FILE: <reason>` on stderr when:
+`--save-baseline` leaves the destination untouched and prints `Baseline not saved to FILE: <reason>`
+on stderr in any of these cases.
 
-- the run was interrupted;
-- every request failed (for WebSocket, no socket opened);
-- a connection or virtual user crashed;
-- an output file such as `--json` could not be written;
-- a distributed master got results from only some workers and `--allow-partial` is not set.
+- The run was interrupted.
+- Every request failed (for WebSocket, no socket opened).
+- A connection or virtual user crashed.
+- The achieved rate fell below the `--fail-on-rate` floor.
+- An output file such as `--json` could not be written.
+- A distributed master got results from only some workers and `--allow-partial` is off.
 
-The exit code does not change. A run that ends `2`, `3` or `4` is saved, because its numbers are
-complete. A skipped save does not delete an existing file.
+Skipping the save leaves the exit code unchanged. A threshold breach, a baseline regression, an
+export failure or an advisory rate shortfall alone still allows a save.
 
 ### Keeping a baseline up to date
 
@@ -408,9 +409,9 @@ Read these lines or use `--strict-config`.
 | Config differs for an endpoint | Warning | Exit `1` for that endpoint, instead of `3` |
 
 Endpoints that did not run because of an interrupt are listed as `NOT RUN`, and the exit code is
-`130`. Each endpoint's `exit_code` in `--json` includes the gate's verdict. `--save-baseline` writes
-nothing when the run was interrupted, any endpoint failed or an output file could not be written. See
-[When the save is skipped](#when-the-save-is-skipped).
+`130`. Each endpoint's `exit_code` in `--json` includes the gate's verdict. If any endpoint misses
+its `--fail-on-rate` floor, the combined baseline is skipped even when a threshold breach takes
+precedence in the exit code. See [the save rules](#when-the-save-is-skipped).
 
 ## GitHub Action
 
