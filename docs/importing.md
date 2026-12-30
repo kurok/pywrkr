@@ -96,8 +96,8 @@ For the others, a warning names the steps and the place (path, header or body):
   holds as long as the recorded `ETag` or date is still valid.
 - The pause on a step runs after its request. It is the time between the end of this request and the
   start of the next kept one, times the multiplier, limited to 30 seconds and rounded to 0.01.
-  Without timestamps, this request's duration is used. A zero pause is not written, and the last
-  step has none.
+  If any kept request is missing a usable timestamp, the import uses each request's duration for
+  its pause. The import omits zero pauses and leaves the last kept step without a pause.
 
 ### URL-file output
 

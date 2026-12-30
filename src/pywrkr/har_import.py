@@ -759,16 +759,10 @@ def har_to_scenario(
             "which preserves absolute URLs."
         )
 
-    # Each gap precedes an entry, but the runner pauses after the preceding step.
-    think_times = (
-        _compute_think_times(entries, config.think_time_multiplier)[1:] + [0.0]
-        if config.add_think_time
-        else [0.0] * len(entries)
-    )
-
     steps: list[dict] = []
+    kept_entries: list[HarEntry] = []
     not_asserted: list[str] = []
-    for i, entry in enumerate(entries):
+    for entry in entries:
         parts = urlsplit(entry.url)
         # Use path + query as the step path (scenario is relative to base URL)
         path = parts.path or "/"
@@ -816,10 +810,6 @@ def har_to_scenario(
         if config.assert_status and assertable and repeatable:
             step["assert_status"] = entry.status
 
-        # Think time
-        if think_times[i] > 0:
-            step["think_time"] = think_times[i]
-
         reason = _load_problem(step)
         if reason:
             logger.warning(
@@ -829,11 +819,20 @@ def har_to_scenario(
             )
             continue
         steps.append(step)
+        kept_entries.append(entry)
         if config.assert_status and not repeatable:
             not_asserted.append(f"{step['name']} ({entry.status})")
 
     if not steps:
         raise ValueError("Nothing to write: a scenario cannot hold any of the recorded requests")
+
+    if config.add_think_time:
+        think_times = _compute_think_times(kept_entries, config.think_time_multiplier)
+        # Each gap before a kept entry is a pause after the preceding step.
+        for step, gap in zip(steps[:-1], think_times[1:], strict=True):
+            if gap > 0:
+                step["think_time"] = gap
+
     _warn_on_recorded_templates(steps)
     if not_asserted:
         logger.warning(
