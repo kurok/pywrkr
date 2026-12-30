@@ -204,13 +204,11 @@ class TestCsvProfileValidation:
         with pytest.raises(ValueError, match="No data points"):
             CsvProfile(path)
 
-    def test_single_column_rows_skipped(self):
-        """Rows with fewer than 2 columns are silently skipped."""
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
-            f.write("time_sec,rate\n0,100\nbadrow\n60,500\n")
-            path = f.name
-        p = CsvProfile(path)
-        assert len(p._times) == 2
+    def test_single_column_rows_are_refused(self, tmp_path):
+        path = tmp_path / "profile.csv"
+        path.write_text("time_sec,rate\n0,100\nbadrow\n60,500\n")
+        with pytest.raises(ValueError, match=r"at least two columns .*line 3"):
+            CsvProfile(str(path))
 
     def test_factor_header_detected(self):
         """'factor' header should trigger multiplier mode, same as 'multiplier'."""
