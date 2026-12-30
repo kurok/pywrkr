@@ -300,7 +300,8 @@ def run_uses_tls(urls: Iterable[str], scenario: "Scenario | None" = None) -> boo
 
 def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> bool:
     """True when the run sends a credential: Basic auth, cookies, a credential
-    header (on the config or on a scenario step) or userinfo in a target URL."""
+    header (on the config or on a scenario step) or userinfo in a target or
+    scenario WebSocket URL."""
     if config.basic_auth or config.cookies:
         return True
     names = list(config.headers or {})
@@ -309,9 +310,13 @@ def credentials_in_use(config: "BenchmarkConfig", targets: Iterable[str]) -> boo
             names += list(step.headers or {})
     if any(is_credential_name(name) for name in names):
         return True
-    for target in targets:
+    candidates = list(targets)
+    if config.scenario is not None:
+        candidates.extend(step.ws for step in config.scenario.steps if step.ws)
+    for target in candidates:
         try:
-            if urlparse(target).username:
+            parsed = urlparse(target)
+            if parsed.username or parsed.password:
                 return True
         except ValueError:
             continue
