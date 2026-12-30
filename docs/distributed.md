@@ -152,9 +152,22 @@ one of these, the master discards that worker's result with an error, and the ru
 
 A worker of version 6.0.0 or earlier sends samples only. Above 100,000 requests the master then logs
 a warning, and takes the min, max, mean, stdev and connection counts of that worker from its sample.
-Such a worker also still sends every step latency, so a long scenario run can exceed the message
-limit. An older master accepts the result of a newer worker, but reports the min and max of the
-samples. Use the same version on all nodes.
+An older master accepts the result of a newer worker, but reports the min and max of the samples.
+Use the same version on all nodes.
+
+### Worker result limits
+
+The master discards an oversized result and logs the field that exceeded its limit. The other
+workers' results still count. In addition to the 256 MiB message limit, each worker can send up to
+100,000 `rps_timeline` entries, 100,000 latency breakdowns and four HTTP version counters
+(`1.1`, `2`, `3` and `unknown`). With `--verify-length`, the master allows one target per
+configured scenario step, or one for a single URL, with up to 1,000 distinct lengths per target.
+
+Step statistics share 500 names and one `[other steps]` row. Steps with latency samples share a
+budget of 80,000 samples, with a minimum capacity of 10,000 per step. A worker of version 6.0.0
+or earlier sends every step latency. The master accepts up to 5,010,000 such samples in total,
+the most a current worker can send across all 501 rows. Long runs with older workers can exceed
+this limit even when the result fits in one message.
 
 ### Throughput timeline
 
