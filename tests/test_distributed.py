@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from pywrkr import distributed as _dist
 from pywrkr.config import (
+    LATENCY_PHASES,
     BenchmarkConfig,
     Interrupt,
     LatencyBreakdown,
@@ -254,6 +255,109 @@ class TestMalformedStats(unittest.TestCase):
         self.assertEqual(restored.status_codes[200], 42)
         self.assertEqual(list(restored.latencies), [0.01, 0.02])
         self.assertEqual(restored.rps_timeline, [(0.0, 20), (1.0, 22)])
+
+
+class TestWorkerStatsBounds(unittest.TestCase):
+    """Check collection sizes before copying or converting worker-supplied entries."""
+
+    def test_timeline_and_breakdowns_accept_the_limit_and_reject_one_more(self):
+        with (
+            patch.object(_dist, "MAX_TIMELINE_ENTRIES", 2),
+            patch.object(_dist, "DEFAULT_RESERVOIR_SIZE", 2),
+        ):
+            stats = WorkerStats(rps_timeline=[(0.0, 1), (1.0, 2)])
+            stats.breakdowns.extend([LatencyBreakdown(), LatencyBreakdown()])
+            data = json.loads(json.dumps(_serialize_stats(stats)))
+            back = _deserialize_stats(data)
+            self.assertEqual(back.rps_timeline, stats.rps_timeline)
+            self.assertEqual(len(back.breakdowns), 2)
+            for field in ("rps_timeline", "breakdowns"):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                    _deserialize_stats({field: [*data[field], data[field][0]]})
+
+    def test_oversized_arrays_are_rejected_before_iteration_or_copying(self):
+        class Unreadable(list):
+            def __len__(self):
+                return 100_001
+
+            def __iter__(self):
+                raise AssertionError("read entries before checking the size")
+
+        for field in ("rps_timeline", "breakdowns", "declared_lengths"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                _deserialize_stats({field: Unreadable()})
+
+    def test_versions_and_breakdown_phases_are_bounded(self):
+        versions = dict.fromkeys(("1.1", "2", "3", "unknown"), 1)
+        self.assertEqual(_deserialize_stats({"http_versions": versions}).http_versions, versions)
+        with self.assertRaisesRegex(ValueError, "http_versions"):
+            _deserialize_stats({"http_versions": {**versions, "extra": 1}})
+        with self.assertRaisesRegex(ValueError, "breakdowns.available"):
+            _deserialize_stats({"breakdowns": [{"available": [*LATENCY_PHASES, "dns"]}]})
+        with self.assertRaisesRegex(ValueError, "breakdowns_running.min has"):
+            _deserialize_stats(
+                {
+                    "breakdowns_running": {
+                        "min": dict.fromkeys((*LATENCY_PHASES, "extra"), 1),
+                        "new_connections": 0,
+                    }
+                }
+            )
+
+    def test_all_step_maps_are_bounded_even_without_matching_samples(self):
+        for field in (
+            "step_latencies",
+            "step_latencies_running",
+            "step_latencies_total_seen",
+            "step_errors",
+            "step_requests",
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field + " has"):
+                _deserialize_stats({field: dict.fromkeys(map(str, range(502)), 1)})
+
+    def test_step_maps_share_the_name_limit_including_the_overflow_row(self):
+        stats = WorkerStats()
+        for i in range(501):
+            stats.step_requests[stats.step_key(str(i))] += 1
+        data = _serialize_stats(stats)
+        self.assertEqual(_deserialize_stats(data).step_requests["[other steps]"], 1)
+        with self.assertRaisesRegex(ValueError, "step_"):
+            _deserialize_stats({**data, "step_errors": {"another": 1}})
+
+    def test_merged_steps_share_capacity_but_older_workers_sent_every_sample(self):
+        with (
+            patch("pywrkr.config.STEP_SAMPLE_BUDGET", 8),
+            patch("pywrkr.config.STEP_RESERVOIR_SIZE", 2),
+        ):
+            stats = WorkerStats()
+            stats.step_latencies["a"].extend([0.1] * 2)
+            stats.step_latencies["b"].extend([0.2] * 2)
+            data = _serialize_stats(merge_stats([stats, stats]))
+            self.assertEqual(len(_deserialize_stats(data).step_latencies["a"]), 4)
+            data["step_latencies"]["a"] = [0.1] * 5
+            data["step_latencies_total_seen"]["a"] = 5
+            with self.assertRaisesRegex(ValueError, "step_latencies"):
+                _deserialize_stats(data)
+            old = _deserialize_stats({"step_latencies": data["step_latencies"]})
+            self.assertEqual(old.step_requests, {"a": 5, "b": 4})
+
+    def test_legacy_step_samples_are_bounded_in_total_before_conversion(self):
+        with patch.object(_dist, "_MAX_STEP_SAMPLES", 5):
+            samples = {"a": [0.1] * 3, "b": [0.2] * 2}
+            self.assertEqual(_deserialize_stats({"step_latencies": samples}).step_requests["a"], 3)
+            samples["a"][0] = "bad"
+            with self.assertRaisesRegex(ValueError, "step_latencies.*number"):
+                _deserialize_stats({"step_latencies": samples})
+            samples["b"].append(0.2)
+            with self.assertRaisesRegex(ValueError, "step_latencies has"):
+                _deserialize_stats({"step_latencies": samples})
+
+    def test_declared_lengths_cannot_exceed_the_configured_target_count(self):
+        data = {"declared_lengths": [["GET", "/a", []], ["GET", "/b", [[5, 1]]]]}
+        back = _deserialize_stats(data, max_length_targets=2)
+        self.assertEqual(back.declared_lengths["GET", "/b"].counts, {5: 1})
+        with self.assertRaisesRegex(ValueError, "declared_lengths has"):
+            _deserialize_stats(data, max_length_targets=1)
 
 
 class TestTrafficProfileSerialization(unittest.TestCase):

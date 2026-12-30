@@ -28,12 +28,14 @@ from pywrkr.backends import (
 )
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
+    _MAX_STEP_NAMES,
     DEFAULT_CONNECTIONS,
     DEFAULT_RESERVOIR_SIZE,
     DEFAULT_THINK_TIME_JITTER,
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
     LATENCY_PHASES,
+    MAX_TIMELINE_ENTRIES,
     STEP_RESERVOIR_SIZE,
     BenchmarkConfig,
     BreakdownSampler,
@@ -61,6 +63,7 @@ from pywrkr.config import (
     normalize_content_encoding,
     parse_extract_spec,
     rps_slot_duration,
+    step_sample_capacity,
     validate_target_url,
 )
 from pywrkr.exit_codes import (
@@ -993,12 +996,62 @@ def _field_mapping(data: dict, key: str) -> dict:
     return value
 
 
-def _field_sequence(data: dict, key: str) -> list:
-    """The list at *key*, or a clear ValueError naming the field."""
+def _field_sequence(data: dict, key: str) -> Sequence:
+    """The array at *key*, without copying it before checking its size."""
     value = data.get(key, [])
     if not isinstance(value, (list, tuple)):
         raise ValueError(f"{key} must be an array, got {type(value).__name__}")
-    return list(value)
+    return value
+
+
+# WorkerStats.step_key reserves one additional row for "[other steps]".
+_MAX_STEP_ROWS = _MAX_STEP_NAMES + 1
+_MAX_STEP_SAMPLES = _MAX_STEP_ROWS * step_sample_capacity(_MAX_STEP_ROWS)
+# normalize_http_version produces 1.1, 2, 3 or unknown.
+_MAX_HTTP_VERSIONS = 4
+
+
+def _check_size(name: str, count: int, limit: int) -> None:
+    if count > limit:
+        raise ValueError(f"{name} has {count} entries, more than the limit of {limit}")
+
+
+def _check_stats_sizes(data: dict, max_length_targets: int) -> None:
+    """Bound worker collections before constructing any per-entry objects."""
+    _check_size("rps_timeline", len(_field_sequence(data, "rps_timeline")), MAX_TIMELINE_ENTRIES)
+    _check_size("breakdowns", len(_field_sequence(data, "breakdowns")), DEFAULT_RESERVOIR_SIZE)
+    _check_size("http_versions", len(_field_mapping(data, "http_versions")), _MAX_HTTP_VERSIONS)
+    if data.get("declared_lengths") is not None:
+        targets = _field_sequence(data, "declared_lengths")
+        _check_size("declared_lengths", len(targets), max_length_targets)
+
+    names: set[str] = set()
+    for key in (
+        "step_latencies",
+        "step_latencies_total_seen",
+        "step_latencies_running",
+        "step_requests",
+        "step_errors",
+    ):
+        mapping = _field_mapping(data, key)
+        _check_size(key, len(mapping), _MAX_STEP_ROWS)
+        names.update(mapping)
+        _check_size(f"{key} (combined step names)", len(names), _MAX_STEP_ROWS)
+
+    # Before step reservoirs a worker sent every latency, without either
+    # metadata map. Allow it the largest current worker's entire sample budget.
+    steps = _field_mapping(data, "step_latencies")
+    sampled = "step_latencies_total_seen" in data or "step_latencies_running" in data
+    capacity = step_sample_capacity(len(steps))
+    total = 0
+    for key, samples in steps.items():
+        name = f"step_latencies[{_peer_repr(key, 40)}]"
+        if not isinstance(samples, (list, tuple)):
+            raise ValueError(f"{name} must be an array, got {type(samples).__name__}")
+        if sampled:
+            _check_size(name, len(samples), capacity)
+        total += len(samples)
+        _check_size("step_latencies", total, _MAX_STEP_SAMPLES)
 
 
 # Above this a float stops counting by ones, so sums and differences of wire
@@ -1040,10 +1093,10 @@ def _sample_list(
     if not isinstance(value, (list, tuple)):
         raise ValueError(f"{name} must be an array, got {type(value).__name__}")
     items = value[:limit] if limit is not None else value
-    return [
-        x if allow_inf and x == math.inf else _non_negative(f"{i}", x, name)
-        for i, x in enumerate(items)
-    ]
+    for i, x in enumerate(items):
+        if not (allow_inf and x == math.inf):
+            _non_negative(f"{i}", x, name)
+    return items if isinstance(items, list) else list(items)
 
 
 def _checked_seen(name: str, seen: int, kept: int, size: int = DEFAULT_RESERVOIR_SIZE) -> int:
@@ -1094,8 +1147,9 @@ def _latency_sampler(
     seen_name = f"{name}_total_seen"
     seen = _checked_seen(seen_name, int(_non_negative(seen_name, total_seen)), len(items), size)
     if len(items) > DEFAULT_RESERVOIR_SIZE:
-        # Every latency of an older worker's step; from_list keeps the first ones.
-        items = random.sample(items, len(items))
+        # An older worker sent every step latency. Sample uniformly without
+        # allocating a shuffled copy of the entire list.
+        items = random.sample(items, DEFAULT_RESERVOIR_SIZE)
     sampler = LatencySampler.from_list(items, total_seen=seen)
     if running is None:
         return sampler
@@ -1151,6 +1205,8 @@ def _breakdown_sampler(items: list[LatencyBreakdown], data: dict) -> BreakdownSa
     reused_kept = sum(b.is_reused for b in items)
     if not len(items) - reused_kept <= new <= seen - reused_kept:
         raise ValueError(f"{name} has {new} new_connections, which its samples cannot have")
+    for side in ("min", "max"):
+        _check_size(f"{name}.{side}", len(_field_mapping(running, side)), len(LATENCY_PHASES))
     lows, highs = (
         {k: _non_negative(k, v, f"{name}.{side}") for k, v in _field_mapping(running, side).items()}
         for side in ("min", "max")
@@ -1234,12 +1290,16 @@ def _reported_duration(value: object, limit: float) -> float | None:
     return float(value)
 
 
-def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats:
+def _deserialize_stats(
+    data: dict, max_span: float | None = None, *, max_length_targets: int = 1_000
+) -> WorkerStats:
     """Deserialize a dict back into WorkerStats.
 
     *max_span* is the longest time, in seconds, that a run can last. With it,
     a timeline that spans more, or a per-second series longer than it, is
     rejected, so a peer cannot size the master's lists and loops.
+    The master supplies *max_length_targets* from its own configuration.
+    Without a configuration, allow up to a million declared length pairs.
 
     Raises:
         ValueError: The payload does not conform. Every check names the field
@@ -1251,6 +1311,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
     if not isinstance(data, dict):
         raise ValueError(f"expected an object, got {type(data).__name__}")
 
+    _check_stats_sizes(data, max_length_targets)
     ws = WorkerStats()
     # A negative counter would cancel out another worker's count in the merge.
     ws.total_requests = int(_non_negative("total_requests", data.get("total_requests", 0)))
@@ -1347,7 +1408,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
                 raise ValueError(f"rps_per_second entry must be a non-negative integer, got {c!r}")
             if c > _MAX_WIRE_NUMBER:
                 raise ValueError("rps_per_second entry is too large")
-        ws.rps_per_second = per_second
+        ws.rps_per_second = list(per_second)
     # Previously missing:
     step_seen = _field_mapping(data, "step_latencies_total_seen")
     step_running = _field_mapping(data, "step_latencies_running")
@@ -1379,6 +1440,7 @@ def _deserialize_stats(data: dict, max_span: float | None = None) -> WorkerStats
                 raise ValueError(
                     f"breakdowns.available must be an array, got {type(available).__name__}"
                 )
+            _check_size("breakdowns.available", len(available), len(LATENCY_PHASES))
             if any(not isinstance(p, str) or p not in LATENCY_PHASES for p in available):
                 raise ValueError("breakdowns.available has an unknown phase")
         is_reused = b.get("is_reused", False)
@@ -2493,7 +2555,13 @@ async def run_master(
                     )
                 elif msg.get("type") == "result":
                     try:
-                        ws = _deserialize_stats(msg["stats"], max_span=longest_run())
+                        # Lengths are keyed by method and literal path, independent
+                        # of the cap on distinct step names.
+                        ws = _deserialize_stats(
+                            msg["stats"],
+                            max_span=longest_run(),
+                            max_length_targets=len(config.scenario.steps) if config.scenario else 1,
+                        )
                         # A value that slipped past validation fails here and
                         # is charged to this worker, not to the whole merge.
                         merge_worker_stats([ws])
