@@ -102,6 +102,15 @@ class TestYAxisMargin:
         title_x, label_start = _title_x_and_label_start(svg)
         assert title_x + 6 < label_start
 
+    @pytest.mark.parametrize("chart", [bar_chart, line_chart])
+    @pytest.mark.parametrize(
+        "expected", [[0, 0.001, 0.002, 0.003, 0.004], [0, 1e-9, 2e-9, 3e-9, 4e-9]]
+    )
+    def test_fmt_small_tick_values_distinct(self, chart, expected):
+        root = parse(chart(["a"], [expected[-1]]))
+        ticks = [float(t.text) for t in root.iter(f"{NS}text") if t.get("text-anchor") == "end"]
+        assert ticks == expected
+
 
 class TestPickLabels:
     def test_all_when_few(self):
@@ -133,6 +142,21 @@ class TestBarChart:
     def test_horizontal(self):
         root = parse(bar_chart(["a", "b"], [1, 2], horizontal=True, unit=" ms"))
         assert titles(root) == ["a: 1 ms", "b: 2 ms"]
+
+    @pytest.mark.parametrize("horizontal", [False, True])
+    @pytest.mark.parametrize(
+        ("options", "fills", "first_label"),
+        [
+            ({"colors": []}, ["#4caf50", "#4caf50"], "<a>"),
+            ({"colors": ["#0f0"], "tooltip_labels": ["<custom>"]}, ["#0f0", "#0f0"], "<custom>"),
+        ],
+    )
+    def test_bar_chart_empty_colors_and_short_tooltips(
+        self, horizontal, options, fills, first_label
+    ):
+        root = parse(bar_chart(["<a>", "b & c"], [1, 2], horizontal=horizontal, **options))
+        assert [rect.get("fill") for rect in root.iter(f"{NS}rect")] == fills
+        assert titles(root) == [f"{first_label}: 1", "b & c: 2"]
 
     def test_empty(self):
         assert "No data" in bar_chart([], [])
@@ -166,6 +190,33 @@ class TestDonut:
     def test_single_slice(self):
         root = parse(donut_chart(["200"], [5], ["#0f0"]))
         assert len(list(root.iter(f"{NS}circle"))) == 1
+
+    @pytest.mark.parametrize("values", [[1_000_000, 1], [1, 1_000_000], [150_000, 1]])
+    def test_donut_chart_dominant_slice_renders_visible_ring(self, values):
+        root = parse(donut_chart(["<a>", "b & c"], values, ["#0f0", "#f00"]))
+        assert len(list(root.iter(f"{NS}rect"))) == 2
+        expected = [f"{value:,} (100.0%)" if value > 1 else "1 (0.0%)" for value in values]
+        assert titles(root) == [f"<a>: {expected[0]}", f"b & c: {expected[1]}"]
+
+        for shape in (element for element in root if element.find(f"{NS}title") is not None):
+            dominant = "100.0%" in shape.findtext(f"{NS}title")
+            if shape.tag == f"{NS}circle":
+                assert dominant and shape.get("fill") == "none"
+                assert float(shape.get("r")) > float(shape.get("stroke-width")) / 2 > 0
+                continue
+
+            outer, inner = shape.get("d").removesuffix(" Z").split(" L ")
+            for edge in (outer.removeprefix("M "), inner):
+                first_point, *arcs = edge.split(" A ")
+                if dominant:
+                    start = list(map(float, first_point.split()))
+                    for arc in arcs:
+                        end = list(map(float, arc.split()[-2:]))
+                        assert start != end
+                        start = end
+                    assert len(arcs) > 1 or arcs[0].split()[3] == "1"
+                else:
+                    assert len(arcs) == 1 and arcs[0].split()[3] == "0"
 
     def test_legend_lists_every_slice(self):
         labels = [str(200 + i) for i in range(20)]
