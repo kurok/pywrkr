@@ -518,19 +518,22 @@ def runRegionalTest(String region) {
     // finish in the same window, so the marker counts only with our run id.
     def found = false
     for (int attempt = 0; attempt < 30; attempt++) {
-        def logOutput = sh(
+        def pollStatus = sh(
             script: """
-                aws logs filter-log-events \
+                set +x
+                events=\$(aws logs filter-log-events \
                     --log-group-name '${masterLogGroup}' \
                     --start-time ${startTime} \
                     --filter-pattern 'PYWRKR_RUN_ID' \
                     --region ${region} \
-                    --output text 2>/dev/null || echo ''
+                    --no-cli-pager \
+                    --output json 2>/dev/null) || exit \$?
+                printf '%s' "\$events" | python3 infra/jenkins/check_run_marker.py "\$PYWRKR_RUN_ID"
             """,
-            returnStdout: true
-        ).trim()
+            returnStatus: true
+        )
 
-        if (logOutput.contains("---PYWRKR_RUN_ID=${env.PYWRKR_RUN_ID}---")) {
+        if (pollStatus == 0) {
             found = true
             break
         }
