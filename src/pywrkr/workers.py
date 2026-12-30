@@ -207,15 +207,16 @@ def _build_progress_bar(current: float, total: float) -> tuple[str, float]:
     return f"[{filled}{empty}]", pct
 
 
-def _normalize_config_duration(config: BenchmarkConfig) -> float | None:
-    """Return the effective duration from config, normalized early.
-
-    Centralizes the ``config.duration`` check so callers don't need to
-    repeat the conditional logic.
-    """
-    if config.duration is not None and config.duration > 0:
-        return config.duration
+def _normalize_duration(duration: float | None) -> float | None:
+    """Return the duration if it sets a positive time limit."""
+    if duration is not None and duration > 0:
+        return duration
     return None
+
+
+def _user_simulation_duration(config: BenchmarkConfig) -> float:
+    """Return the configured duration or the virtual-user default."""
+    return config.duration or 60.0
 
 
 def _record_step_latency(stats: WorkerStats, step_name: str, latency: float) -> None:
@@ -291,12 +292,17 @@ class LiveDashboard:
         config: BenchmarkConfig,
         start_time: float,
         active_users: ActiveUsers | None = None,
+        *,
+        duration: float | None = None,
     ) -> None:
-        """Initialize the dashboard with stats, config, and timing state."""
+        """Initialize the dashboard, optionally supplying the runner's effective duration."""
         self.all_stats = all_stats
         self.config = config
         self.start_time = start_time
         self.active_users = active_users
+        if duration is None:
+            duration = _user_simulation_duration(config) if config.users else config.duration
+        self.duration = duration
         # Highest RPS observed so far, used to normalize the throughput bar so
         # it conveys relative load instead of always rendering full.
         self._peak_rps = 0.0
@@ -342,13 +348,13 @@ class LiveDashboard:
                 status_codes[code] = status_codes.get(code, 0) + count
 
         if self.config.users:
-            mode_str = f"{self.config.users} users, {self.config.duration}s duration"
+            mode_str = f"{self.config.users} users, {self.duration}s duration"
         elif self.config.num_requests:
             mode_str = f"{self.config.num_requests} requests"
         else:
-            mode_str = f"{self.config.duration}s duration"
+            mode_str = f"{self.duration}s duration"
 
-        duration = _normalize_config_duration(self.config)
+        duration = _normalize_duration(self.duration)
         if duration is not None:
             bar, pct = _build_progress_bar(elapsed, duration)
             progress_str = f"Elapsed: {elapsed:.1f}s / {duration:.1f}s  {bar} {pct:.1f}%"
@@ -832,7 +838,7 @@ def _calc_effective_timeout(config: BenchmarkConfig, deadline: float) -> float:
 
 def _run_deadline(config: BenchmarkConfig, start_time: float) -> float | None:
     """The run's single wall-clock deadline, or None when it has no duration."""
-    duration = _normalize_config_duration(config)
+    duration = _normalize_duration(config.duration)
     return None if duration is None else start_time + duration
 
 
@@ -991,29 +997,31 @@ async def _send_to_url(
     lengths = length_refs[config.method, config.url]
     read_body = needs_body(config)
 
-    while (timeout := await gate.next_timeout()) is not None:
-        result = await _execute_request(
-            session,
-            config.method,
-            make_url(config.url, config.random_param),
-            req_headers,
-            config.body,
-            timeout,
-            stats,
-            config,
-            {} if config.latency_breakdown else None,
-            lengths,
-            read_body=read_body,
-            log_prefix=log_prefix,
-            transport_errors=backend.transport_errors,
-            tail=tail,
-        )
-        if result.cancelled:
-            break
-        gate.completed()
-        if await _think_time_wait(think_time, config.think_time_jitter, stop_event):
-            break
-    gate.flush()
+    try:
+        while (timeout := await gate.next_timeout()) is not None:
+            result = await _execute_request(
+                session,
+                config.method,
+                make_url(config.url, config.random_param),
+                req_headers,
+                config.body,
+                timeout,
+                stats,
+                config,
+                {} if config.latency_breakdown else None,
+                lengths,
+                read_body=read_body,
+                log_prefix=log_prefix,
+                transport_errors=backend.transport_errors,
+                tail=tail,
+            )
+            if result.cancelled:
+                break
+            gate.completed()
+            if await _think_time_wait(think_time, config.think_time_jitter, stop_event):
+                break
+    finally:
+        gate.flush()
 
 
 async def worker(
@@ -1771,7 +1779,7 @@ def _create_progress_task(
         )
 
     if config.live_dashboard and RICH_AVAILABLE:
-        dashboard = LiveDashboard(all_stats, config, start_time, active_users)
+        dashboard = LiveDashboard(all_stats, config, start_time, active_users, duration=duration)
         return asyncio.create_task(dashboard.run(stop_event))
 
     if config.live_dashboard and not RICH_AVAILABLE:
@@ -2314,7 +2322,7 @@ async def run_user_simulation(
             install_signal_handlers=install_signal_handlers,
         )
     num_users = config.users
-    duration = config.duration or 60.0
+    duration = _user_simulation_duration(config)
     quiet = getattr(config, "_quiet", False)
 
     log_run_settings(
