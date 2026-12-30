@@ -603,6 +603,73 @@ class TestBodyGeneration(unittest.TestCase):
 
 
 class TestRefResolution(unittest.TestCase):
+    def _spec_with_parameter_ref(self, ref: str) -> dict:
+        return {
+            "openapi": "3.0.0",
+            "paths": {
+                "/source": {
+                    "get": {
+                        "parameters": [
+                            {
+                                "name": "limit",
+                                "in": "query",
+                                "required": True,
+                                "schema": {"type": "integer", "default": 25},
+                            }
+                        ],
+                        "responses": {"200": {"description": ""}},
+                    }
+                },
+                "/copy": {
+                    "get": {
+                        "operationId": "copy",
+                        "parameters": [{"$ref": ref}],
+                        "responses": {"200": {"description": ""}},
+                    }
+                },
+            },
+        }
+
+    def test_a_ref_to_the_first_parameter_in_an_array_uses_its_default(self):
+        spec = self._spec_with_parameter_ref("#/paths/~1source/get/parameters/0")
+        report = openapi_to_scenario(spec)
+        self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy?limit=25")
+        self.assertEqual(report.skipped, [])
+
+    def test_a_ref_to_a_nonzero_array_index_uses_the_selected_parameter(self):
+        spec = self._spec_with_parameter_ref("#/paths/~1source/get/parameters/1")
+        spec["paths"]["/source"]["get"]["parameters"].append(
+            {"name": "offset", "in": "query", "schema": {"type": "integer", "default": 50}}
+        )
+        report = openapi_to_scenario(spec)
+        self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy?offset=50")
+        self.assertEqual(report.skipped, [])
+
+    def test_a_ref_to_a_numeric_object_key_uses_the_key_verbatim(self):
+        spec = self._spec_with_parameter_ref("#/components/parameters/01")
+        spec["components"] = {
+            "parameters": {
+                "01": {
+                    "name": "offset",
+                    "in": "query",
+                    "schema": {"type": "integer", "default": 50},
+                }
+            }
+        }
+        report = openapi_to_scenario(spec)
+        self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy?offset=50")
+        self.assertEqual(report.skipped, [])
+
+    def test_a_ref_to_an_invalid_or_missing_array_element_is_reported(self):
+        for token in ("00", "+0", "-1", "٠", "9" * 5000, "1", "-", "", "0/missing"):
+            ref = f"#/paths/~1source/get/parameters/{token}"
+            with self.subTest(token=token[:16]):
+                report = openapi_to_scenario(self._spec_with_parameter_ref(ref))
+                self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy")
+                self.assertEqual(len(report.skipped), 1)
+                self.assertIn("GET /copy: parameter skipped", report.skipped[0])
+                self.assertIn(f"$ref {ref!r} does not resolve", report.skipped[0])
+
     def test_a_cross_document_ref_is_refused_with_guidance(self):
         spec = {
             "openapi": "3.0.0",
