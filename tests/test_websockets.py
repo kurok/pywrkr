@@ -265,21 +265,23 @@ class TestConcurrentReaderFailure(unittest.IsolatedAsyncioTestCase):
         url = "ws://example.test/socket"
         ws = Socket(BrokenPipeError())
         stats, ws_stats, fleet = WorkerStats(), WsStats(primary_metric="messages"), _Fleet()
-        await _run_one_connection(
-            _SendFailureSession(ws),  # type: ignore[arg-type]
-            url,
-            BenchmarkConfig(url=url),
-            WebSocketConfig(messages=["hello"] if send else [], close_timeout=0.05),
-            stats,
-            ws_stats,
-            fleet,
-            asyncio.Event(),
-            None,
-        )
-        self.assertTrue(ws.closed)
-        self.assertEqual(ws_stats.close_frames_sent, 1)
-        self.assertEqual(ws_stats.close_unacked, 0)
-        self.assertEqual(fleet.active, 0)
+        try:
+            await _run_one_connection(
+                _SendFailureSession(ws),  # type: ignore[arg-type]
+                url,
+                BenchmarkConfig(url=url),
+                WebSocketConfig(messages=["hello"] if send else [], close_timeout=0.05),
+                stats,
+                ws_stats,
+                fleet,
+                asyncio.Event(),
+                None,
+            )
+        finally:
+            self.assertTrue(ws.closed)
+            self.assertEqual(ws_stats.close_frames_sent, 1)
+            self.assertEqual(ws_stats.close_unacked, 0)
+            self.assertEqual(fleet.active, 0)
         return stats, ws_stats
 
     async def test_reader_failure_does_not_escape_or_duplicate_send_error_during_close(self):
@@ -289,7 +291,7 @@ class TestConcurrentReaderFailure(unittest.IsolatedAsyncioTestCase):
             (OSError("read failed during close"), True),
             (aiohttp.WSMessage(aiohttp.WSMsgType.ERROR, OSError(), None), True),
         ):
-            with self.subTest(result=result, late=late):
+            with self.subTest(result=type(result).__name__, late=late):
                 stats, ws_stats = await self.run_connection(result, late=late)
                 self.assertEqual(ws_stats.connections_dropped, 1)
                 self.assertEqual(stats.errors, 1)
