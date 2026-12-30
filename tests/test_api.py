@@ -3,6 +3,8 @@
 
 import asyncio
 import contextlib
+import copy
+import dataclasses
 import io
 import json
 import os
@@ -264,8 +266,6 @@ class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
 
     async def test_every_config_field_is_accepted(self):
         """The guard against this drifting again as fields are added."""
-        import dataclasses
-
         from pywrkr.api import _build_config
 
         rejected = []
@@ -280,6 +280,49 @@ class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
                 if "Unknown option" in str(exc):
                     rejected.append(field.name)
         self.assertEqual(rejected, [], f"public API rejects Config fields: {rejected}")
+
+    def test_api_ssl_config_none_handled_cleanly(self):
+        from pywrkr.api import _build_config
+
+        url = "https://example.com"
+        source = pywrkr.Config(url=url, ssl_config=None)
+        with patch.dict(os.environ, {"PYWRKR_SSL_VERIFY": "1"}, clear=True):
+            self.assertTrue(_build_config(url, {"ssl_config": None}).ssl_config.verify)
+            self.assertTrue(_build_config(source, {}).ssl_config.verify)
+        self.assertIsNone(source.ssl_config)
+
+    def test_api_explicit_ssl_config_verify_false_overrides_env(self):
+        from pywrkr.api import _build_config
+
+        url = "https://example.com"
+        source = pywrkr.Config(url=url, ssl_config=SSLConfig(verify=False))
+        assigned = pywrkr.Config(url=url)
+        assigned.ssl_config = SSLConfig()
+        edited = pywrkr.Config(url=url)
+        edited.ssl_config.verify = False
+        cases = {
+            "constructor": source,
+            "assignment": assigned,
+            "in-place edit": edited,
+            "replace": dataclasses.replace(source),
+            "deepcopy": copy.deepcopy(source),
+        }
+        with patch.dict(os.environ, {"PYWRKR_SSL_VERIFY": "1"}, clear=True):
+            for name, config in cases.items():
+                with self.subTest(case=name):
+                    self.assertFalse(_build_config(config, {}).ssl_config.verify)
+            self.assertFalse(source.ssl_config.verify)
+
+    def test_api_default_ssl_reads_env_at_run_time_unless_modified(self):
+        from pywrkr.api import _build_config
+
+        source = pywrkr.Config(url="https://example.com")
+        with patch.dict(os.environ, {"PYWRKR_SSL_VERIFY": "1"}, clear=True):
+            for config in (source, dataclasses.replace(source), copy.deepcopy(source)):
+                self.assertTrue(_build_config(config, {}).ssl_config.verify)
+            self.assertFalse(source.ssl_config.verify)
+            source.ssl_config.allow_insecure_credentials = True
+            self.assertTrue(_build_config(source, {}).ssl_config.allow_insecure_credentials)
 
     async def test_api_num_requests_without_duration_sets_duration_none(self):
         from pywrkr.api import _build_config

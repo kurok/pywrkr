@@ -575,6 +575,22 @@ class SSLConfig:
     #: Lab opt-out (#491): send credentials over TLS that is not verified.
     allow_insecure_credentials: bool = False
 
+    # Only BenchmarkConfig's default factory sets this marker. Keep it out of
+    # the dataclass fields so equality and serialization use just the settings.
+    _implicit = False
+
+    @classmethod
+    def _benchmark_default(cls) -> Self:
+        config = cls()
+        config._implicit = True
+        return config
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # An in-place edit counts even when it sets verify to its default False.
+        if self._implicit and name in self.__dataclass_fields__:
+            self._implicit = False
+        super().__setattr__(name, value)
+
     def __post_init__(self) -> None:
         # A bundle only means something when certificates are checked, so naming
         # one turns verification on instead of being silently ignored (#491).
@@ -1529,7 +1545,7 @@ class BenchmarkConfig:
     html_report: str | None = None  # file path for interactive HTML report
     # Autofind mode: suppress output when used as a sub-step
     _quiet: bool = False
-    ssl_config: SSLConfig = field(default_factory=SSLConfig)
+    ssl_config: SSLConfig = field(default_factory=SSLConfig._benchmark_default)
     # Observability export
     tags: dict[str, str] = field(default_factory=dict)
     otel_endpoint: str | None = None

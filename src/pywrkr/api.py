@@ -356,9 +356,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 f"Set them on the Config instead."
             )
         config = copy.copy(target)
-        if config.ssl_config == SSLConfig():
-            # Untouched default: the environment applies, as for a bare URL.
-            # An explicitly set ssl_config is used as given.
+        if config.ssl_config is None or config.ssl_config._implicit:
             config.ssl_config = SSLConfig.from_env()
         # Strings in the Config are parsed as well: without this the run would
         # end in an AttributeError and lose the result. The caller's list is kept.
@@ -382,7 +380,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
         if kwargs.get("num_requests") is not None and "duration" not in kwargs:
             # Match the CLI: a count-only run has no implicit duration cap.
             kwargs["duration"] = None
-        if "ssl_config" not in kwargs:
+        if kwargs.get("ssl_config") is None:
             # Like the CLI, read PYWRKR_SSL_VERIFY / PYWRKR_CA_BUNDLE /
             # PYWRKR_ALLOW_INSECURE_CREDENTIALS when the caller gave no setting.
             kwargs["ssl_config"] = SSLConfig.from_env()
@@ -448,6 +446,8 @@ async def arun(
             ``duration=None``. ``num_requests=None`` keeps the default duration.
             A prebuilt :class:`Config` keeps its duration. Set
             ``duration=None`` on it for no time limit.
+            Omit ``ssl_config`` or pass ``None`` to read TLS settings from the
+            environment at run time. An explicit :class:`SSLConfig` takes precedence.
             ``thresholds``, here or in the :class:`Config`, also accepts
             expression strings such as ``"p95 < 300ms"``.
 
