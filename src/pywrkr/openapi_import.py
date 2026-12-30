@@ -1388,7 +1388,9 @@ def _build_step(
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
-        path, query, headers = _render_parameters(operation, spec, placeholders, notes)
+        path, query, headers = _render_parameters(
+            operation, spec, auth_headers, placeholders, notes
+        )
         _count_example_data(sum(map(len, (path, query, *headers.values()))))
         location = _spec_template_location(operation.path, headers, value)
         if location is None and content_type and "${" in content_type:
@@ -1519,8 +1521,22 @@ def _serialize_parameter(
     return first + separator.join(key + part for part in parts), problem
 
 
+def _parameter_value(param: dict, spec: dict, *, allow_null: bool = True) -> tuple[Any, bool]:
+    if "example" in param and (allow_null or param["example"] is not None):
+        return param["example"], True
+    schema = param.get("schema", param)
+    value, exact = _named_example(param, schema, spec, allow_null=allow_null)
+    if exact:
+        return value, True
+    return _example_from_schema(schema, spec, allow_null=allow_null)
+
+
 def _render_parameters(
-    operation: Operation, spec: dict, placeholders: list[Placeholder], notes: list[str]
+    operation: Operation,
+    spec: dict,
+    auth_headers: dict[str, str],
+    placeholders: list[Placeholder],
+    notes: list[str],
 ) -> tuple[str, str, dict[str, str]]:
     """Fill path/query/header parameters, recording every one that was guessed.
 
@@ -1531,9 +1547,10 @@ def _render_parameters(
     path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
+    auth_names = {name.lower() for name in auth_headers}
 
-    values: list[tuple[str, str, Any, bool, bool, int]] = []
-    for index, param in enumerate(operation.parameters):
+    values: list[tuple[str, str, dict, bool, str, str | None]] = []
+    for param in operation.parameters:
         name = str(param["name"])
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
@@ -1546,28 +1563,35 @@ def _render_parameters(
                 )
             continue
         required = bool(param.get("required")) or location == "path"
-        schema = param.get("schema", param)
+        value, exact = _parameter_value(param, spec)
         # A null query or header parameter is omitted, so it cannot satisfy
         # a requirement to include the parameter.
-        allow_null = not required or location == "path"
-        if "example" in param and (allow_null or param["example"] is not None):
-            value, exact = param["example"], True
-        else:
-            value, exact = _named_example(param, schema, spec, allow_null=allow_null)
-            if not exact:
-                value, exact = _example_from_schema(schema, spec, allow_null=allow_null)
-        missing = required and (not exact or value is None)
-        values.append((name, location, value, exact, missing, index))
+        recover_null = required and location != "path" and exact and value is None
+        if recover_null:
+            if location == "header" and name.lower() in auth_names:
+                continue  # the active security scheme already supplies this header
+            value, exact = _parameter_value(param, spec, allow_null=False)
+        missing = not exact or value is None
+        if missing and not required:
+            # Leave optional parameters without an exact value out of the request.
+            continue
+        # Spec values are encoded before going into a URL. The serializer
+        # leaves the importer's own placeholders alone for later substitution.
+        text, problem = (
+            ("", None) if missing else _serialize_parameter(param, location, name, value)
+        )
+        if recover_null and location == "query" and not text:
+            missing = True
+        values.append((name, location, param, missing, text, problem))
 
     declared = {name for name, location, *_ in values if location == "path"}
     leftovers = [token for token in tokens if token not in declared]
-    variables = _placeholder_names([v[0] for v in values if v[4]] + leftovers)
+    variables = _placeholder_names([v[0] for v in values if v[3]] + leftovers)
 
-    for name, location, value, exact, missing, position in values:
+    for name, location, param, missing, text, problem in values:
         if missing:
             variable = variables[name]
-            rendered: Any = _Generated(f"${{{variable}}}")
-            generated = True
+            generated = _Generated(f"${{{variable}}}")
             placeholders.append(
                 Placeholder(
                     operation.name,
@@ -1576,40 +1600,18 @@ def _render_parameters(
                     "required, and the spec gives no example/default/enum",
                 )
             )
-        elif not exact or value is None:
-            # An optional parameter the spec says nothing about is omitted, not
-            # stubbed. Omitting it is a request the spec explicitly allows;
-            # sending `?q=string` is a different request that may take a
-            # different code path, so a stub here would quietly change what is
-            # being benchmarked. Bodies are the opposite case -- see
-            # _object_stub -- because the shape has to match for the request to
-            # be accepted at all.
-            continue
-        else:
-            rendered = value
-            generated = False
-
-        # Encoded before it goes into a URL. An example or default containing a
-        # space or an & used to be interpolated raw, and load_url_file splits a
-        # url-file line on whitespace -- so `/users/a b&c?q=x&y=z` was read back
-        # as `/users/a`, silently benchmarking a different request.
-        #
-        # Only the importer's own ${placeholder} is left alone: it is not a
-        # value yet, and percent-encoding the braces would stop the substitution
-        # finding it. A `${...}` in a spec example is data, and is encoded.
-        if location == "header" and generated:
-            headers[name] = rendered
-        else:
-            param = operation.parameters[position]
-            text, problem = _serialize_parameter(param, location, name, rendered)
-            if problem:
-                notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
-            if location == "path":
-                path_values[name] = text
-            elif location == "header":
-                headers[name] = text
-            elif text:
-                query_parts.append(text)
+            if location == "header":
+                text = generated
+            else:
+                text, problem = _serialize_parameter(param, location, name, generated)
+        if problem:
+            notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
+        if location == "path":
+            path_values[name] = text
+        elif location == "header":
+            headers[name] = text
+        elif text:
+            query_parts.append(text)
 
     # A path template the spec never declared a parameter for still has to go
     # somewhere a human will see it, rather than being sent as a literal brace.

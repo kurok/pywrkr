@@ -438,6 +438,31 @@ class TestValueGeneration(unittest.TestCase):
         self.assertEqual(report.scenario["steps"][0]["path"], "/x?q=0")
         self.assertEqual(report.placeholders, [])
 
+    def test_required_query_with_null_example_and_empty_serialized_fallback_uses_placeholder(self):
+        cases = (
+            ("array", [], "/x?q=${q}"),
+            ("array", [None], "/x?q=${q}"),
+            ("object", {"key": None}, "/x?q=${q}"),
+            ("string", "", "/x?q="),
+        )
+        for schema_type, default, expected in cases:
+            with self.subTest(default=default):
+                spec = _one_get(
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": True,
+                        "example": None,
+                        "schema": {"type": schema_type, "default": default},
+                    }
+                )
+
+                report = openapi_to_scenario(spec)
+
+                self.assertEqual(report.scenario["steps"][0]["path"], expected)
+                placeholders = [] if schema_type == "string" else [("query", "q")]
+                self.assertEqual([(p.location, p.name) for p in report.placeholders], placeholders)
+
     def test_a_required_parameter_keeps_a_falsey_top_level_example(self):
         for example, value in ((False, "false"), (0, "0"), ("", "")):
             with self.subTest(example=example):
@@ -1027,6 +1052,36 @@ class TestRefResolution(unittest.TestCase):
 
 
 class TestAuth(unittest.TestCase):
+    def test_null_required_header_fallback_preserves_active_authentication(self):
+        cases = (
+            ("X-API-Key", {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "sample"),
+            ("x-api-key", {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "sample"),
+            ("Authorization", {"type": "http", "scheme": "bearer"}, None),
+        )
+        for name, scheme, default in cases:
+            with self.subTest(name=name):
+                spec = _one_get(
+                    {
+                        "name": name,
+                        "in": "header",
+                        "required": True,
+                        "example": None,
+                        "schema": {"type": "string", "default": default},
+                    }
+                )
+                spec["components"] = {"securitySchemes": {"auth": scheme}}
+                spec["security"] = [{"auth": []}]
+
+                report = openapi_to_scenario(spec)
+
+                expected = (
+                    {"Authorization": "Bearer ${token}"}
+                    if name == "Authorization"
+                    else {"X-API-Key": "${X_API_Key}"}
+                )
+                self.assertEqual(report.scenario["steps"][0]["headers"], expected)
+                self.assertEqual(report.placeholders, [])
+
     def test_bearer_auth_is_templated_and_explained(self):
         report = openapi_to_scenario(WIDGET_SPEC)
         self.assertEqual(report.scenario["steps"][0]["headers"]["Authorization"], "Bearer ${token}")
