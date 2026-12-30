@@ -198,7 +198,7 @@ def _load_csv_rows(text: str, source: str) -> list[dict[str, str]]:
     # splitlines() also breaks on U+2028, U+2029, \x1c-\x1e and \x85, which are
     # ordinary characters inside a quoted field. Those produced a "line N has 1
     # value(s)" error that pointed at nothing a reader could see.
-    with closing(iter_csv(text, source)) as records:
+    with closing(iter_csv(text, source, whitespace_as_blank=True)) as records:
         return _rows_from_records(records, source)
 
 
@@ -224,7 +224,7 @@ def _rows_from_records(
 
     rows: list[dict[str, str]] = []
     for line_num, values in records:
-        if not values or all(not v.strip() for v in values):
+        if not values:
             continue  # tolerate blank lines, including a trailing newline
         if len(values) != len(header):
             # The line number, not a counter: a record spanning several lines
