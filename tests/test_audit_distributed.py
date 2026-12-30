@@ -983,6 +983,16 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("step 2", reply["error"])
 
+    async def test_worker_refuses_invalid_websocket_hold(self):
+        url = "ws://127.0.0.1:1/chat"
+        step = {"path": url, "ws": url, "hold": "PRIVATE-VALUE"}
+        rc, reply = await self._run_against_fake_master(
+            {"url": "http://127.0.0.1:1/", "duration": 1, "scenario": {"steps": [step]}}
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(reply["type"], "error")
+        self.assertNotIn("PRIVATE-VALUE", reply["error"])
+
     async def test_worker_rejects_non_http_metrics_endpoint(self):
         for field_name in ("otel_endpoint", "prom_remote_write"):
             with self.subTest(field=field_name):
@@ -1028,6 +1038,30 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 rc, reply = await self._run_against_fake_master(bad)
                 self.assertEqual(rc, 1)
                 self.assertEqual(reply["type"], "error")
+
+    async def test_worker_refuses_malformed_feeder_rows_or_conflicting_load_modes(self):
+        scenario = {"steps": [{"path": "/${accounts.id}"}], "data": {"accounts": {"rows": [42]}}}
+        for bad in (
+            {"scenario": scenario, "duration": 1},
+            {"users": 1, "num_requests": 0, "duration": None},
+        ):
+            with self.subTest(bad=bad):
+                rc, reply = await self._run_against_fake_master(
+                    {"url": "http://127.0.0.1:1/", **bad}
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual(reply["type"], "error")
+
+    async def test_worker_refuses_unbounded_or_mistyped_load_before_execution(self):
+        for bad in ({"duration": None, "num_requests": None}, {"rate": "PRIVATE-VALUE"}):
+            with self.subTest(bad=bad), self.assertLogs("pywrkr", level="ERROR") as logs:
+                rc, reply = await self._run_against_fake_master(
+                    {"url": "http://127.0.0.1:1/", "duration": 1, **bad}
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual(reply["type"], "error")
+                self.assertNotIn("PRIVATE-VALUE", reply["error"])
+                self.assertNotIn("PRIVATE-VALUE", str(logs.output))
 
     async def test_traffic_profile_naming_a_file_is_refused_without_reading_it(self):
         import tempfile

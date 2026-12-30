@@ -53,6 +53,147 @@ class TestConfigSerialization(unittest.TestCase):
         self.assertEqual(restored.connections, config.connections)
         self.assertEqual(restored.method, config.method)
 
+    def test_deserialize_config_rejects_bad_types_and_unbounded_run(self):
+        base = {"url": "http://localhost/", "duration": 1}
+        for bad in (
+            {"duration": None, "num_requests": None},
+            {"duration": None, "scenario": {"steps": [{"path": "/"}]}},
+            {"duration": 0},
+            {"duration": -1},
+            {"duration": True},
+            {"duration": float("inf")},
+            {"duration": "1"},
+            {"num_requests": False},
+            {"num_requests": -1},
+            {"num_requests": 0.5},
+            {"connections": 0},
+            {"threads": 1.5},
+            {"users": "5"},
+            {"users": 0},
+            {"timeout_sec": None},
+            {"rate": False},
+            {"rate": 0},
+            {"body": "!!!!"},
+            {"rate_ramp": []},
+            {"rate_shard": [0, 10**400]},
+            {"fail_on_rate": 101},
+            {"ramp_up": -1},
+            {"think_time": float("nan")},
+            {"think_time_jitter": 1.5},
+            {"export_interval": "5"},
+            {"keepalive": 1},
+            {"read_body": "false"},
+            {"verbosity": 5},
+            {"max_response_bytes": True},
+            {"url": 123},
+            {"method": ["GET"]},
+            {"method": "two words"},
+            {"basic_auth": 1},
+            {"headers": "not-a-dict"},
+            {"headers": {"Authorization": ["private-value"]}},
+            {"headers": {1: "private-value"}},
+            {"cookies": {"session": "private-value"}},
+            {"cookies": ["session=abc", 1]},
+            {"tags": {"env": 42}},
+            {"thresholds": {}},
+            {"thresholds": [1]},
+            {"thresholds": [{"metric": "rps", "operator": "?", "value": 1, "raw_expr": "?"}]},
+            {"thresholds": [{"metric": "???", "operator": ">", "value": 1, "raw_expr": "?"}]},
+            {"fail_on": "private-value"},
+            {"compare_format": "private-value"},
+            {"html_report": False},
+            {"ssl_config": []},
+            {"traffic_profile": {"kind": "unknown", "spec": "sine"}},
+            {"scenario": []},
+            {"scenario": {"session": "unknown"}},
+            {"scenario": {"on_template_error": "unknown"}},
+            {"scenario": {"on_extract_failure": "unknown"}},
+            {"scenario": {"steps": [{"path": "/", "headers": []}]}},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises((ValueError, TypeError)) as caught:
+                    _deserialize_config({**base, **bad})
+                self.assertNotIn("private-value", str(caught.exception))
+
+    def test_wire_feeder_strategy_is_checked_and_defaults_to_loop(self):
+        feeder = {"rows": [{"id": "1"}]}
+        scenario = {"steps": [{"path": "/"}], "data": {"accounts": feeder}}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": scenario}
+        self.assertEqual(_deserialize_config(wire).scenario.data["accounts"].strategy, "loop")
+        for strategy in ("private-value", None, []):
+            with self.subTest(strategy=strategy):
+                feeder["strategy"] = strategy
+                with self.assertRaisesRegex(ValueError, "strategy") as error:
+                    _deserialize_config(wire)
+                self.assertNotIn("private-value", str(error.exception))
+
+    def test_wire_feeder_rows_must_be_string_maps_but_a_shard_can_be_empty(self):
+        feeder = {"strategy": "unique", "rows": [{"id": "1"}]}
+        scenario = {"steps": [{"path": "/${accounts.id}"}], "data": {"accounts": feeder}}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": scenario}
+        empty = _deserialize_config(_dist._shard_config_feeders(wire, 1, 2))
+        self.assertEqual(empty.scenario.data["accounts"].rows, ())
+        _dist.check_worker_target(empty)
+        for rows in (None, {}, [42], [{"id": "1"}, {"id": 2}], [{"id": ["private-value"]}]):
+            with self.subTest(rows=rows):
+                feeder["rows"] = rows
+                with self.assertRaisesRegex(ValueError, "rows") as error:
+                    _deserialize_config(wire)
+                self.assertNotIn("private-value", str(error.exception))
+
+    def test_wire_users_cannot_override_a_request_count(self):
+        for count, duration in ((0, None), (1, None), (5, 10)):
+            with (
+                self.subTest(count=count, duration=duration),
+                self.assertRaisesRegex(ValueError, "users.*num_requests"),
+            ):
+                _deserialize_config(
+                    {
+                        "url": "http://localhost/",
+                        "users": 1,
+                        "num_requests": count,
+                        "duration": duration,
+                    }
+                )
+
+    def test_wire_hold_requires_a_nonnegative_number_or_null(self):
+        url = "ws://localhost/chat"
+        step = {"path": url, "ws": url}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": {"steps": [step]}}
+        for hold, expected in ((None, 0.0), (0, 0.0), (0.5, 0.5)):
+            step["hold"] = hold
+            self.assertEqual(_deserialize_config(wire).scenario.steps[0].hold, expected)
+        for hold in ("bad", False, [], -1, float("inf")):
+            with self.subTest(hold=hold), self.assertRaisesRegex(ValueError, "hold"):
+                step["hold"] = hold
+                _deserialize_config(wire)
+
+    def test_wire_defaults_count_only_and_zero_work_shards(self):
+        url = "http://localhost/"
+        with self.assertRaises((ValueError, TypeError)):
+            _deserialize_config({"url": url})
+        users = _deserialize_config({"url": url, "users": 2})
+        self.assertIsNone(users.duration)  # run_user_simulation supplies its default.
+        self.assertEqual(users.cookies, [])
+        self.assertEqual(users.compare_format, "table")
+        config = BenchmarkConfig(
+            url=url,
+            duration=None,
+            num_requests=1,
+            method="PROPFIND",
+            headers={"X-Env": "dev"},
+            cookies=["session=abc", "a=b; c=d"],
+            compare_format="markdown",
+            scenario=Scenario(steps=[ScenarioStep(path="/")]),
+        )
+        wire = json.loads(json.dumps(_serialize_config(config)))
+        for index, count in enumerate((1, 0)):
+            restored = _deserialize_config(_dist._shard_config_load(wire, index, 2))
+            self.assertEqual(restored.num_requests, count)
+            self.assertEqual(restored.cookies, ["session=abc", "a=b; c=d"])
+            self.assertEqual(restored.method, "PROPFIND")
+            self.assertEqual(restored.compare_format, "markdown")
+
     def test_serialize_config_omits_exporter_endpoints(self):
         otel = "https://user:otel-password@otel.example.invalid/v1/metrics"
         prom = "https://user:prom-password@prom.example.invalid/api/v1/write"
@@ -449,6 +590,27 @@ class TestTrafficProfileSerialization(unittest.TestCase):
 
 class TestStatsSerialization(unittest.TestCase):
     """Test WorkerStats serialization roundtrip."""
+
+    def test_deserialize_stats_rejects_or_bounds_huge_rate_span(self):
+        for span, limit in ((1e12, None), (4.01, 4.0)):
+            with self.subTest(span=span), self.assertRaisesRegex(ValueError, "rate_span"):
+                _deserialize_stats({"total_requests": 10, "rate_span": span}, max_span=limit)
+        self.assertEqual(_deserialize_stats({"rate_span": 4.0}, max_span=4.0).rate_span, 4.0)
+
+    def test_rate_span_allows_bounded_clock_drift(self):
+        config = BenchmarkConfig(
+            url="http://localhost/", duration=None, num_requests=10002, rate=10
+        )
+        # A worker clock running 100 ppm fast adds 0.1s over 1000s, on top of the 0.1s slot.
+        limit = _dist._rate_span_limit(config, elapsed=1000)
+        stats = _deserialize_stats({"rate_span": 1000.2}, max_rate_span=limit)
+        self.assertEqual(stats.rate_span, 1000.2)
+        config.rate = 0.1
+        for elapsed, span in ((0.01, 15.0), (100000, 100012.0)):
+            with self.subTest(elapsed=elapsed), self.assertRaisesRegex(ValueError, "rate_span"):
+                _deserialize_stats(
+                    {"rate_span": span}, max_rate_span=_dist._rate_span_limit(config, elapsed)
+                )
 
     def test_empty_stats_roundtrip(self):
         stats = WorkerStats()

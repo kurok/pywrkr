@@ -475,7 +475,6 @@ class TestDistributedSerialization(unittest.TestCase):
             url="http://example.com/api",
             connections=50,
             duration=30.0,
-            num_requests=5000,
             threads=8,
             method="POST",
             headers={"X-Custom": "val"},
@@ -528,7 +527,10 @@ class TestDistributedSerialization(unittest.TestCase):
         self.assertEqual(d.url, config.url)
         self.assertEqual(d.connections, 50)
         self.assertEqual(d.duration, 30.0)
-        self.assertEqual(d.num_requests, 5000)
+        self.assertIsNone(d.num_requests)
+        # Request counts and virtual users are distinct load modes.
+        counted = BenchmarkConfig(url=config.url, duration=None, num_requests=5000)
+        self.assertEqual(_deserialize_config(_serialize_config(counted)).num_requests, 5000)
         self.assertEqual(d.threads, 8)
         self.assertEqual(d.method, "POST")
         self.assertEqual(d.headers, {"X-Custom": "val"})

@@ -55,6 +55,14 @@ class TestClusterSlots(IsolatedAsyncioTestCase):
         self.assertEqual(len(arrivals), 1)
         self.assertEqual(code, 0)
 
+    async def test_one_slow_cluster_slot_can_outlast_the_collection_budget(self):
+        arrivals, code, report = await self.cluster(
+            2, duration=None, num_requests=1, rate=0.0005, fail_on_rate=95
+        )
+        self.assertEqual(len(arrivals), 1)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["rate_verdict"]["window_sec"], 2000.0)
+
     async def test_uneven_budget_uses_five_cluster_intervals(self):
         arrivals, code, report = await self.cluster(
             2, duration=None, num_requests=5, rate=10, fail_on_rate=95

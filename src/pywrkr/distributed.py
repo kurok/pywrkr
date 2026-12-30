@@ -25,7 +25,7 @@ from pywrkr.backends import (
     check_credentials_over_tls,
     http2_available,
 )
-from pywrkr.compare import parse_fail_on
+from pywrkr.compare import COMPARE_FORMATS, is_known_metric, parse_fail_on
 from pywrkr.config import (
     _MAX_STEP_NAMES,
     DEFAULT_CONNECTIONS,
@@ -36,6 +36,7 @@ from pywrkr.config import (
     DEFAULT_TIMEOUT,
     LATENCY_PHASES,
     MAX_TIMELINE_ENTRIES,
+    SESSION_CHOICES,
     STEP_RESERVOIR_SIZE,
     BenchmarkConfig,
     BreakdownSampler,
@@ -85,6 +86,7 @@ from pywrkr.run_checks import check_request_options
 from pywrkr.run_lifecycle import finish_run
 from pywrkr.status_keys import OTHER_STATUS, normalize_status_key
 from pywrkr.streaming import PushFailureLog, push_results
+from pywrkr.templating import ON_EXTRACT_FAILURE_CHOICES, ON_TEMPLATE_ERROR_CHOICES
 from pywrkr.traffic_profiles import CsvProfile, TrafficProfile, parse_traffic_profile
 from pywrkr.workers import apply_verbosity_logging, run_benchmark, run_user_simulation
 
@@ -419,6 +421,16 @@ def _serialize_threshold(th: Threshold) -> dict:
 
 
 def _deserialize_threshold(data: dict) -> Threshold:
+    metric = data.get("metric")
+    if not isinstance(metric, str) or not is_known_metric(metric):
+        raise ValueError("invalid threshold metric")
+    if data.get("operator") not in ("<", "<=", ">", ">=", "=="):
+        raise ValueError("invalid threshold operator")
+    if not isinstance(data.get("raw_expr"), str) or (
+        data.get("step") is not None and not isinstance(data["step"], str)
+    ):
+        raise ValueError("invalid threshold expression or step")
+    _wire_number("threshold value", data.get("value"))
     return Threshold(
         metric=data["metric"],
         operator=data["operator"],
@@ -478,6 +490,9 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
 
 
 def _deserialize_scenario_step(data: dict) -> ScenarioStep:
+    if not isinstance(data, dict) or not isinstance(data.get("headers", {}), dict):
+        raise ValueError("scenario steps and their headers must be objects")
+    hold = data.get("hold")
     step_label = data.get("name") or default_step_name(data.get("method", "GET"), data["path"])
     return ScenarioStep(
         path=data["path"],
@@ -496,7 +511,7 @@ def _deserialize_scenario_step(data: dict) -> ScenarioStep:
         ws=data.get("ws"),
         send=data.get("send"),
         expect_message_contains=data.get("expect_message_contains"),
-        hold=data.get("hold", 0.0) or 0.0,
+        hold=0.0 if hold is None else _non_negative("scenario step hold", hold),
     )
 
 
@@ -528,10 +543,41 @@ def _serialize_scenario(scenario: Scenario | None) -> dict | None:
     return result
 
 
+def _is_string_map(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
+
+
 def _deserialize_scenario(data: dict | None) -> Scenario | None:
     if data is None:
         return None
     defaults = Scenario()
+    for key, choices in (
+        ("session", SESSION_CHOICES),
+        ("on_template_error", ON_TEMPLATE_ERROR_CHOICES),
+        ("on_extract_failure", ON_EXTRACT_FAILURE_CHOICES),
+    ):
+        if key in data and data[key] not in choices:
+            raise ValueError(f"invalid scenario {key}")
+    if not isinstance(data.get("steps", []), list):
+        raise ValueError("scenario steps must be an array")
+    feeders = {}
+    for name, spec in (data.get("data") or {}).items():
+        strategy = spec.get("strategy", FEEDER_STRATEGIES[0])
+        if strategy not in FEEDER_STRATEGIES:
+            raise ValueError("invalid scenario feeder strategy")
+        rows = spec.get("rows", [])
+        # A consuming feeder can have an empty shard, but every row that
+        # reaches template validation must be a mapping of strings.
+        if not isinstance(rows, list) or not all(_is_string_map(row) for row in rows):
+            raise ValueError("scenario feeder rows must be an array of string mappings")
+        feeders[name] = Feeder(
+            name=name,
+            strategy=strategy,
+            rows=tuple(rows),
+            source=spec.get("source", ""),
+        )
     think_time = data.get("think_time")
     if not data.get("think_time_set"):
         # An earlier master sends 0.0 for "not set".
@@ -544,15 +590,7 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
         on_extract_failure=data.get("on_extract_failure", defaults.on_extract_failure),
         on_template_error=data.get("on_template_error", defaults.on_template_error),
         session=data.get("session", defaults.session),
-        data={
-            name: Feeder(
-                name=name,
-                strategy=spec.get("strategy", FEEDER_STRATEGIES[0]),
-                rows=tuple(spec.get("rows", [])),
-                source=spec.get("source", ""),
-            )
-            for name, spec in (data.get("data") or {}).items()
-        },
+        data=feeders,
     )
 
 
@@ -667,6 +705,8 @@ def _serialize_traffic_profile(profile: "TrafficProfile | None") -> "dict | None
 def _deserialize_traffic_profile(data: "dict | None") -> "TrafficProfile | None":
     if data is None:
         return None
+    if data.get("kind", "spec") not in ("spec", "csv"):
+        raise ValueError("invalid traffic profile kind")
     if data.get("kind") == "csv":
         profile: TrafficProfile = CsvProfile.from_points(
             data.get("filepath", "<master>"),
@@ -751,16 +791,91 @@ def _deserialize_rate_shard(raw: object) -> tuple[int, int]:
         isinstance(raw, list)
         and len(raw) == 2
         and all(isinstance(n, int) and not isinstance(n, bool) for n in raw)
-        and 0 <= raw[0] < raw[1]
+        and 0 <= raw[0] < raw[1] <= _MAX_WIRE_NUMBER
     ):
         raise ValueError("rate_shard must be a node index and a larger node count")
     return (raw[0], raw[1])
 
 
+class _ConfigFieldError(ValueError):
+    """A refusal safe to send to the master. Never include peer-supplied values."""
+
+
+def _check_config_fields(data: dict) -> None:
+    """Validate wire types before decoding or iterating over peer-supplied fields."""
+    if not isinstance(data, dict) or not isinstance(data.get("url"), str):
+        raise _ConfigFieldError("Missing target URL from master")
+    for key in (
+        "body",
+        "basic_auth",
+        "otel_endpoint",
+        "prom_remote_write",
+        "baseline",
+        "save_baseline",
+        "html_report",
+        "csv_output",
+        "json_output",
+    ):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise _ConfigFieldError(f"{key} must be a string")
+    for key in (
+        "keepalive",
+        "session_cookies",
+        "http2",
+        "follow_redirects",
+        "allow_partial",
+        "verify_content_length",
+        "random_param",
+        "latency_breakdown",
+        "strict_config",
+        "read_body",
+        "html_output",
+        "live_dashboard",
+    ):
+        if key in data and not isinstance(data[key], bool):
+            raise _ConfigFieldError(f"{key} must be a boolean")
+    for key in ("connections", "threads", "users", "num_requests"):
+        if key not in data or (key in ("users", "num_requests") and data[key] is None):
+            continue
+        value = data[key]
+        # A node can have no work when the request budget is smaller than the cluster.
+        minimum = 0 if key == "num_requests" else 1
+        if type(value) is not int or not minimum <= value <= _MAX_WIRE_NUMBER:
+            raise _ConfigFieldError(f"{key} must be an integer of at least {minimum}")
+    for key in ("duration", "timeout_sec", "rate", "rate_ramp", "fail_on_rate", "export_interval"):
+        if key not in data or (key != "timeout_sec" and data[key] is None):
+            continue
+        if _wire_number(key, data[key]) <= 0 or (key == "fail_on_rate" and data[key] > 100):
+            raise _ConfigFieldError(f"{key} is out of range")
+    for key in ("ramp_up", "think_time", "think_time_jitter"):
+        if key in data and (
+            _wire_number(key, data[key]) < 0 or (key == "think_time_jitter" and data[key] > 1)
+        ):
+            raise _ConfigFieldError(f"{key} is out of range")
+    # Virtual users have a default duration. Ordinary and scenario workers
+    # otherwise need a deadline or a counter, including a zero-work shard.
+    if data.get("users") is not None and data.get("num_requests") is not None:
+        raise _ConfigFieldError("users cannot be combined with num_requests")
+    if all(data.get(key) is None for key in ("duration", "num_requests", "users")):
+        raise _ConfigFieldError("a run requires duration or num_requests")
+    if data.get("compare_format", "table") not in COMPARE_FORMATS:
+        raise _ConfigFieldError("invalid compare_format")
+    for key in ("ssl_config", "scenario", "traffic_profile"):
+        if data.get(key) is not None and not isinstance(data[key], dict):
+            raise _ConfigFieldError(f"{key} must be an object")
+    if not _is_string_map(data.get("tags", {})):
+        raise _ConfigFieldError("tags must map strings to strings")
+    for key, entry_type in (("thresholds", dict), ("fail_on", str)):
+        entries = data.get(key, [])
+        if not isinstance(entries, list) or not all(isinstance(e, entry_type) for e in entries):
+            raise _ConfigFieldError(f"invalid {key} array")
+
+
 def _deserialize_config(data: dict) -> BenchmarkConfig:
     """Deserialize a dict back into a BenchmarkConfig."""
-    body = base64.b64decode(data["body"]) if data.get("body") is not None else None
-    return BenchmarkConfig(
+    _check_config_fields(data)
+    body = base64.b64decode(data["body"], validate=True) if data.get("body") is not None else None
+    config = BenchmarkConfig(
         url=data["url"],
         connections=data.get("connections", DEFAULT_CONNECTIONS),
         duration=data.get("duration"),
@@ -812,6 +927,11 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         live_dashboard=data.get("live_dashboard", False),
         _quiet=True,
     )
+    check_request_options(config)
+    check_verbosity(config.verbosity)
+    if config.basic_auth is not None:
+        check_basic_auth(config.basic_auth)
+    return config
 
 
 def _running_values(samples: list) -> dict:
@@ -1293,14 +1413,41 @@ def _reported_duration(value: object, limit: float) -> float | None:
     return float(value)
 
 
+# A standalone decoder has no run clock. Keep a generous sanity limit there,
+# while a master with a known schedule can justify even a very slow first slot.
+_DEFAULT_MAX_RATE_SPAN = 365 * 24 * 60 * 60
+
+
+def _rate_span_limit(config: BenchmarkConfig, elapsed: float) -> float:
+    """Bound RateLimiter.send_span() by elapsed time plus one closing slot."""
+    # The hosts measure elapsed time on different monotonic clocks. Allow
+    # 200 ppm of drift, capped at one second even for a long run.
+    elapsed += min(elapsed * 0.0002, 1.0)
+    if config.rate is None or config.rate <= 0:
+        return elapsed
+    if config.traffic_profile is not None or config.rate_ramp is not None:
+        # A shaped slot closes with a gap already traversed by the limiter.
+        # Even a later shard's fractional first gap contributes at most that gap.
+        return 2 * elapsed
+    # Each node divides its own interval by the shard count, so use the
+    # master's cluster rate. Even one immediate release fills a whole slot.
+    return elapsed + 1.0 / config.rate
+
+
 def _deserialize_stats(
-    data: dict, max_span: float | None = None, *, max_length_targets: int = 1_000
+    data: dict,
+    max_span: float | None = None,
+    *,
+    max_length_targets: int = 1_000,
+    max_rate_span: float | None = None,
 ) -> WorkerStats:
     """Deserialize a dict back into WorkerStats.
 
     *max_span* is the longest time, in seconds, that a run can last. With it,
     a timeline that spans more, or a per-second series longer than it, is
     rejected, so a peer cannot size the master's lists and loops.
+    A send span is limited separately by *max_rate_span* when the master's
+    schedule is known, otherwise by *max_span* or a standalone sanity limit.
     The master supplies *max_length_targets* from its own configuration.
     Without a configuration, allow up to a million declared length pairs.
 
@@ -1332,8 +1479,10 @@ def _deserialize_stats(
     ws.crashed_workers = int(_non_negative("crashed_workers", data.get("crashed_workers", 0)))
     if data.get("rate_span") is not None:
         span = _wire_number("rate_span", data["rate_span"])
-        if span <= 0:
-            raise ValueError(f"rate_span must be greater than 0, got {span}")
+        if max_rate_span is None:
+            max_rate_span = max_span if max_span is not None else _DEFAULT_MAX_RATE_SPAN
+        if not 0 < span <= max_rate_span:
+            raise ValueError("rate_span must be positive and within the run's send window")
         ws.rate_span = float(span)
     lat_items = _sample_list("latencies", data.get("latencies", []), DEFAULT_RESERVOIR_SIZE)
     ws.latencies = _latency_sampler(
@@ -2450,6 +2599,7 @@ async def run_master(
             )
         # The run starts when the workers get their config (they start at once).
         started_at = started_at_now()
+        dispatch_start = time.monotonic()
         # The workers that were sent (or were being sent) a config, in shard
         # order. An interrupt during distribution ends the loop; the rest never
         # got a config and are closed, and the stop below goes to these only.
@@ -2563,6 +2713,9 @@ async def run_master(
                         ws = _deserialize_stats(
                             msg["stats"],
                             max_span=longest_run(),
+                            max_rate_span=_rate_span_limit(
+                                config, time.monotonic() - dispatch_start
+                            ),
                             max_length_targets=len(config.scenario.steps) if config.scenario else 1,
                         )
                         # A value that slipped past validation fails here and
@@ -3101,10 +3254,10 @@ async def run_worker_node(
         try:
             config = _deserialize_config(msg["config"])
         except Exception as e:  # any parse failure is a refusal, never a traceback
-            # Logged here, not echoed: the text of an arbitrary parse error is
-            # not the master's to read.
-            logger.error("Worker: malformed config from master: %r", e)
-            refusal = f"worker refused: malformed config ({type(e).__name__})"
+            # Parser errors can contain credentials or other private values.
+            reason = str(e) if isinstance(e, _ConfigFieldError) else type(e).__name__
+            logger.error("Worker: malformed config from master: %s", reason)
+            refusal = f"worker refused: malformed config ({reason})"
         else:
             try:
                 check_worker_target(config)

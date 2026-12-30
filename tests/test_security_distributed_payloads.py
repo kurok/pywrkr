@@ -234,8 +234,11 @@ def _good_stats() -> WorkerStats:
 
 
 class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, frames: list[bytes], progress: bool = False, bad_stats=None):
-        config = BenchmarkConfig(url="http://example.com", duration=1, _quiet=True)
+    async def _run(
+        self, frames: list[bytes], progress: bool = False, bad_stats=None, *, config=None
+    ):
+        if config is None:
+            config = BenchmarkConfig(url="http://example.com", duration=1, _quiet=True)
         if progress:
             # Any target turns the reports on. The OTel SDK retries a dead one for
             # as long as the timeout below.
@@ -292,6 +295,8 @@ class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
             "array": _frame([]),
             "error_types": self._result({"error_types": {"x": "y"}}),
             "rate_span": self._result({"rate_span": BIG}),
+            # Within the collection timeout, but impossible for a peer replying immediately.
+            "forged_span": self._result({"total_requests": 1, "rate_span": 30.0}),
             "duration": self._result({}, duration=BIG),
             "rps_timeline": self._result({"rps_timeline": [[1]]}),
             "step_latencies": self._result({"step_latencies": {"s": 5}}),
@@ -312,6 +317,19 @@ class TestMasterSurvivesHostileWorker(unittest.IsolatedAsyncioTestCase):
                         ),
                         logs.output,
                     )
+
+    async def test_only_one_cluster_interval_can_extend_a_count_run(self):
+        # Two shards at 0.05 rps each get a 20s interval, but the cluster's
+        # closing slot is only 10s. This peer has replied immediately.
+        config = BenchmarkConfig(
+            url="http://example.com", duration=None, num_requests=500, rate=0.1, _quiet=True
+        )
+        result, logs = await self._run(
+            [self._result({"total_requests": 1, "rate_span": 15.0})], config=config
+        )
+        merged, _ = result
+        self.assertEqual(merged.total_requests, 250)
+        self.assertTrue(any("rate_span" in line for line in logs.output), logs.output)
 
     async def test_huge_seen_with_no_samples_does_not_erase_good_latencies(self):
         for key in ("latencies_total_seen", "breakdowns_total_seen"):
