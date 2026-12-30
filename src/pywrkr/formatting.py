@@ -14,7 +14,9 @@ def format_bytes(n: float) -> str:
 
 def _step_decimals(step: float) -> int:
     """Decimals (at most 9) that show a tenth of *step*, so values one step apart differ."""
-    return min(9, max(0, 1 - math.floor(math.log10(step)))) if step > 0 else 0
+    if not math.isfinite(step) or step <= 0:
+        return 0
+    return min(9, max(0, 1 - math.floor(math.log10(step))))
 
 
 def format_duration(secs: float, step: float = 0.0) -> str:
@@ -22,9 +24,9 @@ def format_duration(secs: float, step: float = 0.0) -> str:
 
     There are two decimals, or more where values *step* seconds apart need them.
     """
-    if secs < 0.001:
+    if abs(secs) < 0.001:
         scale, unit = 1_000_000, "us"
-    elif secs < 1:
+    elif abs(secs) < 1:
         scale, unit = 1000, "ms"
     else:
         scale, unit = 1, "s"
