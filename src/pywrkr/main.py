@@ -2478,10 +2478,11 @@ def _parse_and_validate_args(
     # The CLI reports a missing bundle itself (below) when the run would use it.
     ssl_config, env_ssl = _resolve_ssl_config(args)
 
-    # Every target this run will reach: the URL (or scenario base_url) and
-    # each --url-file entry.
-    targets = [args.url] if args.url else []
-    targets += [entry.url for entry in getattr(args, "url_entries", None) or []]
+    # The URL file takes precedence over the positional URL and scenario base_url.
+    if args.url_file is not None:
+        targets = [entry.url for entry in args.url_entries]
+    else:
+        targets = [args.url] if args.url else []
 
     # Only a run that will open the bundle looks at it: a TLS target, or
     # redirects that may lead to one, with verification on. Otherwise the setting
