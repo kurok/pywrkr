@@ -986,6 +986,7 @@ class RateLimiter:
                 continue
             if blind and not cut and self._current_rate(end) <= 0:
                 end = self._edge(mid, end)
+                rate = self._current_rate(0.5 * (t + end))
             tokens = rate * (end - t)
             if tokens >= need:
                 return self._slot_in_segment(t, end, rate, need)

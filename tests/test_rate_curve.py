@@ -351,6 +351,26 @@ class TestZeroRatePhase(unittest.TestCase):
 
 
 class TestShortPhases(unittest.TestCase):
+    def test_blind_profile_dropping_to_zero_mid_step_recomputes_midpoint_rate(self):
+        class DropProfile(TrafficProfile):
+            def rate_at(self, elapsed, duration, base_rate):
+                return 0.0 if elapsed >= 0.015 else 100.0 * (1.0 - elapsed / 0.015)
+
+        limiter = RateLimiter(rate=100.0, traffic_profile=DropProfile(), duration=1.0)
+        limiter._start_time = 0.0
+
+        def analytical_slot_time(need):
+            # Integral of 100 * (1 - t / 0.015) from 0 to t.
+            return 0.015 * (1.0 - math.sqrt(1.0 - 2.0 * need / (100.0 * 0.015)))
+
+        for need in (0.5, 0.1):
+            with self.subTest(need=need):
+                self.assertAlmostEqual(
+                    limiter._advance_one_slot(0.0, 1.0, need=need),
+                    analytical_slot_time(need),
+                    places=6,
+                )
+
     def test_a_square_wave_with_a_zero_low_phase(self):
         # 13 cycles in 4 s: each half cycle is 0.154 s, three steps of 0.05 s.
         profile = parse_traffic_profile("square:cycles=13,low=0")
