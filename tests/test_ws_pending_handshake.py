@@ -178,16 +178,9 @@ def test_connect_until_stopped_preserves_cancellation_during_stop_waiter_cleanup
 def test_connect_until_stopped_closes_socket_completed_during_timeout():
     async def go():
         ws = _Socket()
-
-        async def connect():
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                pass
-            return ws
-
+        connect = _connect(ws, asyncio.Event(), on_cancel=True)
         with pytest.raises(TimeoutError):
-            await _connect_until_stopped(connect(), timeout=0.01, stop=asyncio.Event())
+            await _connect_until_stopped(connect, timeout=0.01, stop=asyncio.Event())
         assert ws.closes == 1
 
     asyncio.run(go())
