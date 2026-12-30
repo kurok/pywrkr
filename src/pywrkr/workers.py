@@ -37,6 +37,7 @@ from pywrkr.config import (
     WorkerStats,
     _count_second,
     _relay_interrupt,
+    check_header,
     count_content_encoding,
     default_step_name,
     error_percentage,
@@ -86,11 +87,6 @@ from pywrkr.traffic_profiles import RateLimiter
 
 # Re-export aggregate_breakdowns for backward compatibility
 __all__ = ["aggregate_breakdowns"]
-
-#: Characters an HTTP client refuses to put in a header. A rendered value
-#: carrying one is rejected before it reaches the transport, where the refusal
-#: would arrive as a bare ValueError.
-_HEADER_CONTROL_CHARS = frozenset("\r\n\0")
 
 
 @dataclass(frozen=True)
@@ -1218,8 +1214,8 @@ def _render_step(
     Raises:
         TemplateError: A placeholder cannot be expanded and *keep_literal* is
             False.
-        HeaderInjectionError: A rendered header name or value carries a control
-            character.
+        HeaderInjectionError: A rendered header name is not an HTTP token, or a
+            rendered name or value carries a forbidden control character.
         StepPathError: An HTTP step's rendered path would change the target
             host (it does not start with ``/``, ``?`` or ``#``), or a ``ws``
             step's templated host is not that of *target_url* (see
@@ -1235,11 +1231,11 @@ def _render_step(
     for key, value in step.headers.items():
         name = substitute(key, variables, keep_literal, rows, functions)
         rendered = substitute(value, variables, keep_literal, rows, functions)
-        # A header built from a ${var} carries whatever the server put in the
-        # response body. A CR or LF in there is a header-injection attempt as
-        # far as the HTTP client is concerned, and it says so by raising --
-        # which used to kill the whole virtual user.
-        if _HEADER_CONTROL_CHARS.intersection(name) or _HEADER_CONTROL_CHARS.intersection(rendered):
+        # Validate after substitution because names may contain extracted
+        # response text. check_header's diagnostic does not quote that text.
+        try:
+            check_header(name, rendered, "rendered scenario header")
+        except ValueError:
             raise HeaderInjectionError(name, key)
         headers[name] = rendered
 

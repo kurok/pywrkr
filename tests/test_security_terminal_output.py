@@ -340,6 +340,7 @@ def _injection_keys(tmp_path: Path, steps: list[dict], payload: dict) -> list[st
         )
         with contextlib.redirect_stdout(io.StringIO()):
             stats, _ = asyncio.run(pywrkr.run_benchmark(config))
+    assert stats.crashed_workers == 0
     return [k for k in stats.error_types if k.startswith("HeaderInjection:")]
 
 
@@ -366,6 +367,19 @@ def test_header_injection_key_for_a_literal_name(tmp_path: Path) -> None:
         {"t": "a\r\nb"},
     )
     assert keys == ["HeaderInjection: X-Token"]
+
+
+def test_invalid_rendered_header_name_is_counted_without_worker_crash(tmp_path: Path) -> None:
+    keys = _injection_keys(
+        tmp_path,
+        [
+            {"name": "first", "path": "/token", "extract": {"h": {"json": "h"}}},
+            {"name": "second", "path": "/use", "headers": {"X-${h}": "v"}},
+        ],
+        {"h": "Bad: Name"},
+    )
+
+    assert keys == ["HeaderInjection: X-${h}"]
 
 
 # --- baseline files and the multi-URL report ---------------------------------------------

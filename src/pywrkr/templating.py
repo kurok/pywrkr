@@ -102,7 +102,7 @@ class ExtractError(Exception):
 
 
 class HeaderInjectionError(Exception):
-    """Raised when a rendered header name or value carries a control character.
+    """Raised when a rendered header name or value is invalid.
 
     A scenario header is routinely built from a ``${var}`` extracted out of a
     response body, so a stray CR or LF in what the server returned would
@@ -112,7 +112,8 @@ class HeaderInjectionError(Exception):
 
     def __init__(self, header: str, template: str | None = None) -> None:
         super().__init__(
-            f"header {header!r} contains a control character (CR, LF or NUL) after substitution"
+            "after substitution, header names must be HTTP tokens and header values "
+            "must not contain CR, LF or NUL"
         )
         #: The rendered header name (may hold response text; do not use as a key).
         self.header = header
