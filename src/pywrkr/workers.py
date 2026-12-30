@@ -923,19 +923,22 @@ class _RequestGate:
             self._deadline is not None and time.monotonic() >= self._deadline
         )
 
+    def can_start(self) -> bool:
+        """Check the run limits without taking a request or rate slot."""
+        counter = self._request_counter
+        return not self._over() and (counter is None or counter.remaining > 0)
+
     async def next_timeout(self) -> float | None:
         """Wait until the next request may be sent and return its timeout.
 
         None means that this loop has to end: the run was stopped or reached its
         deadline, or ``-n`` or the rate schedule is used up.
         """
-        if self._over():
+        if not self.can_start():
             return None
 
         counter = self._request_counter
         if counter is not None:
-            if counter.remaining <= 0:
-                return None
             counter.remaining -= 1
 
         if self._rate_limiter is not None:
@@ -1388,7 +1391,7 @@ async def scenario_worker(
         active_users.count += 1
     try:
         async with backend.create_session(stats) as session:
-            while not stop_event.is_set():
+            while gate.can_start():
                 rows = runtime.next_rows()
                 if rows is None:
                     logger.info(
