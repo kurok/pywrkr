@@ -47,7 +47,7 @@ any logging setup Python writes them to stderr.
 |-------|---------|---------|
 | `url` | required | Target URL, `http` or `https` |
 | `connections` | `10` | Concurrent connections |
-| `duration` | `10.0` | Seconds to run |
+| `duration` | `10.0` | Seconds to run. For URL calls with a request count, the default is `None` |
 | `num_requests` | `None` | Request count limit |
 | `threads` | `4` | No effect; kept for wrk-style settings |
 | `method` | `"GET"` | HTTP method |
@@ -86,9 +86,12 @@ whatever these say. Use `compare_results` or `pywrkr compare` for baselines. `al
 
 Notes:
 
-- `duration` defaults to 10 seconds even with `num_requests`. The run stops at whichever limit comes
-  first. Pass `duration=None` to run exactly `num_requests` requests. When the request cap
-  ends a flat-rate run early, the rate floor uses the measured send span, capped at the duration.
+- For URL calls, a non-`None` `num_requests` with `duration` omitted removes the time limit.
+  `num_requests=None` keeps the 10-second default. If both a non-`None` request count and a
+  duration are supplied, the run stops at whichever limit comes first. A prebuilt `Config` keeps
+  its own duration, including the 10-second default. Set `duration=None` on the Config for no
+  time limit. When the request cap ends a flat-rate run early, the rate floor uses the measured
+  send span, capped at the duration.
 - Virtual users run for a duration. Combining `users` with `num_requests` raises `ValueError`
   before the run starts.
 - A load option that is out of range, such as `duration=0` or `threads=0`, raises `ValueError`

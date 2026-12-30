@@ -34,7 +34,8 @@ URL = "http://127.0.0.1:1"
 )
 def test_invalid_rate_options(monkeypatch, entry, options, message):
     monkeypatch.setattr(api, "run_benchmark", AsyncMock(side_effect=AssertionError))
-    options = {"num_requests": 1, "connections": 1, **options}
+    # Keep a valid explicit duration unless a case tests duration=None.
+    options = {"num_requests": 1, "connections": 1, "duration": 1, **options}
     with pytest.raises(ValueError, match=message):
         if entry == "config":
             run(Config(url=URL, **options))
