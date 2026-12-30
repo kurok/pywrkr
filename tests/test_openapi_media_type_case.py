@@ -50,6 +50,24 @@ def test_json_is_chosen_among_several_types():
 
 
 @pytest.mark.parametrize(
+    "media_type", ["multipart/form-data; boundary=json-separator", 'text/plain; profile="json"']
+)
+def test_json_in_parameters_does_not_make_a_non_json_body_json(media_type):
+    step, skipped = _import({media_type: {"example": "wrong"}})
+    assert "body" not in step and "headers" not in step
+    assert skipped == [f"POST /a: request body is {media_type}, and only JSON bodies are generated"]
+
+
+@pytest.mark.parametrize(
+    "media_type", ["multipart/form-data; boundary=json-separator", 'text/plain; profile="json"']
+)
+def test_actual_json_subtype_wins_over_json_parameters(media_type):
+    content = {media_type: {"example": "wrong"}, "application/json": {"example": {"ok": True}}}
+    step, _ = _import(content)
+    assert (step["body"], step["headers"]) == ({"ok": True}, {"Content-Type": "application/json"})
+
+
+@pytest.mark.parametrize(
     "media_type",
     [
         "application/json\r\nprivate",
