@@ -10,9 +10,14 @@ import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer as Server
 
-from pywrkr.config import BenchmarkConfig, Interrupt, WebSocketConfig
+from pywrkr.config import BenchmarkConfig, Interrupt, WebSocketConfig, WorkerStats, WsStats
 from pywrkr.exit_codes import EXIT_FAILED, EXIT_INTERRUPTED
-from pywrkr.websockets import _connect_until_stopped, run_websocket_benchmark
+from pywrkr.websockets import (
+    _connect_until_stopped,
+    _Fleet,
+    _run_one_connection,
+    run_websocket_benchmark,
+)
 
 SLOW = 3.0  # the server's delay: far longer than any run here may take
 PROMPT = 1.5
@@ -58,6 +63,53 @@ def test_connect_until_stopped_closes_socket_on_external_cancellation(on_cancel)
         with pytest.raises(asyncio.CancelledError):
             await worker
         assert ws.closes == 1
+
+    asyncio.run(go())
+
+
+def test_abandoned_socket_has_one_close_deadline_even_if_data_keeps_arriving():
+    class StreamingPeer(_Socket):
+        async def close(self):
+            await super().close()
+            while True:
+                # aiohttp starts a fresh timeout for each non-CLOSE frame.
+                async with asyncio.timeout(0.05):
+                    await asyncio.sleep(0.005)
+
+    async def go():
+        ws, stop = StreamingPeer(), asyncio.Event()
+
+        class Session:
+            async def ws_connect(self, url, **kwargs):
+                stop.set()
+                return ws
+
+        config = BenchmarkConfig(url="ws://localhost/")
+        options = WebSocketConfig(close_timeout=0.05)
+        stats = WsStats()
+        async with asyncio.timeout(PROMPT):
+            opened = await _run_one_connection(
+                Session(), config.url, config, options, WorkerStats(), stats, _Fleet(), stop, None
+            )
+        assert not opened
+        assert (stats.connections_unfinished, stats.connections_failed) == (1, 0)
+        assert ws.closes == 1
+
+    asyncio.run(go())
+
+
+def test_connect_until_stopped_propagates_a_rejection_that_coincides_with_stop():
+    async def go():
+        stop = asyncio.Event()
+        rejection = OSError("upgrade refused")
+
+        async def connect():
+            stop.set()
+            raise rejection
+
+        with pytest.raises(OSError) as caught:
+            await _connect_until_stopped(connect(), timeout=5, stop=stop)
+        assert caught.value is rejection
 
     asyncio.run(go())
 

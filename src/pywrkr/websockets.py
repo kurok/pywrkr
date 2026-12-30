@@ -357,6 +357,7 @@ async def _connect_until_stopped(
     connect: "Coroutine[Any, Any, aiohttp.ClientWebSocketResponse[Any]]",
     timeout: float,
     stop: asyncio.Event,
+    close_timeout: float = DEFAULT_WS_CLOSE_TIMEOUT,
 ) -> "aiohttp.ClientWebSocketResponse[Any] | None":
     """Open the socket, or return None if the run stops first.
 
@@ -370,17 +371,22 @@ async def _connect_until_stopped(
     try:
         async with asyncio.timeout(timeout):
             await _first_of(stop.wait(), task)
+        if not task.done():
+            return None
+        # A completed rejection still counts even if stop fired in the same turn.
+        ws = task.result()
         if stop.is_set():
             return None
-        ws = task.result()
         handed_off = True
         return ws
     finally:
         if not handed_off:
-            await _discard_handshake(task)
+            await _discard_handshake(task, close_timeout)
 
 
-async def _discard_handshake(task: "asyncio.Task[aiohttp.ClientWebSocketResponse[Any]]") -> None:
+async def _discard_handshake(
+    task: "asyncio.Task[aiohttp.ClientWebSocketResponse[Any]]", close_timeout: float
+) -> None:
     """Drain an abandoned handshake and close any socket it produced."""
     task.cancel()
     # A second signal can cancel the worker during this wait. Don't forward
@@ -397,7 +403,8 @@ async def _discard_handshake(task: "asyncio.Task[aiohttp.ClientWebSocketResponse
         worker = asyncio.current_task()
         forced = worker is not None and worker.cancelling()
         with contextlib.suppress(Exception):
-            async with asyncio.timeout(0 if forced else None):
+            # aiohttp restarts its own timeout on each incoming data frame.
+            async with asyncio.timeout(0 if forced else close_timeout):
                 await task.result().close()
     if cancelled is not None:
         raise cancelled
@@ -483,7 +490,7 @@ async def _run_one_connection(
     try:
         async with guard_redirects(kwargs["headers"] or (), stats):
             ws = await _connect_until_stopped(
-                session.ws_connect(url, **kwargs), config.timeout_sec, stop
+                session.ws_connect(url, **kwargs), config.timeout_sec, stop, ws_config.close_timeout
             )
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
         _record_handshake_failure(exc, stats, ws_stats)
