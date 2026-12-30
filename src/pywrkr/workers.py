@@ -1474,7 +1474,7 @@ async def scenario_worker(
                             stats.total_requests += 1
                             _record_step_request(stats, step_name)
                             _record_step_error(stats, step_name)
-                            if not outcome.hold_failed:
+                            if not outcome.hold_failed and stats.errors == errors_before_ws:
                                 stats.error_types[outcome.error or "WsError"] += 1
                             elif step.extract:
                                 # The reader recorded the cause. Retain extraction
