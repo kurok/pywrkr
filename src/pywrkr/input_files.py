@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 
 
 def _named_error(exc: Exception, path: str, what: str) -> Exception:
@@ -64,12 +64,17 @@ def read_input_text(
         raise _named_error(exc, shown or path, what) from None
 
 
-def iter_csv(text: str, source: str) -> Generator[tuple[int, list[str]], None, None]:
+def iter_csv(
+    text: str, source: str, *, whitespace_as_blank: bool = False
+) -> Generator[tuple[int, list[str]], None, None]:
     """Yield ``(line number, values)`` for each record of a CSV text.
 
     The line number is that of the record's last line. A value may be as long as
     the text itself: the limit of the ``csv`` module is raised until the generator
     ends or is closed.
+
+    With *whitespace_as_blank*, unquoted whitespace-only lines also yield empty
+    records. Quoted whitespace and records with delimiters retain their values.
 
     Raises:
         ValueError: A quoted value is not closed, or has text after its closing
@@ -78,12 +83,29 @@ def iter_csv(text: str, source: str) -> Generator[tuple[int, list[str]], None, N
     """
     # strict: without it, an unclosed quote takes in the rest of the file. The
     # text keeps its line ends, which a quoted value may contain.
-    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    stream = io.StringIO(text, newline="")
+    raw_line = ""
+
+    def track_lines() -> Iterator[str]:
+        nonlocal raw_line
+        for raw_line in stream:
+            yield raw_line
+
+    reader = csv.reader(track_lines() if whitespace_as_blank else stream, strict=True)
     limit = csv.field_size_limit()
     csv.field_size_limit(max(limit, len(text)))
     line = 0
     try:
         for values in reader:
+            # Parsed whitespace alone cannot distinguish a blank line from a
+            # quoted value. Inspect the raw line only for single-line records.
+            if (
+                whitespace_as_blank
+                and reader.line_num == line + 1
+                and len(values) == 1
+                and raw_line.isspace()
+            ):
+                values = []
             line = reader.line_num
             yield line, values
     except csv.Error as exc:

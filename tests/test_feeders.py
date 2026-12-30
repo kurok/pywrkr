@@ -305,6 +305,28 @@ class TestLoadFeeder(unittest.TestCase):
         self.assertEqual(feeder.rows[0], {"a": "x,1", "b": "2"})
         self.assertEqual(len(feeder.rows), 2)
 
+    def test_csv_empty_fields_are_rows_in_a_unique_feeder(self):
+        feeder = self._csv("a,b\n,\n\n \t\nfirst,second\n \t, \n", strategy="unique")
+        self.assertEqual(feeder.fields, ("a", "b"))
+        self.assertEqual(
+            feeder.rows,
+            ({"a": "", "b": ""}, {"a": "first", "b": "second"}, {"a": " \t", "b": " "}),
+        )
+
+    def test_csv_single_quoted_empty_field_counts_as_a_row(self):
+        feeder = self._csv('a\n\n \t\n""\n')
+        self.assertEqual(feeder.rows, ({"a": ""},))
+
+    def test_csv_preserves_quoted_whitespace_only_fields(self):
+        feeder = self._csv('a\r\n" \t"\r\n" \r\n\r\n\t"\r\n')
+        self.assertEqual(feeder.rows, ({"a": " \t"}, {"a": " \r\n\r\n\t"}))
+
+    def test_csv_rejects_too_many_empty_fields_at_the_real_line(self):
+        with self.assertRaisesRegex(
+            ValueError, r"line 6 has 3 value\(s\) but the header declares 2"
+        ):
+            self._csv('a,b\nfirst,"line 1\nline 2"\n\n \t\n,,\n')
+
     def test_csv_header_whitespace_is_trimmed(self):
         self.assertEqual(self._csv(" a , b \n1,2\n").fields, ("a", "b"))
 
