@@ -821,12 +821,14 @@ def _written_size(value: Any) -> int:
     return size_of(value)
 
 
-def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+def _example_from_schema(
+    schema: Any, spec: dict, depth: int = 0, *, allow_null: bool = True
+) -> tuple[Any, bool]:
     """Best value the schema itself offers, and whether one was found.
 
-    Order is ``example`` > ``default`` > first ``enum`` > a type stub. The flag
-    matters more than the value: a type stub is a guess, and a caller needs to
-    know it is looking at one.
+    Examples take precedence over defaults and enum values. A type stub is a
+    guess, so it is returned with a false flag. When the caller cannot use null,
+    skip null examples, defaults and enum values.
     """
     if depth > 8 or schema is None:
         return None, False
@@ -838,21 +840,21 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
     if not isinstance(schema, dict):
         return None, False
 
-    if "example" in schema:
-        return schema["example"], True
-    if "examples" in schema and isinstance(schema["examples"], list) and schema["examples"]:
-        return schema["examples"][0], True
-    if "default" in schema:
-        return schema["default"], True
-    if isinstance(schema.get("enum"), list) and schema["enum"]:
-        return schema["enum"][0], True
+    for single, multiple in (("example", "examples"), ("default", "enum")):
+        if single in schema and (allow_null or schema[single] is not None):
+            return schema[single], True
+        choices = schema.get(multiple)
+        if isinstance(choices, list):
+            for value in choices:
+                if allow_null or value is not None:
+                    return value, True
     if isinstance(schema.get("const"), (str, int, float, bool)):
         return schema["const"], True
 
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
         if isinstance(options, list) and options:
-            return _example_from_schema(options[0], spec, depth + 1)
+            return _example_from_schema(options[0], spec, depth + 1, allow_null=allow_null)
 
     declared = schema.get("type")
     if isinstance(declared, list):  # OpenAPI 3.1 allows a type array
@@ -861,7 +863,7 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
     if declared == "object" or "properties" in schema:
         return _object_stub(schema, spec, depth), False
     if schema.get("type") in ("null", ["null"]):
-        return None, True  # the only value there is
+        return None, allow_null  # the only value there is
     if declared == "array":
         item, exact = _schema_value(schema.get("items"), spec, depth + 1)
         return ([item] if item is not None or exact else []), False
@@ -920,15 +922,15 @@ def _placeholder_name(raw: str) -> str:
     return cleaned
 
 
-def _placeholder_names(raw_names: Iterable[str]) -> dict[str, str]:
+def _placeholder_names(raw_names: Iterable[str], reserved: set[str]) -> dict[str, str]:
     """A ``${...}`` name for each of *raw_names*, different for different names.
 
     ``user-id`` and ``user_id`` both clean up to ``user_id``. The name that needs
-    no clean-up keeps it, whatever the order, and the other one gets a number.
+    no clean-up keeps it unless reserved. Colliding names get a number.
     """
     unique = list(dict.fromkeys(raw_names))
-    names = {raw: raw for raw in unique if _placeholder_name(raw) == raw}
-    taken = set(names)
+    names = {raw: raw for raw in unique if raw not in reserved and _placeholder_name(raw) == raw}
+    taken = reserved.union(names)
     for raw in unique:
         if raw not in names:
             base = candidate = _placeholder_name(raw)
@@ -1190,13 +1192,18 @@ def _build_report(
             raise SpecError(str(e)) from None
     operations, skipped = select_operations(spec, config)
     auth_headers, auth_notes = _auth_requirements(spec, operations, output_format)
+    # Template bindings are shared by every step in the scenario.
+    auth_values = {value for headers in auth_headers for value in headers.values()}
+    auth_variables = set(_find_placeholders(list(auth_values)))
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
     limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
     try:
         for operation, headers in zip(operations, auth_headers, strict=True):
-            step = _build_step(operation, spec, config, headers, placeholders, skipped)
+            step = _build_step(
+                operation, spec, config, headers, auth_variables, placeholders, skipped
+            )
             if step is not None:
                 steps.append(step)
     finally:
@@ -1232,12 +1239,14 @@ def _build_report(
     )
 
 
-def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
+def _named_example(
+    holder: dict, schema: Any, spec: dict, *, allow_null: bool = True
+) -> tuple[Any, bool]:
     """The first usable value in the ``examples`` map of a parameter or media type.
 
     An entry without a ``value`` (an ``externalValue``, for example) and a ``$ref``
     that does not resolve count as not given. So does a null that *schema* does
-    not allow. The flag says whether there is a value.
+    not allow or the caller cannot use. The flag says whether there is a value.
     """
     examples = holder.get("examples")
     if not isinstance(examples, dict):
@@ -1248,7 +1257,7 @@ def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
             if not isinstance(entry, dict) or "value" not in entry:
                 continue
             value = entry["value"]
-            if value is not None or _schema_allows(schema, "null", spec):
+            if value is not None or (allow_null and _schema_allows(schema, "null", spec)):
                 return value, True
     return None, False
 
@@ -1370,6 +1379,7 @@ def _build_step(
     spec: dict,
     config: OpenApiImportConfig,
     auth_headers: dict[str, str],
+    auth_variables: set[str],
     placeholders: list[Placeholder],
     skipped: list[str],
 ) -> "dict | None":
@@ -1384,7 +1394,12 @@ def _build_step(
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
-        path, query, headers = _render_parameters(operation, spec, placeholders, notes)
+        supplied_headers = {name.lower() for name in auth_headers}
+        if content_type:
+            supplied_headers.add("content-type")
+        path, query, headers = _render_parameters(
+            operation, spec, supplied_headers, auth_variables, placeholders, notes
+        )
         _count_example_data(sum(map(len, (path, query, *headers.values()))))
         location = _spec_template_location(operation.path, headers, value)
         if location is None and content_type and "${" in content_type:
@@ -1489,7 +1504,9 @@ def _serialize_parameter(
         problem = f"style {style!r} does not define nested values"
     if problem:
         problem += "; it is written as plain text in the default style, so check the step"
-        value, style, deep = _stringify(value), default, False
+        style, deep = default, False
+        if isinstance(value, (dict, list)):
+            value = _stringify(value)
 
     if isinstance(value, dict):
         pairs = [(str(k), encode(v)) for k, v in value.items() if v is not None]
@@ -1515,8 +1532,23 @@ def _serialize_parameter(
     return first + separator.join(key + part for part in parts), problem
 
 
+def _parameter_value(param: dict, spec: dict, *, allow_null: bool = True) -> tuple[Any, bool]:
+    if "example" in param and (allow_null or param["example"] is not None):
+        return param["example"], True
+    schema = param.get("schema", param)
+    value, exact = _named_example(param, schema, spec, allow_null=allow_null)
+    if exact:
+        return value, True
+    return _example_from_schema(schema, spec, allow_null=allow_null)
+
+
 def _render_parameters(
-    operation: Operation, spec: dict, placeholders: list[Placeholder], notes: list[str]
+    operation: Operation,
+    spec: dict,
+    supplied_headers: set[str],
+    auth_variables: set[str],
+    placeholders: list[Placeholder],
+    notes: list[str],
 ) -> tuple[str, str, dict[str, str]]:
     """Fill path/query/header parameters, recording every one that was guessed.
 
@@ -1527,9 +1559,8 @@ def _render_parameters(
     path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
-
-    values: list[tuple[str, str, Any, bool, bool, int]] = []
-    for index, param in enumerate(operation.parameters):
+    values: list[tuple[str, str, dict, bool, str, str | None]] = []
+    for param in operation.parameters:
         name = str(param["name"])
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
@@ -1542,25 +1573,35 @@ def _render_parameters(
                 )
             continue
         required = bool(param.get("required")) or location == "path"
-        schema = param.get("schema", param)
-        value, exact = _example_from_schema(schema, spec)
-        named, given = _named_example(param, schema, spec)
-        if "example" in param:
-            value, exact = param["example"], True
-        elif given:
-            value, exact = named, True
-        missing = (required and not exact) or (location == "path" and value is None)
-        values.append((name, location, value, exact, missing, index))
+        value, exact = _parameter_value(param, spec)
+        # A null query or header parameter is omitted, so it cannot satisfy
+        # a requirement to include the parameter.
+        recover_null = required and location != "path" and exact and value is None
+        if recover_null:
+            if location == "header" and name.lower() in supplied_headers:
+                continue
+            value, exact = _parameter_value(param, spec, allow_null=False)
+        missing = not exact or value is None
+        if missing and not required:
+            # Leave optional parameters without an exact value out of the request.
+            continue
+        # Spec values are encoded before going into a URL. The serializer
+        # leaves the importer's own placeholders alone for later substitution.
+        text, problem = (
+            ("", None) if missing else _serialize_parameter(param, location, name, value)
+        )
+        if recover_null and location == "query" and not text:
+            missing = True
+        values.append((name, location, param, missing, text, problem))
 
     declared = {name for name, location, *_ in values if location == "path"}
     leftovers = [token for token in tokens if token not in declared]
-    variables = _placeholder_names([v[0] for v in values if v[4]] + leftovers)
+    variables = _placeholder_names([v[0] for v in values if v[3]] + leftovers, auth_variables)
 
-    for name, location, value, exact, missing, position in values:
+    for name, location, param, missing, text, problem in values:
         if missing:
             variable = variables[name]
-            rendered: Any = _Generated(f"${{{variable}}}")
-            generated = True
+            generated = _Generated(f"${{{variable}}}")
             placeholders.append(
                 Placeholder(
                     operation.name,
@@ -1569,40 +1610,18 @@ def _render_parameters(
                     "required, and the spec gives no example/default/enum",
                 )
             )
-        elif not exact or value is None:
-            # An optional parameter the spec says nothing about is omitted, not
-            # stubbed. Omitting it is a request the spec explicitly allows;
-            # sending `?q=string` is a different request that may take a
-            # different code path, so a stub here would quietly change what is
-            # being benchmarked. Bodies are the opposite case -- see
-            # _object_stub -- because the shape has to match for the request to
-            # be accepted at all.
-            continue
-        else:
-            rendered = value
-            generated = False
-
-        # Encoded before it goes into a URL. An example or default containing a
-        # space or an & used to be interpolated raw, and load_url_file splits a
-        # url-file line on whitespace -- so `/users/a b&c?q=x&y=z` was read back
-        # as `/users/a`, silently benchmarking a different request.
-        #
-        # Only the importer's own ${placeholder} is left alone: it is not a
-        # value yet, and percent-encoding the braces would stop the substitution
-        # finding it. A `${...}` in a spec example is data, and is encoded.
-        if location == "header" and generated:
-            headers[name] = rendered
-        else:
-            param = operation.parameters[position]
-            text, problem = _serialize_parameter(param, location, name, rendered)
-            if problem:
-                notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
-            if location == "path":
-                path_values[name] = text
-            elif location == "header":
-                headers[name] = text
-            elif text:
-                query_parts.append(text)
+            if location == "header":
+                text = generated
+            else:
+                text, problem = _serialize_parameter(param, location, name, generated)
+        if problem:
+            notes.append(f"{operation.name}: {location} parameter `{name}`: {problem}")
+        if location == "path":
+            path_values[name] = text
+        elif location == "header":
+            headers[name] = text
+        elif text:
+            query_parts.append(text)
 
     # A path template the spec never declared a parameter for still has to go
     # somewhere a human will see it, rather than being sent as a literal brace.

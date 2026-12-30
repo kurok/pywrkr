@@ -373,8 +373,150 @@ class TestValueGeneration(unittest.TestCase):
         """Inventing one produces a scenario that benchmarks a 404 handler."""
         self.assertIn("cursor=${cursor}", step_named(steps_of(), "listWidgets")["path"])
 
+    def test_required_query_and_header_with_null_example_not_dropped(self):
+        cases = (
+            ({"type": "string", "default": "known"}, "/x?q=known", "known", []),
+            ({"type": "string"}, "/x?q=${q}", "${X_Req}", [("query", "q"), ("header", "X_Req")]),
+            ({"type": "null"}, "/x?q=${q}", "${X_Req}", [("query", "q"), ("header", "X_Req")]),
+        )
+        for schema, path, header, placeholders in cases:
+            with self.subTest(schema=schema):
+                query = {
+                    "name": "q",
+                    "in": "query",
+                    "required": True,
+                    "example": None,
+                    "schema": schema,
+                }
+                spec = _one_get(query)
+                spec["paths"]["/x"]["get"]["parameters"].append(
+                    {**query, "name": "X-Req", "in": "header"}
+                )
+
+                report = openapi_to_scenario(spec)
+
+                step = report.scenario["steps"][0]
+                self.assertEqual(step["path"], path)
+                self.assertEqual(step["headers"], {"X-Req": header})
+                self.assertEqual([(p.location, p.name) for p in report.placeholders], placeholders)
+
+    def test_a_required_parameter_uses_the_first_non_null_named_example(self):
+        spec = _one_get(
+            {
+                "name": "q",
+                "in": "query",
+                "required": True,
+                "example": None,
+                "examples": {
+                    "missing": {"$ref": "#/components/examples/Missing"},
+                    "null": {"value": None},
+                    "usable": {"value": False},
+                },
+                "schema": {"type": ["boolean", "null"], "default": True},
+            }
+        )
+        spec["openapi"] = "3.1.0"
+
+        report = openapi_to_scenario(spec)
+
+        self.assertEqual(report.scenario["steps"][0]["path"], "/x?q=false")
+        self.assertEqual(report.placeholders, [])
+
+    def test_a_required_parameter_falls_back_past_a_null_schema_example(self):
+        spec = _one_get(
+            {
+                "name": "q",
+                "in": "query",
+                "required": True,
+                "examples": {"null": {"value": None}},
+                "schema": {"type": "integer", "nullable": True, "example": None, "default": 0},
+            }
+        )
+
+        report = openapi_to_scenario(spec)
+
+        self.assertEqual(report.scenario["steps"][0]["path"], "/x?q=0")
+        self.assertEqual(report.placeholders, [])
+
+    def test_required_query_with_null_example_and_empty_serialized_fallback_uses_placeholder(self):
+        cases = (
+            ("array", [], "/x?q=${q}"),
+            ("array", [None], "/x?q=${q}"),
+            ("object", {"key": None}, "/x?q=${q}"),
+            ("string", "", "/x?q="),
+        )
+        for schema_type, default, expected in cases:
+            with self.subTest(default=default):
+                spec = _one_get(
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": True,
+                        "example": None,
+                        "schema": {"type": schema_type, "default": default},
+                    }
+                )
+
+                report = openapi_to_scenario(spec)
+
+                self.assertEqual(report.scenario["steps"][0]["path"], expected)
+                placeholders = [] if schema_type == "string" else [("query", "q")]
+                self.assertEqual([(p.location, p.name) for p in report.placeholders], placeholders)
+
+    def test_a_required_parameter_keeps_a_falsey_top_level_example(self):
+        for example, value in ((False, "false"), (0, "0"), ("", "")):
+            with self.subTest(example=example):
+                spec = _one_get(
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": True,
+                        "example": example,
+                        "schema": {"default": "ignored"},
+                    }
+                )
+                self.assertEqual(steps_of(spec)[0]["path"], f"/x?q={value}")
+
+    def test_required_deep_object_fallback_keeps_generated_placeholders_live(self):
+        cases = (
+            ({"type": "object", "default": {}}, "/x?q=${q}", [("query", "q")]),
+            ({"type": "string", "default": "${q}"}, "/x?q=%24%7Bq%7D", []),
+        )
+        for schema, path, placeholders in cases:
+            with self.subTest(schema=schema):
+                spec = _one_get(
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": True,
+                        "style": "deepObject",
+                        "example": None,
+                        "schema": schema,
+                    }
+                )
+
+                report = openapi_to_scenario(spec)
+
+                self.assertEqual(report.scenario["steps"][0]["path"], path)
+                self.assertEqual([(p.location, p.name) for p in report.placeholders], placeholders)
+
+    def test_an_optional_parameter_with_an_explicit_null_example_is_omitted(self):
+        spec = _one_get(
+            {"name": "q", "in": "query", "example": None, "schema": {"default": "ignored"}}
+        )
+        report = openapi_to_scenario(spec)
+        self.assertEqual(report.scenario["steps"][0]["path"], "/x")
+        self.assertEqual(report.placeholders, [])
+
     def test_a_path_parameter_with_no_example_becomes_a_placeholder(self):
         self.assertEqual(step_named(steps_of(), "getWidget")["path"], "/v1/widgets/${widgetId}")
+
+    def test_a_path_parameter_with_an_explicit_null_example_keeps_its_placeholder(self):
+        spec = _one_get(
+            {"name": "id", "in": "path", "example": None, "schema": {"default": "ignored"}}
+        )
+        spec["paths"]["/x/{id}"] = spec["paths"].pop("/x")
+        self.assertEqual(steps_of(spec)[0]["path"], "/x/${id}")
 
     def test_a_placeholder_is_written_once_not_nested(self):
         """`${name}` is itself a braced group; rescanning yields `$${name}`."""
@@ -572,6 +714,32 @@ class TestBodyGeneration(unittest.TestCase):
         media = spec["paths"]["/widgets"]["post"]["requestBody"]["content"]["application/json"]
         media["example"] = {"sku": "OVERRIDE"}
         self.assertEqual(self.body(spec), {"sku": "OVERRIDE"})
+
+    def test_a_nullable_json_body_keeps_an_explicit_null_example(self):
+        spec = json.loads(json.dumps(WIDGET_SPEC))
+        media = spec["paths"]["/widgets"]["post"]["requestBody"]["content"]["application/json"]
+        media.update(example=None, schema={"type": "object", "nullable": True, "default": {}})
+
+        self.assertEqual(self.body(spec), "null")
+
+    def test_body_media_type_satisfies_required_null_content_type(self):
+        spec = json.loads(json.dumps(WIDGET_SPEC))
+        post = spec["paths"]["/widgets"]["post"]
+        post["parameters"] = [
+            {
+                "name": "content-type",
+                "in": "header",
+                "required": True,
+                "example": None,
+                "schema": {"type": "string"},
+            }
+        ]
+
+        report = openapi_to_scenario(spec, OpenApiImportConfig(methods=("POST",)))
+
+        step = report.scenario["steps"][0]
+        self.assertEqual(step["headers"]["Content-Type"], "application/json")
+        self.assertEqual(report.placeholders, [])
 
     def test_a_string_example_in_a_referenced_composition_is_json_encoded(self):
         spec = json.loads(json.dumps(WIDGET_SPEC))
@@ -926,6 +1094,80 @@ class TestRefResolution(unittest.TestCase):
 
 
 class TestAuth(unittest.TestCase):
+    def test_recovered_query_placeholders_do_not_share_credential_variables(self):
+        cases = (
+            (
+                {"type": "http", "scheme": "bearer"},
+                "token",
+                "token",
+                "Authorization",
+                "Bearer ${token}",
+            ),
+            (
+                {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+                "X-API-Key",
+                "X_API_Key",
+                "X-API-Key",
+                "${X_API_Key}",
+            ),
+        )
+        for scheme, query_name, variable, header, credential in cases:
+            for public_query in (False, True):
+                with self.subTest(scheme=scheme, public_query=public_query):
+                    query = {"name": query_name, "in": "query", "required": True, "example": None}
+                    spec = _one_get(query)
+                    get = spec["paths"]["/x"]["get"]
+                    get["parameters"].append({**query, "name": f"{variable}_1"})
+                    spec["components"] = {"securitySchemes": {"auth": scheme}}
+                    spec["security"] = [{"auth": []}]
+                    if public_query:
+                        get["security"] = []
+                        spec["paths"]["/auth"] = {"get": {"operationId": "auth", "responses": {}}}
+
+                    report = openapi_to_scenario(spec)
+
+                    steps = report.scenario["steps"]
+                    query_step = step_named(steps, "g")
+                    auth_step = step_named(steps, "auth") if public_query else query_step
+                    self.assertEqual(auth_step["headers"], {header: credential})
+                    self.assertEqual(
+                        query_step["path"],
+                        f"/x?{query_name}=${{{variable}_2}}&{variable}_1=${{{variable}_1}}",
+                    )
+                    self.assertEqual(
+                        [p.name for p in report.placeholders], [f"{variable}_2", f"{variable}_1"]
+                    )
+
+    def test_null_required_header_fallback_preserves_active_authentication(self):
+        cases = (
+            ("X-API-Key", {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "sample"),
+            ("x-api-key", {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "sample"),
+            ("Authorization", {"type": "http", "scheme": "bearer"}, None),
+        )
+        for name, scheme, default in cases:
+            with self.subTest(name=name):
+                spec = _one_get(
+                    {
+                        "name": name,
+                        "in": "header",
+                        "required": True,
+                        "example": None,
+                        "schema": {"type": "string", "default": default},
+                    }
+                )
+                spec["components"] = {"securitySchemes": {"auth": scheme}}
+                spec["security"] = [{"auth": []}]
+
+                report = openapi_to_scenario(spec)
+
+                expected = (
+                    {"Authorization": "Bearer ${token}"}
+                    if name == "Authorization"
+                    else {"X-API-Key": "${X_API_Key}"}
+                )
+                self.assertEqual(report.scenario["steps"][0]["headers"], expected)
+                self.assertEqual(report.placeholders, [])
+
     def test_bearer_auth_is_templated_and_explained(self):
         report = openapi_to_scenario(WIDGET_SPEC)
         self.assertEqual(report.scenario["steps"][0]["headers"]["Authorization"], "Bearer ${token}")
