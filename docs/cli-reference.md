@@ -403,8 +403,10 @@ Rules for files and variables:
 - A file is UTF-8 and at most 64 KiB. Blank lines are skipped. There is no comment syntax.
 - pywrkr warns when a credential file is readable by group or others.
 - An empty variable counts as unset.
-- Headers and cookies may not contain CR, LF or NUL.
-- A header name may hold ASCII letters, digits and ``!#$%&'*+-.^_`|~``, but no space.
+- Header values may not contain CR, LF or NUL.
+- Cookie values may not contain control characters (U+0000–U+001F or U+007F–U+009F).
+- Header and cookie names must be non-empty HTTP tokens: ASCII letters, digits or
+  ``!#$%&'*+-.^_`|~`` (no spaces).
 - Error messages name the source and the line, never the value.
 
 The command line reads these variables. The [library API](python-api.md) does not.
