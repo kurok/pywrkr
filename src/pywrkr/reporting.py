@@ -1231,14 +1231,14 @@ def build_results_dict(
         # this key existed have the same shape and are read as version 1.
         "schema_version": SCHEMA_VERSION,
         "pywrkr_version": _pywrkr_version(),
-        "duration_sec": round(duration, 3),
+        "duration_sec": duration,
         "connections": connections,
         "total_requests": stats.total_requests,
         "total_errors": stats.errors,
         "successful_requests": successful,
         "requests_per_sec": rps,
         "successful_requests_per_sec": successful / duration if duration > 0 else 0.0,
-        "transfer_per_sec_bytes": round(transfer_rate, 2),
+        "transfer_per_sec_bytes": transfer_rate,
         "total_bytes": stats.total_bytes,
         # Which Content-Encoding the client decoded before counting, so a reader
         # can tell that total_bytes is the decoded size rather than the bytes

@@ -16,9 +16,13 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
+import pytest
+
 from pywrkr.ci import endpoint_outcomes, render_markdown, summary_outputs
-from pywrkr.config import Threshold
+from pywrkr.config import Threshold, WorkerStats
 from pywrkr.main import _build_summary_parser, _run_summary
+from pywrkr.multi_types import MultiUrlResult
+from pywrkr.reporting import build_multi_url_json
 
 
 def _endpoint(
@@ -268,6 +272,28 @@ class TestThroughput(unittest.TestCase):
         endpoint = _endpoint(0.01)
         del endpoint["duration_sec"]
         self.assertEqual(summary_outputs(_multi(endpoint), [])["rps"], "")
+
+
+@pytest.mark.parametrize(
+    ("measured_duration", "output_rps", "markdown_rps"),
+    [(0.0004, "2500.00", "2,500.00"), (0.0014, "714.29", "714.29")],
+    ids=["sub-millisecond", "fractional-milliseconds"],
+)
+def test_built_multi_url_summary_uses_full_measured_duration(
+    measured_duration: float, output_rps: str, markdown_rps: str
+) -> None:
+    endpoint = MultiUrlResult(
+        url="http://h/a",
+        method="GET",
+        stats=WorkerStats(total_requests=1),
+        duration=0.01,
+        exit_code=0,
+        measured_duration=measured_duration,
+    )
+    results = json.loads(json.dumps(build_multi_url_json([endpoint])))
+
+    assert summary_outputs(results, [])["rps"] == output_rps
+    assert f"| Throughput (req/s, all endpoints) | {markdown_rps} |" in render_markdown(results)
 
 
 class TestRunSummaryOnMultiUrlFile(unittest.TestCase):

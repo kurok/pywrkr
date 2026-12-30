@@ -37,6 +37,24 @@ def test_summary_keeps_precision_without_prerecorded_thresholds(prefix: str, exp
     assert saved.actual == actual
 
 
+@pytest.mark.parametrize(
+    ("expr", "duration", "expected"),
+    [("duration <= 2s", 2.0004, 2.0004), ("transfer_rate <= 0.33", 3.0, 1 / 3)],
+    ids=["duration", "transfer-rate"],
+)
+def test_live_and_saved_thresholds_reject_values_just_over_the_limit(
+    expr: str, duration: float, expected: float
+) -> None:
+    stats = WorkerStats(total_requests=1, total_bytes=1)
+    gate = parse_threshold(expr)
+    _, actual, passed = evaluate_thresholds([gate], stats, duration)[0]
+    results = json.loads(json.dumps(build_results_dict(stats, duration, 1)))
+    saved = evaluate_from_results(results, [gate])[0]
+
+    assert (actual, passed) == (expected, False)
+    assert (saved.actual, saved.passed) == (expected, False)
+
+
 @pytest.mark.parametrize("prefix", ["", "step:read "])
 def test_summary_preserves_small_nonzero_error_rate(prefix: str) -> None:
     stats = WorkerStats(total_requests=10**11, errors=1)
