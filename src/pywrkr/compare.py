@@ -833,13 +833,27 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
     return averaged
 
 
+def _average_total_errors(runs: Sequence[dict]) -> "float | None":
+    """Average errors over the same runs as requests for the pooled rate."""
+    counts = []
+    for run in runs:
+        count = _dig(run, "total_errors")
+        if count is None:
+            if "total_errors" in run or _dig(run, "total_requests") != 0:
+                return None
+            count = 0.0  # An idle legacy run can omit the counter.
+        counts.append(count)
+    return _mean(counts)
+
+
 def average_results(runs: Sequence[dict]) -> dict:
     """Average several result docs into one synthetic baseline.
 
     Only the numeric metrics comparison can address are averaged, over the union
     of the keys the runs recorded: a step or percentile that only some runs have
-    is averaged over those runs. Everything else (timeline, status codes) is taken
-    from the first run, which is enough to describe what the baseline was. The
+    is averaged over those runs. Total errors are averaged over all runs when
+    known, so the error rate can be pooled. Everything else (timeline, status
+    codes) is taken from the first run, which is enough to describe the baseline. The
     config snapshot is the first run's, with fields it did not record filled in
     from later runs. Fields on which the runs disagree are listed in
     ``baseline_config_warnings``.
@@ -853,6 +867,9 @@ def average_results(runs: Sequence[dict]) -> dict:
     for key in _AVERAGED_KEYS:
         present = [run[key] for run in runs if key in run]
         if not present:
+            continue
+        if key == "total_errors":
+            merged[key] = _average_total_errors(runs)
             continue
         if key == "step_stats":
             step_stats = _average_step_stats(runs)
