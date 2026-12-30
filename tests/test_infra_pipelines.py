@@ -143,7 +143,7 @@ def poll_step(request):
     ):
         if "--filter-pattern" in step["script"] and "PYWRKR_RUN_ID" in step["script"]:
             return text, step
-    pytest.fail("Could not find the CloudWatch polling step")
+    raise AssertionError("Could not find the CloudWatch polling step")
 
 
 def test_pipeline_waits_for_and_reads_only_its_own_run(poll_step):
@@ -160,6 +160,17 @@ def test_pipeline_waits_for_and_reads_only_its_own_run(poll_step):
 
 _MARKER = "---PYWRKR_RUN_ID=12-1800---"
 _TARGET_SAMPLE = "target-response-example-secret"
+
+
+def _render_regional_poll(script):
+    # Interpolate the known Groovy values before unescaping the shell dollars.
+    values = {"masterLogGroup": "master logs", "startTime": "123", "region": "us-east-1"}
+    for name, value in values.items():
+        script = script.replace(f"${{{name}}}", value)
+    assert not re.search(r"(?<!\\)(?:\\\\)*\$", script), (
+        "Unescaped dollar in the regional poll script"
+    )
+    return script.replace(r"\$", "$")
 
 
 @pytest.mark.parametrize(
@@ -195,11 +206,7 @@ def test_pipeline_poll_matches_a_complete_marker(
     _, step = poll_step
     script = step["script"]
     if step["quote"] == '"""':
-        # Interpolate the regional Groovy string, leaving escaped shell dollars intact.
-        values = {"masterLogGroup": "master logs", "startTime": "123", "region": "us-east-1"}
-        for name, value in values.items():
-            script = script.replace(f"${{{name}}}", value)
-        script = script.replace(r"\$", "$")
+        script = _render_regional_poll(script)
 
     fake_aws = tmp_path / "aws"
     fake_aws.write_text(
