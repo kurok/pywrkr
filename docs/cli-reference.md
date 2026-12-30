@@ -195,6 +195,7 @@ See [Scenarios](scenarios.md).
 | `--url-file` | none | One `[METHOD] URL` per line. Blank lines and `#` comments are ignored. The URLs run one after another with the same settings |
 
 With `--url-file`, a `URL` argument and `-m` have no effect. A line without a method sends GET.
+With `--scenario`, the scenario runs against each entry's origin and `base_url` is optional.
 `--url-file` conflicts with `--master` and `--autofind`. See [Load modes](load-modes.md).
 
 ### Distributed mode
