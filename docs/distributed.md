@@ -114,10 +114,12 @@ Whatever the secret, a worker refuses a configuration when:
 Headers and tags must map strings to strings, and cookies must be a list of `name=value` strings.
 A WebSocket step's `hold` travels as a nonnegative number of seconds. An omitted or null value
 disables the hold. Feeder strategies must be `loop`, `sequential`, `random`, or `unique`. An
-omitted strategy defaults to `loop`.
+omitted strategy defaults to `loop`. Each feeder row must map strings to strings. A worker's
+share of a consuming feeder can be empty.
 
 A worker needs a positive duration or a request count. Virtual users have a default duration
-of 60 seconds. A worker assigned zero requests finishes without sending any.
+of 60 seconds and cannot be combined with a request count. A worker assigned zero requests
+finishes without sending any.
 
 A refusal is sent to the master, which logs it. The worker exits 1. Optional packages that the
 master's own options need, such as `pywrkr[http2]`, must be installed on the master too. A protocol

@@ -127,6 +127,35 @@ class TestConfigSerialization(unittest.TestCase):
                     _deserialize_config(wire)
                 self.assertNotIn("private-value", str(error.exception))
 
+    def test_wire_feeder_rows_must_be_string_maps_but_a_shard_can_be_empty(self):
+        feeder = {"strategy": "unique", "rows": [{"id": "1"}]}
+        scenario = {"steps": [{"path": "/${accounts.id}"}], "data": {"accounts": feeder}}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": scenario}
+        empty = _deserialize_config(_dist._shard_config_feeders(wire, 1, 2))
+        self.assertEqual(empty.scenario.data["accounts"].rows, ())
+        _dist.check_worker_target(empty)
+        for rows in (None, {}, [42], [{"id": "1"}, {"id": 2}], [{"id": ["private-value"]}]):
+            with self.subTest(rows=rows):
+                feeder["rows"] = rows
+                with self.assertRaisesRegex(ValueError, "rows") as error:
+                    _deserialize_config(wire)
+                self.assertNotIn("private-value", str(error.exception))
+
+    def test_wire_users_cannot_override_a_request_count(self):
+        for count, duration in ((0, None), (1, None), (5, 10)):
+            with (
+                self.subTest(count=count, duration=duration),
+                self.assertRaisesRegex(ValueError, "users.*num_requests"),
+            ):
+                _deserialize_config(
+                    {
+                        "url": "http://localhost/",
+                        "users": 1,
+                        "num_requests": count,
+                        "duration": duration,
+                    }
+                )
+
     def test_wire_hold_requires_a_nonnegative_number_or_null(self):
         url = "ws://localhost/chat"
         step = {"path": url, "ws": url}

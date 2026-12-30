@@ -543,6 +543,12 @@ def _serialize_scenario(scenario: Scenario | None) -> dict | None:
     return result
 
 
+def _is_string_map(value: object) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
+
+
 def _deserialize_scenario(data: dict | None) -> Scenario | None:
     if data is None:
         return None
@@ -561,10 +567,15 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
         strategy = spec.get("strategy", FEEDER_STRATEGIES[0])
         if strategy not in FEEDER_STRATEGIES:
             raise ValueError("invalid scenario feeder strategy")
+        rows = spec.get("rows", [])
+        # A consuming feeder can have an empty shard, but every row that
+        # reaches template validation must be a mapping of strings.
+        if not isinstance(rows, list) or not all(_is_string_map(row) for row in rows):
+            raise ValueError("scenario feeder rows must be an array of string mappings")
         feeders[name] = Feeder(
             name=name,
             strategy=strategy,
-            rows=tuple(spec.get("rows", [])),
+            rows=tuple(rows),
             source=spec.get("source", ""),
         )
     think_time = data.get("think_time")
@@ -843,6 +854,8 @@ def _check_config_fields(data: dict) -> None:
             raise _ConfigFieldError(f"{key} is out of range")
     # Virtual users have a default duration. Ordinary and scenario workers
     # otherwise need a deadline or a counter, including a zero-work shard.
+    if data.get("users") is not None and data.get("num_requests") is not None:
+        raise _ConfigFieldError("users cannot be combined with num_requests")
     if all(data.get(key) is None for key in ("duration", "num_requests", "users")):
         raise _ConfigFieldError("a run requires duration or num_requests")
     if data.get("compare_format", "table") not in COMPARE_FORMATS:
@@ -850,10 +863,7 @@ def _check_config_fields(data: dict) -> None:
     for key in ("ssl_config", "scenario", "traffic_profile"):
         if data.get(key) is not None and not isinstance(data[key], dict):
             raise _ConfigFieldError(f"{key} must be an object")
-    tags = data.get("tags", {})
-    if not isinstance(tags, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in tags.items()
-    ):
+    if not _is_string_map(data.get("tags", {})):
         raise _ConfigFieldError("tags must map strings to strings")
     for key, entry_type in (("thresholds", dict), ("fail_on", str)):
         entries = data.get(key, [])
