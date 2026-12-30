@@ -36,6 +36,7 @@ from typing import Any, Iterable, Sequence
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit
 
 from pywrkr.config import (
+    check_header,
     check_url_chars,
     encode_url_chars,
     loggable_url,
@@ -716,15 +717,31 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
     content = _typed(request_body, dict, f"{where}: `requestBody`").get("content")
     if not isinstance(content, dict):
         return None, None
+    valid_types = []
     for media_type, media in content.items():
+        if not isinstance(media_type, str):
+            skipped.append(f"{where}: request body Content-Type must be a string")
+            continue
+        try:
+            check_header("Content-Type", media_type, f"{where}: request body Content-Type")
+        except ValueError as e:
+            skipped.append(str(e))
+            continue
+        media_kind = media_type.partition(";")[0].strip(" \t")
+        kind, _, subtype = media_kind.partition("/")
+        if not (_is_http_token(kind) and _is_http_token(subtype)):
+            skipped.append(f"{where}: request body Content-Type must have a valid type and subtype")
+            continue
+        valid_types.append(media_type)
         if "json" not in media_type.lower():  # case-insensitive, RFC 9110 8.3.1
             continue
         if not isinstance(media, dict):
             continue
         # A range such as application/*+json is not a content type to send.
-        return media, "application/json" if "*" in media_type else media_type
-    types = ", ".join(sorted(content)) or "none"
-    skipped.append(f"{where}: request body is {types}, and only JSON bodies are generated")
+        return media, "application/json" if "*" in media_kind else media_type
+    if valid_types or not content:
+        types = ", ".join(sorted(valid_types)) or "none"
+        skipped.append(f"{where}: request body is {types}, and only JSON bodies are generated")
     return None, None
 
 
@@ -995,21 +1012,28 @@ def _server(
             skipped.append(_BAD_SERVER_NOTE)
             continue
         server = urlsplit(url)
-        host, path = f"{server.scheme}://{server.netloc}", server.path.rstrip("/")
+        # Keep the host spelling and port without needing to decode the userinfo.
+        _, at, authority = server.netloc.rpartition("@")
+        host, path = f"{server.scheme}://{authority}", server.path.rstrip("/")
+        notes = ["Userinfo was stripped from the server URL."] if at else []
         if not is_relative:
             if given:
-                note = (
-                    f"--base-url replaces the server URL of the spec, whose path `{path}` is not "
-                    "in the steps. Add the path to --base-url if the target needs it."
+                if path:
+                    notes.append(
+                        f"--base-url replaces the server URL of the spec, whose path `{path}` is "
+                        "not in the steps. Add the path to --base-url if the target needs it."
+                    )
+                return origin, "", " ".join(notes) or None
+            if url != written and "{" in written:
+                notes.append(
+                    f"The server URL of the spec has variables; their defaults give {host}{path}."
                 )
-                return origin, "", note if path else None
-            note = f"The server URL of the spec has variables; their defaults give {host}{path}."
-            return host, path, note if url != written and "{" in written else None
-        note = (
-            f"The server URL of the spec is relative: every step path starts with `{path}`."
-            if path
-            else ""
-        )
+            return host, path, " ".join(notes) or None
+        if path:
+            notes.append(
+                f"The server URL of the spec is relative: every step path starts with `{path}`."
+            )
+        note = " ".join(notes)
         if given or spec_url:
             return origin or host, path, note or None
         # No host for it. An absolute entry further on is the better choice.
@@ -1024,6 +1048,21 @@ _UNTEMPLATED_AUTH = (
     "`{name}`: its scheme or key name contains '${{', which pywrkr would run as a template, "
     "so no header was generated. Add the credentials by hand."
 )
+_INVALID_AUTH_TOKEN = (
+    "`{name}`: the {field} must be an HTTP token, so no header was generated. "
+    "Add the credentials by hand."
+)
+
+
+def _is_http_token(value: Any) -> bool:
+    """Test HTTP token syntax without quoting the spec value in a diagnostic."""
+    if not isinstance(value, str):
+        return False
+    try:
+        check_header(value, "", "HTTP token")
+    except ValueError:
+        return False
+    return True
 
 
 def _security_schemes(security: Any) -> "list[str] | None":
@@ -1089,11 +1128,14 @@ def _scheme_header(
     in_scenario = output_format == "scenario"
     kind = str(scheme.get("type", "")).lower()
     if kind == "http":
-        style = str(scheme.get("scheme", "")).lower()
-        if "${" in style:
+        style = scheme.get("scheme", "bearer")
+        if isinstance(style, str) and "${" in style:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
-        label = "Bearer" if style == "bearer" else style.title() or "Bearer"
-        what = f"`{name}` is HTTP {style or 'bearer'}"
+        if not _is_http_token(style):
+            return {}, _INVALID_AUTH_TOKEN.format(name=name, field="HTTP scheme")
+        style = style.lower()
+        label = style.title()
+        what = f"`{name}` is HTTP {style}"
         if not in_scenario:
             return {}, f"{what}: {_NO_HEADERS} Pass it with -H when you run the file."
         return {"Authorization": _Generated(f"{label} ${{token}}")}, (
@@ -1101,9 +1143,12 @@ def _scheme_header(
         )
     if kind == "apikey":
         location = str(scheme.get("in", "header")).lower()
-        key = str(scheme.get("name", "X-API-Key"))
+        raw_key = scheme.get("name", "X-API-Key")
+        key = str(raw_key)
         if "${" in key:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
+        if location == "header" and not _is_http_token(raw_key):
+            return {}, _INVALID_AUTH_TOKEN.format(name=name, field="apiKey header name")
         what = f"`{name}` is an apiKey in the {location} named `{key}`"
         if location in ("header", "cookie") and not in_scenario:
             option = "-C" if location == "cookie" else "-H"
@@ -1353,10 +1398,17 @@ def _build_step(
         )
         return None
 
+    merged = {**auth_headers, **headers}
+    try:
+        for header, header_value in merged.items():
+            check_header(header, header_value, f"{operation.name}: header")
+    except ValueError as e:
+        del placeholders[mark:]
+        skipped.append(str(e))
+        return None
+
     skipped.extend(notes)
     step: dict = {"name": operation.name, "path": path + query, "method": operation.method}
-
-    merged = {**auth_headers, **headers}
     if content_type:
         merged = {name: val for name, val in merged.items() if name.lower() != "content-type"}
         merged["Content-Type"] = content_type

@@ -98,6 +98,50 @@ def test_a_url_file_still_needs_a_host():
     assert report.scenario["_url_file"] == "http://s.test/api/items\n"
 
 
+@pytest.mark.parametrize(
+    ("entry", "spec_url", "host", "path", "also_in_note"),
+    [
+        ("https://alice:private@a.test/v1", None, "https://a.test", "/v1", None),
+        ("https://private%FF@[::1]:81/v1", None, "https://[::1]:81", "/v1", None),
+        ("https://@a.test/v1", None, "https://a.test", "/v1", None),
+        ("//alice:private@a.test/v1", "https://s.test/spec", "https://a.test", "/v1", None),
+        ("v1", "https://alice:private@s.test/docs/spec", "https://s.test", "/docs/v1", "relative"),
+        (
+            {"url": "https://{user}@a.test/v1", "variables": {"user": {"default": "private"}}},
+            None,
+            "https://a.test",
+            "/v1",
+            "defaults give https://a.test/v1",
+        ),
+    ],
+)
+def test_openapi_strips_userinfo_from_server_url(entry, spec_url, host, path, also_in_note):
+    entry = {"url": entry} if isinstance(entry, str) else entry
+    spec = {"openapi": "3.0.0", "paths": PATHS, "servers": [entry]}
+    config = OpenApiImportConfig(spec_url=spec_url)
+    scenario = openapi_to_scenario(spec, config)
+    assert scenario.scenario["base_url"] == host
+    assert scenario.scenario["steps"][0]["path"] == path + "/items"
+    urls = openapi_to_url_file(spec, config)
+    assert urls.scenario["_url_file"] == host + path + "/items\n"
+    for report in (scenario, urls):
+        assert "userinfo" in report.server_note.lower()
+        assert "private" not in "\n".join(report.summary_lines())
+        if also_in_note:
+            assert also_in_note in report.server_note
+
+
+def test_base_url_overrides_a_server_with_userinfo():
+    server = "https://alice:private@a.test/v1"
+    assert _import(server, base_url="https://override.test/custom")[:2] == (
+        "https://override.test",
+        "/custom/items",
+    )
+    host, path, report = _import(server, base_url="https://override.test")
+    assert (host, path) == ("https://override.test", "/items")
+    assert "--base-url" in report.server_note and "private" not in report.server_note
+
+
 def test_a_fetched_spec_gives_the_host_without_the_credentials():
     text = json.dumps({"openapi": "3.0.0", "paths": PATHS, "servers": [{"url": "/api"}]}).encode()
 

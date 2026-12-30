@@ -207,6 +207,58 @@ def test_http_scheme_label_with_template_is_not_templated():
     assert len(report.auth_notes) == 1
 
 
+@pytest.mark.parametrize("scheme", ["Bearer\r\nprivate", "Bearer\0private", "Bearer private"])
+def test_openapi_rejects_crlf_in_security_scheme(scheme):
+    document = _spec(
+        {},
+        components={"securitySchemes": {"bad": {"type": "http", "scheme": scheme}}},
+        security=[{"bad": []}],
+    )
+    report = openapi_to_scenario(document, PINNED)
+    (step,) = report.scenario["steps"]
+    assert "headers" not in step
+    (note,) = report.auth_notes
+    assert "scheme" in note and "by hand" in note and "private" not in note
+
+
+@pytest.mark.parametrize("scheme", ["", 123, "Key"])
+def test_raw_http_scheme_must_be_a_token(scheme):
+    schemes = {"bad": {"type": "http", "scheme": scheme}}
+    report = openapi_to_scenario(_spec({}, components={"securitySchemes": schemes}), PINNED)
+    (step,) = report.scenario["steps"]
+    assert "headers" not in step
+
+
+@pytest.mark.parametrize("name", ["X-Key\nprivate", "X-Key:private", False])
+def test_invalid_apikey_header_name_is_omitted_from_exports(name):
+    schemes = {"key": {"type": "apiKey", "in": "header", "name": name}}
+    document = _spec({}, components={"securitySchemes": schemes})
+    report = openapi_to_scenario(document, PINNED)
+    (step,) = report.scenario["steps"]
+    assert "headers" not in step
+    for output in (report, openapi_to_url_file(document, PINNED)):
+        (note,) = output.auth_notes
+        assert "header" in note and "by hand" in note and "private" not in note
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"name": "X-Trace private", "required": True},
+        {"name": "X-Trace private", "example": "example", "style": "unknown"},
+        {"name": "X-Trace", "example": ["first", "private\r\nsecond"]},
+        {"name": "X-Trace", "example": "private\0"},
+    ],
+)
+def test_invalid_parameter_header_skips_the_operation(header):
+    document = _spec({"operationId": "op", "parameters": [{"in": "header", **header}]})
+    report = openapi_to_scenario(document, PINNED)
+    assert report.scenario["steps"] == []
+    assert report.placeholders == []
+    (note,) = report.skipped
+    assert "op" in note and "header" in note and "private" not in note
+
+
 def test_all_operations_skipped_is_not_reported_as_no_match():
     report = openapi_to_scenario(_spec(_body({"a": "${x}"})), PINNED)
     assert report.scenario["steps"] == []
