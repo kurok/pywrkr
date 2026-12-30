@@ -28,6 +28,8 @@ from pywrkr.reporting import build_results_dict, print_results
 from pywrkr.websockets import (
     WsStats,
     _close_socket,
+    _count_send_failure,
+    _drain_reader,
     _Fleet,
     _run_one_connection,
     connection_start_times,
@@ -220,6 +222,154 @@ class TestWebSocketSendOSError(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ws_stats.connections_dropped, 1)
                 self.assertEqual(ws_stats.messages_sent, 0)
                 self.assertEqual(stats.total_requests, 0)
+
+
+class TestConcurrentReaderFailure(unittest.IsolatedAsyncioTestCase):
+    async def test_count_send_failure_handles_failed_reader_task(self):
+        for error in (RuntimeError("read failed"), asyncio.CancelledError()):
+            with self.subTest(error=type(error).__name__):
+                stats, ws_stats = WorkerStats(), WsStats()
+
+                async def fail():
+                    raise error
+
+                reader = asyncio.create_task(fail())
+                await asyncio.wait({reader})
+                await _count_send_failure(
+                    None, ConnectionResetError(), reader, stats, ws_stats, 1.0
+                )
+                self.assertEqual(ws_stats.connections_dropped, 1)
+                self.assertEqual(stats.errors, 1)
+                self.assertEqual(stats.error_types, {"ws_send_ConnectionResetError": 1})
+
+    async def run_connection(self, result, *, late=False, send=True, cancel_send=False):
+        closing = asyncio.Event()
+
+        class Socket(_SendFailureSocket):
+            async def send_str(self, data):
+                if cancel_send:
+                    raise asyncio.CancelledError
+                await super().send_str(data)
+
+            async def receive(self):
+                if late:
+                    await closing.wait()
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+
+            async def close(self):
+                closing.set()
+                return await super().close()
+
+        url = "ws://example.test/socket"
+        ws = Socket(BrokenPipeError())
+        stats, ws_stats, fleet = WorkerStats(), WsStats(primary_metric="messages"), _Fleet()
+        try:
+            await _run_one_connection(
+                _SendFailureSession(ws),  # type: ignore[arg-type]
+                url,
+                BenchmarkConfig(url=url),
+                WebSocketConfig(messages=["hello"] if send else [], close_timeout=0.05),
+                stats,
+                ws_stats,
+                fleet,
+                asyncio.Event(),
+                None,
+            )
+        finally:
+            self.assertTrue(ws.closed)
+            self.assertEqual(ws_stats.close_frames_sent, 1)
+            self.assertEqual(ws_stats.close_unacked, 0)
+            self.assertEqual(fleet.active, 0)
+        return stats, ws_stats
+
+    async def test_reader_failure_does_not_escape_or_duplicate_send_error_during_close(self):
+        for result, late in (
+            (RuntimeError("read failed"), False),
+            (asyncio.CancelledError(), False),
+            (OSError("read failed during close"), True),
+            (aiohttp.WSMessage(aiohttp.WSMsgType.ERROR, OSError(), None), True),
+        ):
+            with self.subTest(result=type(result).__name__, late=late):
+                stats, ws_stats = await self.run_connection(result, late=late)
+                self.assertEqual(ws_stats.connections_dropped, 1)
+                self.assertEqual(stats.errors, 1)
+                self.assertEqual(stats.error_types, {"ws_send_BrokenPipeError": 1})
+
+    async def test_peer_close_already_counted_by_reader_wins(self):
+        msg = aiohttp.WSMessage(aiohttp.WSMsgType.CLOSE, 1001, "")
+        stats, ws_stats = await self.run_connection(msg)
+        self.assertEqual(ws_stats.connections_dropped, 1)
+        self.assertEqual(ws_stats.close_codes["1001"], 1)
+        self.assertEqual(stats.errors, 1)
+        self.assertEqual(stats.error_types, {"ws_closed_by_peer": 1})
+
+    async def test_reader_bug_without_send_failure_still_propagates(self):
+        with self.assertRaisesRegex(AssertionError, "reader bug"):
+            await self.run_connection(AssertionError("reader bug"), send=False)
+
+    async def test_reader_failure_does_not_replace_sender_cancellation(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_connection(RuntimeError("read failed"), cancel_send=True)
+
+    async def test_cancellation_during_drain_preserves_acknowledged_close(self):
+        class Socket(_SendFailureSocket):
+            async def receive(self):
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    # Only the drain timeout cancels this reader, after close completed.
+                    worker.cancel()
+                    raise
+
+        url = "ws://example.test/socket"
+        ws_stats, fleet = WsStats(), _Fleet()
+        worker = asyncio.create_task(
+            _run_one_connection(
+                _SendFailureSession(Socket(BrokenPipeError())),  # type: ignore[arg-type]
+                url,
+                BenchmarkConfig(url=url),
+                WebSocketConfig(messages=["hello"], close_timeout=0.05),
+                WorkerStats(),
+                ws_stats,
+                fleet,
+                asyncio.Event(),
+                None,
+            )
+        )
+        with self.subTest(caller="benchmark"):
+            with self.assertRaises(asyncio.CancelledError):
+                await worker
+            self.assertEqual(fleet.active, 0)
+            self.assertEqual(ws_stats.close_codes, {"1000": 1})
+            self.assertEqual(ws_stats.close_unacked, 0)
+
+        ws_stats = WsStats()
+        with patch("pywrkr.websockets.DEFAULT_WS_CLOSE_TIMEOUT", 0.05):
+            worker = asyncio.create_task(
+                execute_ws_step(
+                    _SendFailureSession(Socket(BrokenPipeError())),  # type: ignore[arg-type]
+                    url,
+                    {},
+                    send=None,
+                    expect_contains=None,
+                    hold=0.01,
+                    timeout=1,
+                    stats=WorkerStats(),
+                    ws_stats=ws_stats,
+                )
+            )
+            outcome = await worker
+        with self.subTest(caller="scenario"):
+            self.assertTrue(outcome.ok and outcome.cancelled)
+            self.assertEqual(ws_stats.close_codes, {"1000": 1})
+            self.assertEqual(ws_stats.close_unacked, 0)
+
+    async def test_drain_cancels_and_joins_reader_on_timeout(self):
+        reader = asyncio.create_task(asyncio.Event().wait())
+        await _drain_reader(reader, 0)
+        self.assertTrue(reader.cancelled())
 
 
 class TestMergeWsStats(unittest.TestCase):
