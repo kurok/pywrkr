@@ -821,12 +821,14 @@ def _written_size(value: Any) -> int:
     return size_of(value)
 
 
-def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+def _example_from_schema(
+    schema: Any, spec: dict, depth: int = 0, *, allow_null: bool = True
+) -> tuple[Any, bool]:
     """Best value the schema itself offers, and whether one was found.
 
-    Order is ``example`` > ``default`` > first ``enum`` > a type stub. The flag
-    matters more than the value: a type stub is a guess, and a caller needs to
-    know it is looking at one.
+    Examples take precedence over defaults and enum values. A type stub is a
+    guess, so it is returned with a false flag. When the caller cannot use null,
+    skip null examples, defaults and enum values.
     """
     if depth > 8 or schema is None:
         return None, False
@@ -838,21 +840,21 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
     if not isinstance(schema, dict):
         return None, False
 
-    if "example" in schema:
-        return schema["example"], True
-    if "examples" in schema and isinstance(schema["examples"], list) and schema["examples"]:
-        return schema["examples"][0], True
-    if "default" in schema:
-        return schema["default"], True
-    if isinstance(schema.get("enum"), list) and schema["enum"]:
-        return schema["enum"][0], True
+    for single, multiple in (("example", "examples"), ("default", "enum")):
+        if single in schema and (allow_null or schema[single] is not None):
+            return schema[single], True
+        choices = schema.get(multiple)
+        if isinstance(choices, list):
+            for value in choices:
+                if allow_null or value is not None:
+                    return value, True
     if isinstance(schema.get("const"), (str, int, float, bool)):
         return schema["const"], True
 
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
         if isinstance(options, list) and options:
-            return _example_from_schema(options[0], spec, depth + 1)
+            return _example_from_schema(options[0], spec, depth + 1, allow_null=allow_null)
 
     declared = schema.get("type")
     if isinstance(declared, list):  # OpenAPI 3.1 allows a type array
@@ -861,7 +863,7 @@ def _example_from_schema(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, 
     if declared == "object" or "properties" in schema:
         return _object_stub(schema, spec, depth), False
     if schema.get("type") in ("null", ["null"]):
-        return None, True  # the only value there is
+        return None, allow_null  # the only value there is
     if declared == "array":
         item, exact = _schema_value(schema.get("items"), spec, depth + 1)
         return ([item] if item is not None or exact else []), False
@@ -1232,12 +1234,14 @@ def _build_report(
     )
 
 
-def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
+def _named_example(
+    holder: dict, schema: Any, spec: dict, *, allow_null: bool = True
+) -> tuple[Any, bool]:
     """The first usable value in the ``examples`` map of a parameter or media type.
 
     An entry without a ``value`` (an ``externalValue``, for example) and a ``$ref``
     that does not resolve count as not given. So does a null that *schema* does
-    not allow. The flag says whether there is a value.
+    not allow or the caller cannot use. The flag says whether there is a value.
     """
     examples = holder.get("examples")
     if not isinstance(examples, dict):
@@ -1248,7 +1252,7 @@ def _named_example(holder: dict, schema: Any, spec: dict) -> tuple[Any, bool]:
             if not isinstance(entry, dict) or "value" not in entry:
                 continue
             value = entry["value"]
-            if value is not None or _schema_allows(schema, "null", spec):
+            if value is not None or (allow_null and _schema_allows(schema, "null", spec)):
                 return value, True
     return None, False
 
@@ -1543,13 +1547,16 @@ def _render_parameters(
             continue
         required = bool(param.get("required")) or location == "path"
         schema = param.get("schema", param)
-        value, exact = _example_from_schema(schema, spec)
-        named, given = _named_example(param, schema, spec)
-        if "example" in param:
+        # A null query or header parameter is omitted, so it cannot satisfy
+        # a requirement to include the parameter.
+        allow_null = not required or location == "path"
+        if "example" in param and (allow_null or param["example"] is not None):
             value, exact = param["example"], True
-        elif given:
-            value, exact = named, True
-        missing = (required and not exact) or (location == "path" and value is None)
+        else:
+            value, exact = _named_example(param, schema, spec, allow_null=allow_null)
+            if not exact:
+                value, exact = _example_from_schema(schema, spec, allow_null=allow_null)
+        missing = required and (not exact or value is None)
         values.append((name, location, value, exact, missing, index))
 
     declared = {name for name, location, *_ in values if location == "path"}
