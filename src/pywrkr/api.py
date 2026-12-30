@@ -446,7 +446,7 @@ async def arun(
         **kwargs: Any :class:`Config` field, when *target* is a URL. For URL
             targets, a non-``None`` ``num_requests`` without ``duration`` sets
             ``duration=None``. ``num_requests=None`` keeps the default duration.
-            A prebuilt :class:`Config` keeps its duration; set
+            A prebuilt :class:`Config` keeps its duration. Set
             ``duration=None`` on it for no time limit.
             ``thresholds``, here or in the :class:`Config`, also accepts
             expression strings such as ``"p95 < 300ms"``.

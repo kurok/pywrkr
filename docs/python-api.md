@@ -47,7 +47,7 @@ any logging setup Python writes them to stderr.
 |-------|---------|---------|
 | `url` | required | Target URL, `http` or `https` |
 | `connections` | `10` | Concurrent connections |
-| `duration` | `10.0` | Seconds to run. For URL calls, a non-`None` `num_requests` with omitted `duration` defaults this to `None` |
+| `duration` | `10.0` | Seconds to run. For URL calls with a request count, the default is `None` |
 | `num_requests` | `None` | Request count limit |
 | `threads` | `4` | No effect; kept for wrk-style settings |
 | `method` | `"GET"` | HTTP method |
