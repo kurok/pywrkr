@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 
 import pywrkr
+from pywrkr.backends import HttpxBackend
 from pywrkr.config import WebSocketConfig
 from pywrkr.websockets import run_websocket_benchmark
 from tests.helpers import OPENSSL, free_port, make_test_pki
@@ -25,23 +26,27 @@ def pki(tmp_path_factory):
 
 
 @contextlib.asynccontextmanager
-async def _servers(pki):
+async def _servers(pki, *, http1_only=False):
     """The http URL of a server that redirects to an https one."""
     from hypercorn.asyncio import serve
     from hypercorn.config import Config
 
     http, https = free_port(), free_port()
+    clients = {"http": [], "https": []}
 
     async def app(scope, receive, send):
         if scope["type"] != "http":
             return
+        clients[scope["scheme"]].append(scope["client"])
         plain = scope["scheme"] == "http"
         headers = [(b"content-length", b"0")]
         if plain:
             headers.append((b"location", f"https://127.0.0.1:{https}/".encode()))
-        await send(
-            {"type": "http.response.start", "status": 302 if plain else 200, "headers": headers}
-        )
+        status = 302 if plain else 200
+        if http1_only and scope["http_version"] != ("2" if plain else "1.1"):
+            # Hypercorn can accept an h2 preface even after negotiating HTTP/1.1.
+            status = 505
+        await send({"type": "http.response.start", "status": status, "headers": headers})
         await send({"type": "http.response.body", "body": b""})
 
     stop = asyncio.Event()
@@ -52,6 +57,8 @@ async def _servers(pki):
         config.errorlog = None
         if port == https:
             config.certfile, config.keyfile = str(pki[1]), str(pki[2])
+            if http1_only:
+                config.alpn_protocols = ["http/1.1"]
         tasks.append(asyncio.create_task(serve(app, config, shutdown_trigger=stop.wait)))
     try:
         for port in (http, https):
@@ -61,14 +68,14 @@ async def _servers(pki):
                     writer.close()
                     break
                 await asyncio.sleep(0.02)
-        yield f"http://127.0.0.1:{http}/"
+        yield f"http://127.0.0.1:{http}/", clients
     finally:
         stop.set()
         await asyncio.gather(*tasks)
 
 
-async def _run(pki, http2: bool, ssl_config) -> pywrkr.WorkerStats:
-    async with _servers(pki) as url:
+async def _run(pki, http2: bool, ssl_config, *, http1_only=False) -> pywrkr.WorkerStats:
+    async with _servers(pki, http1_only=http1_only) as (url, _):
         stats, _ = await pywrkr.run_benchmark(
             pywrkr.BenchmarkConfig(
                 url=url,
@@ -93,6 +100,36 @@ def test_the_redirect_target_is_reached(pki, http2, trusted):
     stats = asyncio.run(_run(pki, http2, settings))
     assert dict(stats.error_types) == {}
     assert dict(stats.status_codes) == {200: 2}
+
+
+def test_http2_redirect_from_http_to_http1_only_https_server(pki):
+    settings = pywrkr.SSLConfig(verify=True, ca_bundle=str(pki[0]))
+    stats = asyncio.run(_run(pki, True, settings, http1_only=True))
+    assert dict(stats.error_types) == {}
+    assert dict(stats.status_codes) == {200: 2}
+    assert dict(stats.http_versions) == {"1.1": 2}
+
+
+def test_http2_redirect_connections_are_shared_and_evicted_together(pki):
+    async def run():
+        async with _servers(pki) as (url, clients):
+            config = pywrkr.BenchmarkConfig(url=url, http2=True, follow_redirects=True)
+            backend = HttpxBackend(config, pool_limit=1)
+            try:
+                for user in range(3):
+                    if user == 2:
+                        await backend.evict_connections(backend.generation)
+                    async with backend.create_session(pywrkr.WorkerStats()) as session:
+                        response = await session.send("GET", url, {}, None, 5)
+                        assert response.status == 200
+                        assert response.http_version == "2"
+                for first, second, after_eviction in clients.values():
+                    assert first == second
+                    assert after_eviction != first
+            finally:
+                await backend.aclose()
+
+    asyncio.run(run())
 
 
 @BACKENDS

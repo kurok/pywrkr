@@ -1235,11 +1235,12 @@ class HttpxBackend(Backend):
             max_connections=max(1, pool_limit),
             max_keepalive_connections=0 if not config.keepalive else max(1, pool_limit),
         )
-        # One transport for the whole run, so every virtual user multiplexes
+        # Share transports for the whole run, so every virtual user multiplexes
         # over the same h2 connections. Limits is a value object: an AsyncClient
         # built with limits= gets its *own* pool of that size, so a per-user
         # client meant -u 200 -c 10 opened up to 2000 connections and 200 TLS
         # handshakes -- the opposite of what h2 mode is for.
+        verify = self._verify()
         self._transport = self._httpx.AsyncHTTPTransport(
             http2=True,
             # Cleartext h2 has no ALPN handshake, so HTTP/1.1 has to be off for
@@ -1247,8 +1248,15 @@ class HttpxBackend(Backend):
             # ALPN can legitimately fall back to h1.
             http1=not self._cleartext,
             limits=self._limits,
-            verify=self._verify(),
+            verify=verify,
         )
+        # h2c prior knowledge forces h2 even if a TLS redirect negotiates
+        # HTTP/1.1. Route HTTPS hops through a shared ALPN-capable pool.
+        self._mounts = {}
+        if self._cleartext and config.follow_redirects:
+            self._mounts["https://"] = self._httpx.AsyncHTTPTransport(
+                http2=True, http1=True, limits=self._limits, verify=verify
+            )
 
     def _verify(self) -> "ssl.SSLContext | bool":
         """The same trust as the default backend. httpx alone reads only certifi's CAs."""
@@ -1260,6 +1268,7 @@ class HttpxBackend(Backend):
         # user from another; only the transport (and so the pool) is shared.
         client = self._httpx.AsyncClient(
             transport=self._transport,
+            mounts=self._mounts,
             follow_redirects=self._config.follow_redirects,
             timeout=self._httpx.Timeout(self._config.timeout_sec),
             # A jar that accepts no domain is httpx's DummyCookieJar: also a
@@ -1279,6 +1288,18 @@ class HttpxBackend(Backend):
             max_response_bytes=self._config.max_response_bytes,
         )
 
+    @property
+    def _transports(self) -> tuple:
+        return (self._transport, *self._mounts.values())
+
+    def _pooled_connections(self) -> list:
+        """Snapshot both schemes before any recovery step yields control."""
+        return [
+            conn
+            for transport in self._transports
+            for conn in getattr(getattr(transport, "_pool", None), "connections", ())
+        ]
+
     async def reap_detached_connections(self) -> None:
         """Take ownership of connections dropped while another request connects.
 
@@ -1288,9 +1309,12 @@ class HttpxBackend(Backend):
         again on each cancellation so long runs don't accumulate sockets.
         """
         try:
-            pool = self._transport._pool
-            assigned = {req.connection for req in pool._requests}
-            detached = assigned.difference(pool.connections)
+            assigned = {
+                req.connection
+                for transport in self._transports
+                for req in transport._pool._requests
+            }
+            detached = assigned.difference(self._pooled_connections())
         except (AttributeError, TypeError):  # httpcore internals changed
             return
         idle = self._detached - assigned
@@ -1323,8 +1347,7 @@ class HttpxBackend(Backend):
         """
         import httpcore
 
-        pool = getattr(self._transport, "_pool", None)
-        for conn in list(getattr(pool, "connections", ())):
+        for conn in self._pooled_connections():
             inner = getattr(conn, "_connection", None)
             if not isinstance(inner, httpcore.AsyncHTTP2Connection):
                 continue
@@ -1370,8 +1393,7 @@ class HttpxBackend(Backend):
         self.generation += 1
         import httpcore
 
-        pool = getattr(self._transport, "_pool", None)
-        for conn in list(getattr(pool, "connections", ())):
+        for conn in self._pooled_connections():
             inner = getattr(conn, "_connection", None)
             # Only h2 connections multiplex streams that can leak. An HTTP/1.1
             # connection (an https server that did not negotiate h2) leaks
@@ -1388,11 +1410,11 @@ class HttpxBackend(Backend):
                 await conn.aclose()
 
     async def aclose(self) -> None:
-        try:
-            await self._transport.aclose()
-        finally:
-            await self._close_detached(self._detached)
-            self._detached.clear()
+        async with contextlib.AsyncExitStack() as stack:
+            stack.callback(self._detached.clear)
+            stack.push_async_callback(self._close_detached, self._detached)
+            for transport in reversed(self._transports):
+                stack.push_async_callback(transport.aclose)
 
     @property
     def describe(self) -> str:
