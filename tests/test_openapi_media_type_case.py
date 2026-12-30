@@ -24,6 +24,7 @@ def _import(content):
         ("application/json", "application/json"),
         ("Application/JSON", "Application/JSON"),
         ("APPLICATION/JSON; charset=UTF-8", "APPLICATION/JSON; charset=UTF-8"),
+        ('application/json; profile="a*b"', 'application/json; profile="a*b"'),
         ("application/Merge-Patch+JSON", "application/Merge-Patch+JSON"),
         ("Application/*+JSON", "application/json"),
     ],
@@ -46,3 +47,29 @@ def test_other_types_are_still_reported(media_type):
 def test_json_is_chosen_among_several_types():
     step, _ = _import({"Application/XML": {"example": "x"}, "Application/JSON": {"example": [1]}})
     assert (step["body"], step["headers"]) == ([1], {"Content-Type": "Application/JSON"})
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "application/json\r\nprivate",
+        "application/*+json\0private",
+        "text/\nprivate",
+        "application/json?private",
+        "application/json/private",
+    ],
+)
+def test_invalid_media_type_is_omitted_and_not_reported_verbatim(media_type):
+    step, skipped = _import({media_type: {"example": [1]}})
+    assert "body" not in step and "headers" not in step
+    assert any("Content-Type" in note for note in skipped)
+    assert all("private" not in note for note in skipped)
+
+
+def test_invalid_media_type_does_not_shadow_a_valid_json_body():
+    step, skipped = _import(
+        {"application/json\rprivate": {"example": [1]}, "application/json": {"example": [2]}}
+    )
+    assert (step["body"], step["headers"]) == ([2], {"Content-Type": "application/json"})
+    assert any("Content-Type" in note for note in skipped)
+    assert all("private" not in note for note in skipped)
