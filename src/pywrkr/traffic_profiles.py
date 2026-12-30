@@ -668,9 +668,9 @@ class RateLimiter:
         self.duration = duration or 0.0
         self._start_time: float | None = None
         self._last_time: float = 0.0
-        # Gap that follows the last reserved slot, so the send span covers the
-        # whole slot and not just the distance between the first and the last.
-        self._last_interval: float = 0.0
+        # Latest released schedule position and its interval. Waiters can
+        # finish out of order or leave a reservation without a release.
+        self._last_released_slot: tuple[float, float] | None = None
         # When requests were actually released, for send_span(). The scheduled
         # slot can run ahead of the clock (that is what makes a ramp follow its
         # curve), so a span taken from the schedule hides a client-bound run: one
@@ -711,18 +711,19 @@ class RateLimiter:
         at a steady ``r`` rps span ``n / r`` seconds. A request count run (``-n``)
         is measured over this, not over the wall clock: the clock also covers the
         wait for the last responses, which is the server's time and not the
-        limiter's. It is the *actual* release times, not the schedule: a run the
-        client cannot keep up with spans what it really took, so a shortfall is
-        still visible.
+        limiter's. Only released slots count. When the client falls behind, the
+        actual release times keep the shortfall visible.
 
         On a node of a distributed run the span starts with the cluster's
         schedule, and the interval that closes it is one slot of the cluster, so
         the longest span of the nodes is the span of the cluster.
         """
         first, last = self._first_release, self._last_release
-        if first is None or last is None:
+        slot = self._last_released_slot
+        if first is None or last is None or slot is None:
             return None
-        if self._last_interval <= 0:
+        position, interval = slot
+        if interval <= 0:
             # Only the immediate first request went out, so no gap was booked. At
             # a fixed rate it still fills one slot; without this a node with a
             # single request left the rate of the whole cluster unknown (#659).
@@ -731,15 +732,15 @@ class RateLimiter:
             return None
         if self._start_time is None:  # pragma: no cover - set with the first release
             return None
-        closing = self._last_interval / self._shard_count
-        scheduled = (self._last_time - self._start_time) + closing
+        closing = interval / self._shard_count
+        scheduled = (position - self._start_time) + closing
         # The schedule is the answer while the limiter kept to it. If a slot was
         # released more than a slot late, the client could not keep up (one
         # connection, 20 requests at 100 rps: the schedule says 0.2 s, the sends
         # take 1 s) and the span the requests really took is what counts — that is
         # the shortfall `--fail-on-rate` has to see (#475). A few milliseconds of
         # scheduling jitter on a busy runner does not qualify.
-        if self._max_late > self._last_interval:
+        if self._max_late > interval:
             return (last - (self._start_time if self._shard_index else first)) + closing
         return scheduled
 
@@ -814,7 +815,7 @@ class RateLimiter:
             if self._shard_index:
                 need = self._shard_index / self._shard_count
             elif flat or self._current_rate(now) > 0:
-                self._note_release()
+                self._note_release(now)
                 return True
 
         if flat:
@@ -822,7 +823,7 @@ class RateLimiter:
             # A fixed rate of 0 with no profile keeps its historical meaning of
             # "no rate limiting".
             if rate <= 0:
-                self._note_release()
+                self._note_release(now)
                 return True
             interval = 1.0 / rate
             target = self._last_time + need * interval
@@ -849,24 +850,25 @@ class RateLimiter:
         # token it did not use for the next one, but only up to _MAX_CREDIT:
         # more than that is a stall, and sending the backlog at once would be a
         # burst, not the rate.
-        self._last_time = max(target, now - self._MAX_CREDIT)
-        self._max_late = max(self._max_late, max(0.0, now - target))
-        # The gap this slot covered, for send_span().
-        self._last_interval = interval
+        position = max(target, now - self._MAX_CREDIT)
+        self._last_time = position
         wait = target - now
         if wait > 0:
             self.waits += 1
             if not await self._sleep(wait, stop_event):
                 return False
-        self._note_release()
+        self._max_late = max(self._max_late, now - target)
+        self._note_release(position, interval)
         return True
 
-    def _note_release(self) -> None:
-        """Record when a request was actually let through."""
+    def _note_release(self, position: float, interval: float = 0.0) -> None:
+        """Record the actual release time and the latest released slot."""
         now = time.monotonic()
         if self._first_release is None:
             self._first_release = now
         self._last_release = now
+        if self._last_released_slot is None or position > self._last_released_slot[0]:
+            self._last_released_slot = (position, interval)
 
     #: Sampling step of the slot search on a curved profile. Breakpoints of the
     #: profile cut it shorter, so it only has to follow the smooth parts finely.
