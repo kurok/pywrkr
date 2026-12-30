@@ -71,11 +71,43 @@ class TestResolveTarget(unittest.TestCase):
     def test_an_absolute_target_wins_over_the_base_url(self):
         """So one test can point somewhere else without reconfiguring the suite."""
         self.assertEqual(resolve_target("https://other/x", "http://api:8080"), "https://other/x")
+        self.assertEqual(resolve_target("HTTPS://other/x", "http://api:8080"), "HTTPS://other/x")
+
+    def test_resolve_target_joins_relative_path_containing_url_in_query(self):
+        self.assertEqual(
+            resolve_target("/search?next=https://example.org", "http://api:8080"),
+            "http://api:8080/search?next=https://example.org",
+        )
+
+    def test_resolve_target_joins_relative_path_containing_url_in_path(self):
+        self.assertEqual(
+            resolve_target("/redirect/https://example.org", "http://api:8080/api"),
+            "http://api:8080/api/redirect/https://example.org",
+        )
+
+    def test_colon_without_scheme_separator_is_relative(self):
+        self.assertEqual(
+            resolve_target("users:search", "http://api:8080"),
+            "http://api:8080/users:search",
+        )
 
     def test_a_relative_target_without_a_base_url_is_a_usage_error(self):
         with self.assertRaises(pytest.UsageError) as ctx:
             resolve_target("/health", None)
         self.assertIn("pywrkr_base_url", str(ctx.exception))
+
+    def test_a_relative_target_without_a_base_url_redacts_query_values(self):
+        with self.assertRaises(pytest.UsageError) as ctx:
+            resolve_target("/search?next=https://secret.example/path", None)
+        self.assertNotIn("secret.example", str(ctx.exception))
+        self.assertIn("next", str(ctx.exception))
+
+    def test_a_malformed_authority_without_a_base_url_redacts_credentials(self):
+        target = "//user:private@example.com／x?secret=token"
+        with self.assertRaises(pytest.UsageError) as ctx:
+            resolve_target(target, None)
+        self.assertNotIn("user:private", str(ctx.exception))
+        self.assertNotIn("token", str(ctx.exception))
 
 
 class TestJsonFilename(unittest.TestCase):
