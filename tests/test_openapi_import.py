@@ -485,7 +485,7 @@ class TestSchemaAllows(unittest.TestCase):
             {"$ref": "#/components/schemas/Maybe"},
         ]
 
-        self.assertTrue(_schema_allows({"anyOf": refs}, "null", spec))
+        self.assertTrue(_schema_allows({"allOf": refs}, "null", spec))
         self.assertEqual(intermediate.type_reads, 1)
 
     def test_reuses_a_shared_negative_result_within_each_call(self):
