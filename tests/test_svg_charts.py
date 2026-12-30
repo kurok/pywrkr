@@ -104,10 +104,17 @@ class TestYAxisMargin:
 
     @pytest.mark.parametrize("chart", [bar_chart, line_chart])
     @pytest.mark.parametrize(
-        "expected", [[0, 0.001, 0.002, 0.003, 0.004], [0, 1e-9, 2e-9, 3e-9, 4e-9]]
+        ("maximum", "expected"),
+        [
+            (4e-9, [0, 1e-9, 2e-9, 3e-9, 4e-9]),
+            (0.004, [0, 0.001, 0.002, 0.003, 0.004]),
+            (0.012, [0, 0.0025, 0.005, 0.0075, 0.01, 0.0125]),
+            (0.02, [0, 0.005, 0.01, 0.015, 0.02]),
+            (0.025, [0, 0.005, 0.01, 0.015, 0.02, 0.025]),
+        ],
     )
-    def test_fmt_small_tick_values_distinct(self, chart, expected):
-        root = parse(chart(["a"], [expected[-1]]))
+    def test_fmt_small_tick_values_distinct(self, chart, maximum, expected):
+        root = parse(chart(["a"], [maximum]))
         ticks = [float(t.text) for t in root.iter(f"{NS}text") if t.get("text-anchor") == "end"]
         assert ticks == expected
 

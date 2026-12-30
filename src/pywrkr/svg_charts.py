@@ -55,7 +55,8 @@ def _fmt(value: float) -> str:
         return f"{int(value):,}"
     if abs(value) >= 100:
         return f"{value:,.0f}"
-    if abs(value) < 0.01:
+    # A 0.005 step can yield five default-axis ticks above zero, through 0.025.
+    if abs(value) <= 0.025:
         return f"{value:.3g}"
     return f"{value:,.2f}".rstrip("0").rstrip(".")
 
