@@ -9,8 +9,10 @@ import pytest
 
 import pywrkr
 from pywrkr.config import Scenario, ScenarioStep
+from pywrkr.distributed import check_worker_target
 from pywrkr.exit_codes import EXIT_USAGE
 from pywrkr.main import _FLAGS, _build_parser, _parse_and_validate_args
+from pywrkr.run_checks import check_request_options
 from pywrkr.traffic_profiles import parse_traffic_profile
 
 URL = "http://127.0.0.1:9/"
@@ -171,6 +173,54 @@ def test_none_is_refused_where_a_value_is_needed(field, mode):
 def test_a_config_object_is_checked_too():
     with pytest.raises(ValueError, match="users requires duration"):
         pywrkr.run(pywrkr.Config(url=URL, users=2, duration=None))
+
+
+@pytest.mark.parametrize(
+    "cookies",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({}, id="empty-mapping"),
+        pytest.param({"FAKE_COOKIE": "FAKE_VALUE"}, id="mapping"),
+        pytest.param("FAKE_COOKIE=FAKE_VALUE", id="string"),
+        pytest.param(("FAKE_COOKIE=FAKE_VALUE",), id="tuple"),
+        pytest.param([123], id="non-string-entry"),
+        pytest.param(["FAKE_COOKIE"], id="missing-separator"),
+        pytest.param(["=FAKE_VALUE"], id="empty-name"),
+        pytest.param(["FAKE_COOKIE invalid=FAKE_VALUE"], id="invalid-name"),
+        pytest.param([" FAKE_COOKIE=FAKE_VALUE"], id="leading-name-space"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE; =other"], id="invalid-second-pair"),
+        pytest.param(["FAKE_COOKIE\r\n=FAKE_VALUE"], id="line-break-in-name"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE\r\n"], id="line-break-in-value"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE\0"], id="nul"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE\t"], id="tab"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE\x7f"], id="del"),
+        pytest.param(["FAKE_COOKIE=FAKE_VALUE\x85"], id="nel"),
+    ],
+)
+def test_request_options_refuse_invalid_cookies_without_echoing_them(cookies):
+    with pytest.raises(ValueError, match="cookies") as error:
+        check_request_options(pywrkr.Config(url=URL, cookies=cookies))
+    assert "FAKE_COOKIE" not in str(error.value)
+    assert "FAKE_VALUE" not in str(error.value)
+
+
+def test_request_options_accept_cookie_pairs_without_rewriting_them():
+    config = pywrkr.Config(url=URL, cookies=["a=", "token=abc==", "a=1; b=2"])
+    check_request_options(config)
+    assert config.cookies == ["a=", "token=abc==", "a=1; b=2"]
+
+
+def test_the_library_refuses_invalid_cookies_before_starting_the_run():
+    with pytest.raises(ValueError, match="cookies"):
+        _library({"cookies": ["=FAKE_VALUE"]})
+
+
+def test_a_worker_refuses_invalid_cookies_from_its_master():
+    config = pywrkr.Config(url=URL, cookies=["FAKE_COOKIE invalid=FAKE_VALUE"])
+    with pytest.raises(ValueError, match="cookies from master") as error:
+        check_worker_target(config)
+    assert "FAKE_COOKIE" not in str(error.value)
+    assert "FAKE_VALUE" not in str(error.value)
 
 
 def test_a_step_threshold_must_name_a_step():

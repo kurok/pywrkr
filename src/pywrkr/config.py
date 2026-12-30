@@ -248,8 +248,9 @@ def check_verbosity(value: object) -> None:
         raise ValueError(f"--verbosity (-v) must be between 0 and 4, got {value!r}")
 
 
-#: What HTTP calls a token: the only text that a method or a header name can be.
+#: What HTTP calls a token: the syntax for methods, header names and cookie names.
 _HTTP_TOKEN_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_COOKIE_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def check_method(method: object, where: str) -> None:
@@ -272,6 +273,25 @@ def check_header(name: str, value: str, where: str) -> None:
             f"{where}: a header name must be ASCII letters, digits or any of "
             "!#$%&'*+-.^_`|~, without spaces"
         )
+
+
+def check_cookie(value: object, where: str) -> None:
+    """Check one cookie string, which may contain several semicolon-separated pairs.
+
+    Errors describe the source and the rule without quoting any cookie data.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: cookie entries must be strings")
+    if _COOKIE_CONTROL_RE.search(value):
+        raise ValueError(f"{where}: a cookie contains control characters such as CR, LF or NUL")
+    for index, pair in enumerate(value.split(";")):
+        if index:
+            pair = pair.lstrip(" ")
+        name, separator, _ = pair.partition("=")
+        if not separator:
+            raise ValueError(f"{where}: each cookie pair must be in name=value format")
+        if not _HTTP_TOKEN_RE.fullmatch(name):
+            raise ValueError(f"{where}: a cookie name must be a non-empty HTTP token")
 
 
 def check_url_chars(url: object, context: str = "") -> None:

@@ -315,7 +315,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     * An HTTP step path must start with ``/``, ``?`` or ``#`` when it is
       literal, so a step cannot move a request to another host (#493).
 
-    * The method and the headers must be ones that HTTP can send.
+    * The method, headers, and cookies must be ones that HTTP can send.
 
     A link-local or instance-metadata host in any of these is allowed but
     logged: the master chose it, not this host. The host itself is not
@@ -335,7 +335,12 @@ def check_worker_target(config: BenchmarkConfig) -> None:
         check_basic_auth(config.basic_auth)
     check_verbosity(config.verbosity)
     check_request_options(
-        config, {"method": "method from master", "headers": "headers from master"}
+        config,
+        {
+            "method": "method from master",
+            "headers": "headers from master",
+            "cookies": "cookies from master",
+        },
     )
     _warn_if_link_local(config.url, "target")
     check_scenario_steps(config, " from master")

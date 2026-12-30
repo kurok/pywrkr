@@ -332,6 +332,28 @@ def test_cookie_crlf_refused_env(monkeypatch):
     assert "FAKE" not in err
 
 
+@pytest.mark.parametrize("source", ["literal", "file", "env"])
+def test_invalid_cookie_name_reports_its_source_without_the_cookie(source, monkeypatch, tmp_path):
+    cookie = "a=1; FAKE_COOKIE invalid=FAKE_VALUE"
+    argv = [BASE]
+    if source == "literal":
+        argv.extend(["-C", cookie])
+        location = "--cookie"
+    elif source == "file":
+        path = write(tmp_path, "c.txt", f"a=1\n{cookie}\n")
+        argv.extend(["-C", f"@{path}"])
+        location = "line 2"
+    else:
+        monkeypatch.setenv("PYWRKR_COOKIE", cookie)
+        location = "PYWRKR_COOKIE"
+
+    code, _, _, err = run_cli(argv)
+    assert code == 64
+    assert location in err
+    assert "FAKE_COOKIE" not in err
+    assert "FAKE_VALUE" not in err
+
+
 # --- no value in any message ------------------------------------------------------------
 
 
