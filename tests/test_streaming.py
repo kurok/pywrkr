@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import threading
 import unittest
 from io import StringIO
 from unittest.mock import patch
@@ -242,6 +243,87 @@ class TestStreamingExporter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(recorder.snapshots), 1)
         self.assertTrue(recorder.snapshots[0].final)
         self.assertEqual(recorder.snapshots[0].total_requests, 3)
+
+    async def test_aclose_without_start_returns_immediately_and_records_no_errors(self):
+        recorder = _Recorder()
+        stats = pywrkr.WorkerStats()
+        exporter = _exporter([stats], interval=60, sinks=[recorder])
+
+        await asyncio.wait_for(exporter.aclose(), timeout=1)
+        await exporter.start()
+
+        self.assertIsNone(stats.window_latencies)
+        self.assertEqual(recorder.snapshots, [])
+        self.assertEqual(exporter.queued, 0)
+        self.assertEqual(exporter.export_errors(), [])
+
+    async def test_aclose_is_idempotent(self):
+        recorder = _Recorder()
+        exporter = _exporter([self._stats()], interval=60, sinks=[recorder])
+        await exporter.start()
+        await exporter.aclose()
+
+        await asyncio.wait_for(exporter.aclose(), timeout=1)
+
+        self.assertEqual([snapshot.final for snapshot in recorder.snapshots], [True])
+        self.assertEqual(exporter.queued, 1)
+        self.assertEqual(exporter.sent, 1)
+        self.assertEqual(exporter.export_errors(), [])
+
+    async def test_start_is_idempotent_and_does_not_leak_tasks(self):
+        existing_tasks = asyncio.all_tasks()
+        exporter = _exporter([self._stats()], interval=60, sinks=[_Recorder()])
+
+        await exporter.start()
+        await exporter.start()
+        await exporter.aclose()
+
+        self.assertEqual(asyncio.all_tasks() - existing_tasks, set())
+
+    async def test_start_after_shutdown_does_not_spawn_tasks(self):
+        for shutdown in ("aclose", "abort"):
+            with self.subTest(shutdown=shutdown):
+                existing_tasks = asyncio.all_tasks()
+                exporter = _exporter([self._stats()], interval=60, sinks=[_Recorder()])
+                await exporter.start()
+                await getattr(exporter, shutdown)()
+
+                await exporter.start()
+
+                self.assertEqual(asyncio.all_tasks() - existing_tasks, set())
+
+    async def test_overlapping_closes_share_one_final_flush(self):
+        flushing = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        recorder = _Recorder()
+
+        def gated_sink(snapshot):
+            loop.call_soon_threadsafe(flushing.set)
+            return release.wait(timeout=5) and recorder(snapshot)
+
+        exporter = _exporter([self._stats()], interval=60, sinks=[gated_sink])
+        await exporter.start()
+        first = asyncio.create_task(exporter.aclose())
+        second_entered = asyncio.Event()
+
+        async def close_again():
+            second_entered.set()
+            await exporter.aclose()
+
+        try:
+            await asyncio.wait_for(flushing.wait(), timeout=1)
+            second = asyncio.create_task(close_again())
+            await second_entered.wait()
+            self.assertEqual(exporter.queued, 1)
+            self.assertFalse(second.done())
+        finally:
+            release.set()
+        await asyncio.gather(first, second)
+
+        self.assertEqual([snapshot.final for snapshot in recorder.snapshots], [True])
+        self.assertEqual(exporter.sent, 1)
+        self.assertEqual(exporter.export_errors(), [])
 
     async def test_a_stuck_sender_drops_rather_than_blocking(self):
         exporter = _exporter([self._stats(requests=1)], queue_size=1)
