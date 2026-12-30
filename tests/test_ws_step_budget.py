@@ -127,9 +127,7 @@ class TestStepCutByTheEndOfTheRun(WsStepServerCase):
 
     async def test_unanswered_handshake_is_an_error(self):
         extract = parse_extract_spec({"token": {"json": "$.token"}}, "feed")
-        stats, code = await self.run_steps(
-            self.step("no-handshake", extract=extract), duration=0.5
-        )
+        stats, code = await self.run_steps(self.step("no-handshake", extract=extract), duration=0.5)
         self.assert_counted_as_failed(stats, code)
         self.assertEqual(stats.extract_failures, 0)
         self.assertEqual(stats.errors, 2)
@@ -138,9 +136,7 @@ class TestStepCutByTheEndOfTheRun(WsStepServerCase):
 
     async def test_ws_step_expect_peer_close_counts_error_type_once(self):
         extract = parse_extract_spec({"token": {"json": "$.token"}}, "feed")
-        stats, _ = await self.run_steps(
-            self.step("peer-close", extract=extract), num_requests=2
-        )
+        stats, _ = await self.run_steps(self.step("peer-close", extract=extract), num_requests=2)
         self.assertEqual(stats.errors, 2)
         self.assertEqual(stats.extract_failures, 0)
         self.assertEqual(sum(stats.error_types.values()), stats.errors)
