@@ -107,9 +107,13 @@ Whatever the secret, a worker refuses a configuration when:
 - the CA bundle cannot be loaded on the worker (when verification is on and the run uses TLS);
 - a TLS run uses request credentials without certificate verification or the
   `--allow-insecure-credentials` opt-out;
-- the configuration is malformed;
+- the configuration is malformed, including a run without a stopping condition;
 - `--http2` is requested and the worker lacks the `pywrkr[http2]` extra, or has
   `PYWRKR_DENY_PRIVATE_TARGETS` set.
+
+Headers and tags must map strings to strings, and cookies must be a list of `name=value` strings.
+A worker needs a positive duration or a request count. Virtual users have a default duration
+of 60 seconds. A worker assigned zero requests finishes without sending any.
 
 A refusal is sent to the master, which logs it. The worker exits 1. Optional packages that the
 master's own options need, such as `pywrkr[http2]`, must be installed on the master too. A protocol
@@ -128,6 +132,11 @@ workers that reported. Min, max, mean, stdev and connection counts cover every r
 duration is the longest duration that a worker measured, and requests per second is total requests
 divided by it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`, `--csv` and
 `--html-report` apply to the merged result on the master.
+
+The master discards a worker result if its reported send span exceeds the time since the master
+started distributing the configuration plus one closing interval. At a fixed rate, that interval
+is one request at the cluster rate, even when a worker sent just one request. For a ramp or
+traffic profile, the closing interval can be as long as the elapsed time.
 
 ```text
   Duration:          2.00s

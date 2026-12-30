@@ -1029,6 +1029,17 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(reply["type"], "error")
 
+    async def test_worker_refuses_unbounded_or_mistyped_load_before_execution(self):
+        for bad in ({"duration": None, "num_requests": None}, {"rate": "PRIVATE-VALUE"}):
+            with self.subTest(bad=bad), self.assertLogs("pywrkr", level="ERROR") as logs:
+                rc, reply = await self._run_against_fake_master(
+                    {"url": "http://127.0.0.1:1/", "duration": 1, **bad}
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual(reply["type"], "error")
+                self.assertNotIn("PRIVATE-VALUE", reply["error"])
+                self.assertNotIn("PRIVATE-VALUE", str(logs.output))
+
     async def test_traffic_profile_naming_a_file_is_refused_without_reading_it(self):
         import tempfile
 
