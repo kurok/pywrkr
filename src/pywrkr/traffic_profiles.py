@@ -489,10 +489,10 @@ class CsvProfile(TrafficProfile):
 
         # Detect header
         start = 0
+        first_line, first_row = rows[0]
         try:
-            float(rows[0][1][0])
+            float(first_row[0])
         except (ValueError, IndexError):
-            first_line, first_row = rows[0]
             if len(first_row) < 2:
                 raise ValueError(
                     f"CSV traffic profile row must have at least two columns "

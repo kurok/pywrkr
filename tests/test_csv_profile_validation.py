@@ -82,6 +82,17 @@ class TestFirstRow(unittest.TestCase):
         self.assertTrue(profile.is_multiplier)
         self.assertEqual(profile.points, [(0.0, 0.5), (10.0, 1.0)])
 
+    def test_blank_data_lines_preserve_points_and_physical_line_numbers(self):
+        profile = _profile("\n0,10\n\n2,20\n")
+        self.assertEqual(profile.points, [(0.0, 10.0), (2.0, 20.0)])
+
+        with self.assertRaisesRegex(ValueError, r"line 4"):
+            _profile("\n0,10\n\nbad,20\n")
+
+    def test_quoted_whitespace_single_column_is_not_blank(self):
+        with self.assertRaisesRegex(ValueError, r"at least two columns .*line 2"):
+            _profile('\n" "\n0,10\n')
+
     def test_a_damaged_point_is_not_taken_for_a_header(self):
         for row in ("O,10", ",10", "0s,10"):
             with (
