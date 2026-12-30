@@ -603,6 +603,70 @@ class TestBodyGeneration(unittest.TestCase):
 
 
 class TestRefResolution(unittest.TestCase):
+    def _spec_with_schema_ref(self, ref: str, property_name: str) -> dict:
+        return {
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://api.example.com"}],
+            "components": {
+                "schemas": {
+                    "Page": {
+                        "type": "object",
+                        "properties": {property_name: {"type": "integer", "default": 25}},
+                    }
+                }
+            },
+            "paths": {
+                "/items": {
+                    "get": {
+                        "parameters": [
+                            {
+                                "name": "limit",
+                                "in": "query",
+                                "required": True,
+                                "schema": {"$ref": ref},
+                            }
+                        ],
+                        "responses": {"200": {"description": ""}},
+                    }
+                }
+            },
+        }
+
+    def test_a_percent_encoded_schema_ref_uses_the_decoded_key(self):
+        ref = "#/components/schemas/Page/properties/page%20size"
+        spec = self._spec_with_schema_ref(ref, "page size")
+        spec["components"]["schemas"]["Page"]["properties"]["page%20size"] = {
+            "type": "integer",
+            "default": 99,
+        }
+        report = openapi_to_scenario(spec)
+        self.assertEqual(report.scenario["steps"][0]["path"], "/items?limit=25")
+        self.assertEqual(report.placeholders, [])
+        self.assertEqual(report.skipped, [])
+
+    def test_a_percent_encoded_schema_ref_uses_its_default_in_url_file(self):
+        spec = self._spec_with_schema_ref(
+            "#/components/schemas/Page/properties/page%20size", "page size"
+        )
+        report = openapi_to_url_file(spec)
+        self.assertEqual(report.scenario["_url_file"], "https://api.example.com/items?limit=25\n")
+        self.assertEqual(report.placeholders, [])
+        self.assertEqual(report.skipped, [])
+
+    def test_a_local_fragment_is_decoded_once_before_pointer_processing(self):
+        for ref, property_name in (
+            ("#/components/schemas/Page/properties/caf%C3%A9+size", "café+size"),
+            ("#/components/schemas/Page/properties/page%2520size", "page%20size"),
+            ("#/components/schemas/Page/properties/a%7E1b%7E01", "a/b~1"),
+            ("#%2Fcomponents%2Fschemas%2FPage%2Fproperties%2Fsize", "size"),
+        ):
+            with self.subTest(ref=ref):
+                spec = self._spec_with_schema_ref(ref, property_name)
+                report = openapi_to_scenario(spec)
+                self.assertEqual(report.scenario["steps"][0]["path"], "/items?limit=25")
+                self.assertEqual(report.placeholders, [])
+                self.assertEqual(report.skipped, [])
+
     def _spec_with_parameter_ref(self, ref: str) -> dict:
         return {
             "openapi": "3.0.0",
@@ -679,6 +743,28 @@ class TestRefResolution(unittest.TestCase):
                 self.assertEqual(len(report.skipped), 1)
                 self.assertIn("GET /copy: parameter skipped", report.skipped[0])
                 self.assertIn(f"$ref {ref!r} does not resolve", report.skipped[0])
+
+    def test_invalid_utf8_in_a_fragment_is_reported_as_unresolved(self):
+        ref = "#/x-parameters/%FF"
+        spec = self._spec_with_parameter_ref(ref)
+        spec["x-parameters"] = {
+            key: {"name": "limit", "in": "query", "schema": {"default": 99}}
+            for key in ("%FF", "\ufffd")
+        }
+
+        report = openapi_to_scenario(spec)
+        self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy")
+        self.assertEqual(len(report.skipped), 1)
+        self.assertIn("GET /copy: parameter skipped", report.skipped[0])
+        self.assertIn(f"$ref {ref!r} does not resolve", report.skipped[0])
+
+    def test_a_percent_encoded_hash_does_not_make_a_ref_local(self):
+        for ref in ("%23/paths/~1source/get/parameters/0", "other%2Eyaml%23/paths/~1source"):
+            with self.subTest(ref=ref):
+                report = openapi_to_scenario(self._spec_with_parameter_ref(ref))
+                self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy")
+                self.assertEqual(len(report.skipped), 1)
+                self.assertIn("single-document refs only", report.skipped[0])
 
     def test_a_cross_document_ref_is_refused_with_guidance(self):
         spec = {
