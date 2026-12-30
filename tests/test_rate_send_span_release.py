@@ -44,16 +44,17 @@ class TestSendSpanReleases(unittest.IsolatedAsyncioTestCase):
         return task, wake
 
     async def test_send_span_excludes_cancelled_reservations(self):
-        for options, delays, span in (
-            ({}, (1.0, 2.0, 3.0), 1.0),
-            ({"shard": (0, 2)}, (1.0, 2.0, 3.0), 0.5),
+        for label, options, delays, span in (
+            ("plain", {}, (1.0, 2.0, 3.0), 1.0),
+            ("sharded", {"shard": (0, 2)}, (1.0, 2.0, 3.0), 0.5),
             (
+                "step profile",
                 {"traffic_profile": parse_traffic_profile("step:1,2,4"), "duration": 3},
                 (1.0, 1.5, 2.0),
                 None,
             ),
         ):
-            with self.subTest(options=options):
+            with self.subTest(label=label):
                 limiter = RateLimiter(rate=1.0, **options)
                 stop = asyncio.Event()
                 self.assertTrue(await limiter.acquire(stop_event=stop))
