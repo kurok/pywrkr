@@ -413,6 +413,55 @@ class TestHarToScenario(unittest.TestCase):
         # Fallback: uses previous entry duration (200ms = 0.2s)
         self.assertEqual(scenario["steps"][0]["think_time"], 0.2)
 
+    def test_think_time_uses_next_kept_request(self):
+        entries = [
+            HarEntry(
+                url="https://api.example.com/a",
+                time_ms=100,
+                started_datetime="2025-01-15T10:00:00Z",
+            ),
+            HarEntry(
+                url="https://api.example.com/b",
+                method="POST",
+                body="${unknown()}",
+                content_type="text/plain",
+                time_ms=100,
+                started_datetime="2025-01-15T10:00:02Z",
+            ),
+            HarEntry(
+                url="https://api.example.com/c",
+                time_ms=100,
+                started_datetime="2025-01-15T10:00:08Z",
+            ),
+        ]
+
+        first, last = har_to_scenario(entries, HarImportConfig())["steps"]
+
+        self.assertEqual((first["path"], last["path"]), ("/a", "/c"))
+        self.assertEqual(first["think_time"], 7.9)
+
+    def test_last_kept_request_has_no_think_time(self):
+        entries = [
+            HarEntry(
+                url="https://api.example.com/a",
+                time_ms=100,
+                started_datetime="2025-01-15T10:00:00Z",
+            ),
+            HarEntry(
+                url="https://api.example.com/b",
+                method="POST",
+                body="${unknown()}",
+                content_type="text/plain",
+                time_ms=100,
+                started_datetime="2025-01-15T10:00:02Z",
+            ),
+        ]
+
+        (last,) = har_to_scenario(entries, HarImportConfig())["steps"]
+
+        self.assertEqual(last["path"], "/a")
+        self.assertNotIn("think_time", last)
+
     def test_no_think_time(self):
         entries = [
             HarEntry(url="https://api.example.com/a", method="GET", time_ms=200),
