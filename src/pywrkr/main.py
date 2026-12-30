@@ -2452,8 +2452,8 @@ def _parse_and_validate_args(
 
     _apply_data_options(parser, args, scenario, data_files)
 
-    # Scenario mode: use scenario's base_url as fallback when no positional URL given
-    if scenario and args.url is None:
+    # The scenario base_url is a fallback for runs without a positional URL or URL file.
+    if scenario and args.url is None and args.url_file is None:
         if scenario.base_url:
             args.url = scenario.base_url
             # base_url is assigned after _validate_url_and_mode ran (args.url was

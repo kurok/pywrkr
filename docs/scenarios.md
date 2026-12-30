@@ -60,7 +60,7 @@ share.
 | `steps` | required | A non-empty list of steps. |
 | `name` | `Unnamed Scenario` | Shown in the report's `Mode` line. |
 | `description` | none | A note. pywrkr does not use it. |
-| `base_url` | none | Target host, used only when the command line has no URL. |
+| `base_url` | none | Target host, used when the command line supplies neither a `URL` nor `--url-file`. |
 | `think_time` | none | Pause after each step, in seconds. A number, 0 or more; a string is refused. `0` means no pause. |
 | `on_extract_failure` | `abort_iteration` | `abort_iteration` or `continue`. See [failure handling](#failure-handling). |
 | `on_template_error` | `abort_iteration` | `abort_iteration` or `keep_literal`. |
@@ -135,8 +135,8 @@ Redirects are not followed unless you pass `--follow-redirects`.
 
 ## Target host rules
 
-The target is the URL on the command line, or `base_url` when there is none. A URL on the command
-line always wins.
+With `--url-file`, each entry supplies the target for a separate benchmark of the scenario.
+Otherwise, the target is the URL on the command line, with `base_url` as the fallback.
 
 **Only the scheme, host and port of the target are used.** A step `path` is appended to
 `scheme://host[:port]`. A path prefix in the URL or in `base_url` (for example `/v1` in
