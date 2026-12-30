@@ -76,8 +76,8 @@ class TestRep1PrometheusLabelEscaping(unittest.TestCase):
         non_comment = [line for line in body.splitlines() if line and not line.startswith("#")]
         self.assertEqual(len(non_comment), len(_EXPORT_METRICS))
         self.assertIn('good="ok"', body)
-        self.assertNotIn('env\n=', body)
-        self.assertNotIn('injected', body)
+        self.assertNotIn("env\n=", body)
+        self.assertNotIn("injected", body)
 
 
 class TestRep2ConsistentMedian(unittest.TestCase):
