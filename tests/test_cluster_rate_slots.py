@@ -65,10 +65,12 @@ class TestClusterSlots(IsolatedAsyncioTestCase):
         self.assertEqual(code, 0)
 
     async def test_single_request_worker_keeps_the_rate_floor(self):
-        for delay, code, passed in ((0.2, 1, False), (0, 0, True)):
+        # At 10 cluster rps, each worker paces at 0.2s; 0.05s has headroom,
+        # while 0.6s must miss the 95% floor.
+        for delay, code, passed in ((0.6, 1, False), (0.05, 0, True)):
             with self.subTest(delay=delay):
                 arrivals, got, report = await self.cluster(
-                    2, delay, duration=None, num_requests=3, rate=100, fail_on_rate=95
+                    2, delay, duration=None, num_requests=3, rate=10, fail_on_rate=95
                 )
                 self.assertEqual(len(arrivals), 3)
                 self.assertEqual(report["rate_verdict"]["passed"], passed)
