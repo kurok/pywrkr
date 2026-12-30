@@ -369,8 +369,9 @@ def known_metrics(results: dict) -> list[str]:
 def is_known_metric(metric: str) -> bool:
     """True if *metric* is addressable, regardless of any particular run."""
     metric = _ALIASES.get(metric, metric)
-    if _split_step_metric(metric) is not None:
-        return True
+    step = _split_step_metric(metric)
+    if step is not None:
+        return step[1] in _STEP_FIELDS
     return metric in _METRICS
 
 
@@ -438,7 +439,8 @@ def parse_fail_on(expr: str) -> FailOn:
     ``ms``/``us`` accepted and converted).
 
     Raises:
-        ValueError: The expression is malformed or names an unknown metric.
+        ValueError: The expression is malformed, names an unknown metric, or
+            has a non-finite amount.
     """
     match = _FAIL_ON_STEP_PATTERN.match(expr) or _FAIL_ON_PATTERN.match(expr)
     if not match:
@@ -464,6 +466,8 @@ def parse_fail_on(expr: str) -> FailOn:
     amount = _parse_metric_amount(match.group("value"), unit)
     if match.group("sign") == "-":
         amount = -amount
+    if not math.isfinite(amount):
+        raise ValueError(f"Expected a finite amount in --fail-on {expr!r}")
     relative = unit == "%"
 
     if not relative:
@@ -754,9 +758,10 @@ def _average_node(nodes: Sequence[Any]) -> Any:
     The keys of a dict are the union over every node, in order of first
     appearance, and each leaf is averaged over the nodes that have it. Taking
     them from the first node alone made the file order decide which steps and
-    percentiles a baseline had (#414).
+    percentiles a baseline had (#414). A null is missing data, so it cannot
+    determine how the other values are combined.
     """
-    first = nodes[0]
+    first = next((node for node in nodes if node is not None), None)
     if isinstance(first, bool):
         return first
     if isinstance(first, (int, float)):
