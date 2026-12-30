@@ -33,7 +33,7 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
-from urllib.parse import quote, urljoin, urlparse, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit
 
 from pywrkr.config import (
     check_url_chars,
@@ -554,13 +554,20 @@ def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
     if depth >= _MAX_REF_DEPTH:
         raise SpecError(f"$ref chain longer than {_MAX_REF_DEPTH} hops; the document has a cycle")
     ref = node["$ref"]
-    if not isinstance(ref, str) or not ref.startswith("#/"):
+    pointer = ""
+    if isinstance(ref, str) and ref.startswith("#"):
+        # Decode the local URI fragment before interpreting JSON Pointer tokens.
+        try:
+            pointer = unquote(ref[1:], errors="strict")
+        except UnicodeDecodeError:
+            raise SpecError(f"$ref {ref!r} does not resolve: fragment is not valid UTF-8") from None
+    if not pointer.startswith("/"):
         raise SpecError(
             f"Unsupported $ref {ref!r}: pywrkr resolves single-document refs only "
             "(bundle the spec first, e.g. with redocly bundle)"
         )
     target: Any = spec
-    for part in ref[2:].split("/"):
+    for part in pointer[1:].split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(target, dict) and part in target:
             target = target[part]
