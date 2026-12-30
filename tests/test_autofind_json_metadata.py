@@ -51,6 +51,7 @@ class TestAutofindJsonHeader(unittest.TestCase):
         data = self._write(
             keepalive=False,
             timeout_sec=7,
+            max_response_bytes=512,
             connections=3,
             max_p95=1.5,
             max_error_rate=2.5,
@@ -64,6 +65,7 @@ class TestAutofindJsonHeader(unittest.TestCase):
         self.assertEqual(config["url_host"], "example.test:8080")
         self.assertIs(config["keep_alive"], False)
         self.assertEqual(config["timeout_sec"], 7)
+        self.assertEqual(config["max_response_bytes"], 512)
         self.assertEqual(config["connections"], 3)
         self.assertEqual(config["max_p95"], 1.5)
         self.assertEqual(config["max_error_rate"], 2.5)

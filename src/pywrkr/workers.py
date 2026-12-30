@@ -2728,6 +2728,7 @@ def _write_autofind_json(
             "max_error_rate": config.max_error_rate,
             "max_p95": config.max_p95,
             "read_body": True,
+            "max_response_bytes": config.max_response_bytes,
         },
         "tags": dict(config.tags),
         "max_error_rate": config.max_error_rate,

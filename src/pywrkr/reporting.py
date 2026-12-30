@@ -1175,6 +1175,7 @@ def _config_snapshot(config: BenchmarkConfig, connections: int) -> dict:
         # latency of a released response excludes receiving it -- so `compare`
         # warns rather than reporting a spectacular transfer-rate change.
         "read_body": config.read_body,
+        "max_response_bytes": config.max_response_bytes if ws is None else None,
     }
 
 

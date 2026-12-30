@@ -264,7 +264,8 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
     "keep_alive": true,
     "threads": 4,
     "timeout_sec": 30.0,
-    "read_body": true
+    "read_body": true,
+    "max_response_bytes": 16777216
   },
   "latency": {
     "min": 0.002473,
@@ -362,6 +363,7 @@ comparable.
 | `threads` | `-t` as given; it has no effect on the load. `null` with `-u` and for WebSocket runs |
 | `timeout_sec` | Request timeout |
 | `read_body` | `false` with `--no-read-body` |
+| `max_response_bytes` | Limit in bytes per decoded HTTP response body. `null` for WebSocket runs |
 
 ### Nested blocks
 
@@ -445,7 +447,7 @@ An `--autofind` file holds a load ramp, not the metrics of one run.
 | `schema_version`, `pywrkr_version`, `started_at` | As above |
 | `url` | Target, redacted |
 | `tags` | Always present, `{}` if none |
-| `config` | `mode` (`"autofind"`), `url`, `url_host`, `connections`, `threads` (`null`), `keep_alive`, `timeout_sec`, `read_body`, `start_users`, `max_users`, `step_multiplier`, `step_duration`, `max_error_rate`, `max_p95` |
+| `config` | `mode` (`"autofind"`), `url`, `url_host`, `connections`, `threads` (`null`), `keep_alive`, `timeout_sec`, `read_body`, `max_response_bytes`, `start_users`, `max_users`, `step_multiplier`, `step_duration`, `max_error_rate`, `max_p95` |
 | `max_error_rate`, `max_p95`, `step_duration` | Also at the top level |
 | `max_sustainable_users` | The result; `null` if none was found or the ramp was interrupted |
 | `limit_found` | `true` when a step failed, so the ramp found where the target stops. `false` when none did, and `max_sustainable_users` is then only a lower bound. Also `false` after an interrupt. Missing in files from 6.0.0 and older |

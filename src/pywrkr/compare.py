@@ -884,6 +884,7 @@ _CONFIG_FIELDS = (
     # thing: total_bytes counts only what was read, and a released response's
     # latency excludes receiving it.
     "read_body",
+    "max_response_bytes",
     # Load shape recorded since #359. Older files lack these and are skipped
     # (see config_differences), so existing baselines still compare cleanly.
     "keep_alive",
@@ -899,7 +900,9 @@ _CONFIG_FIELDS = (
 )
 
 #: Fields whose null means "does not apply to this mode", not a value to compare.
-_MODE_FIELDS = frozenset({"ramp_up", "think_time", "think_time_jitter", "message_interval"})
+_MODE_FIELDS = frozenset(
+    {"ramp_up", "think_time", "think_time_jitter", "message_interval", "max_response_bytes"}
+)
 
 
 def _config_field_differences(baseline: dict, current: dict) -> "list[tuple[str, Any, Any]]":

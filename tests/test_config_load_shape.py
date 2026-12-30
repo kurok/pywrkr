@@ -24,6 +24,7 @@ COMPARED = {
     "keepalive": (PLAIN, False),
     "http2": (PLAIN, True),
     "read_body": (PLAIN, False),
+    "max_response_bytes": (PLAIN, 1234),
     "rate": (PLAIN, 21.0),
     "rate_ramp": (PLAIN, 200.0),
     "traffic_profile": (PLAIN, parse_traffic_profile("spike:multiplier=10")),
@@ -72,6 +73,18 @@ def test_a_different_load_is_reported(option):
 def test_a_setting_of_another_mode_adds_no_line():
     lines = config_differences(_results(PLAIN), _results(replace(PLAIN, users=5)))
     assert [line.split(":")[0] for line in lines] == ["mode", "connections", "users"]
+
+
+def test_the_http_response_limit_is_skipped_when_unrecorded_or_inapplicable():
+    current = _results(replace(PLAIN, max_response_bytes=1234))
+    assert current["config"]["max_response_bytes"] == 1234
+    old = _results(PLAIN)
+    del old["config"]["max_response_bytes"]
+    assert config_differences(old, current) == []
+    assert config_differences(current, old) == []
+    socket = _results(SOCKET)
+    assert socket["config"]["max_response_bytes"] is None
+    assert not any("max_response_bytes" in line for line in config_differences(socket, current))
 
 
 def test_the_scenario_think_time_wins():

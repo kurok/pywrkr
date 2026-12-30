@@ -291,6 +291,7 @@ class _ResponseServer(_H2Server):
     def __init__(self):
         super().__init__()
         self.paths = []
+        self.peers = []
 
     async def _app(self, scope, receive, send):
         if scope["type"] != "http":
@@ -299,6 +300,7 @@ class _ResponseServer(_H2Server):
             pass
         path = scope["path"]
         self.paths.append(path)
+        self.peers.append(scope["client"])
         status, headers, body = 200, [], b"x" * 32
         if path == "/gzip":
             body = gzip.compress(b"x" * 33)
@@ -375,6 +377,10 @@ class TestResponseLimit(unittest.IsolatedAsyncioTestCase):
                         response = await session.send("GET", config.url + "ok", {}, None, 2, {})
                         self.assertEqual(response.body, b"x" * 32)
                         self.assertEqual(len(stats.breakdowns), 1)
+                        if http2 and path == "chunked":
+                            # An unfinished stream can leak even if the next
+                            # request succeeds. It must use a fresh connection.
+                            self.assertNotEqual(self.server.peers[-2], self.server.peers[-1])
 
     async def test_httpx_respects_the_redirect_hop_limit(self):
         import httpx
