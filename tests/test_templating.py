@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 from io import StringIO
@@ -362,6 +363,67 @@ class TestApplyExtractors(unittest.TestCase):
         self.assertEqual(values, {"ok": "1"})
         self.assertEqual(len(failures), 1)
         self.assertTrue(failures[0].startswith("bad: "))
+
+    def test_json_numbers_survive_request_substitution(self):
+        rules = {
+            "id": compile_json_extractor("id", "$.id"),
+            "qty": compile_json_extractor("qty", "$.data[0]"),
+            "zero": compile_json_extractor("zero", "$.data[1]"),
+        }
+        response = b'{"id":9007199254740993.0,"data":[1e400,-0]}'
+        values, failures = apply_extractors(rules, response, {})
+        self.assertEqual(failures, [])
+        step = pywrkr.ScenarioStep(
+            path="/users/${id}", method="POST", body='{"qty":${qty},"zero":${zero}}'
+        )
+        path, _, body = _render_step(step, {}, values, False)
+        self.assertEqual(path, "/users/9007199254740993.0")
+        self.assertEqual(body, b'{"qty":1e400,"zero":-0}')
+
+    def test_compact_json_preserves_numbers_and_quoted_lookalikes(self):
+        rules = {
+            "obj": compile_json_extractor("obj", "$.data"),
+            "arr": compile_json_extractor("arr", "$.data.items"),
+        }
+        response = (
+            rb'{"data": {"items": [12.30, -0, 1e400, "1e400", {"2.50E+007": 2.50E+007}, '
+            rb'"\"12.30\"\\\n", true, false, null], "tiny": 1e-400}}'
+        )
+        values, failures = apply_extractors(rules, response, {})
+        self.assertEqual(failures, [])
+        items = r'[12.30,-0,1e400,"1e400",{"2.50E+007":2.50E+007},"\"12.30\"\\\n",true,false,null]'
+        self.assertEqual(values["arr"], items)
+        self.assertEqual(
+            substitute('{"copy":${obj}}', values), '{"copy":{"items":' + items + ',"tiny":1e-400}}'
+        )
+
+    def test_root_number_with_large_exponent_is_not_expanded(self):
+        rules = {"n": compile_json_extractor("n", "$")}
+        token = "1.2345678901234567890E+99999999999999999999"
+        self.assertEqual(apply_extractors(rules, token.encode(), {}), ({"n": token}, []))
+
+    def test_json_number_path_errors_keep_numeric_types(self):
+        rules = {
+            "a": compile_json_extractor("a", "$.i[0]"),
+            "b": compile_json_extractor("b", "$.f.key"),
+        }
+        _, failures = apply_extractors(rules, b'{"i":-0,"f":1e400}', {})
+        self.assertEqual(
+            failures,
+            [
+                "a: $.i[0]: expected an array at $.i, got int",
+                "b: $.f.key: expected an object at $.f, got float",
+            ],
+        )
+
+    def test_json_integer_digit_limit_still_applies(self):
+        limit = sys.int_info.str_digits_check_threshold
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(limit)
+        rules = {"id": compile_json_extractor("id", "$")}
+        values, failures = apply_extractors(rules, b"9" * (limit + 1), {})
+        self.assertEqual(values, {})
+        self.assertEqual(failures, ["id: response body is not valid JSON"])
 
     def test_nested_and_scalar_conversion(self):
         rules = {

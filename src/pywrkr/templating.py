@@ -476,6 +476,23 @@ def _describe_path(segments: tuple[str | int, ...] | list[str | int]) -> str:
     return out
 
 
+@dataclass(slots=True)
+class _ResponseNumber:
+    """A JSON number whose spelling could change in a Python numeric round trip."""
+
+    text: str
+    type_name: str = "float"
+
+
+def _parse_response_int(text: str) -> int | _ResponseNumber:
+    # Only -0 needs special handling. Keep the interpreter's integer digit limit.
+    return _ResponseNumber(text, "int") if text == "-0" else int(text)
+
+
+def _json_type_name(value: object) -> str:
+    return value.type_name if isinstance(value, _ResponseNumber) else type(value).__name__
+
+
 def resolve_json_path(document: Any, segments: tuple[str | int, ...], expr: str = "$") -> Any:
     """Walk *segments* into *document* and return the selected value.
 
@@ -489,7 +506,7 @@ def resolve_json_path(document: Any, segments: tuple[str | int, ...], expr: str 
         if isinstance(seg, int):
             if not isinstance(current, (list, tuple)):
                 raise ExtractError(
-                    f"{expr}: expected an array at {at}, got {type(current).__name__}"
+                    f"{expr}: expected an array at {at}, got {_json_type_name(current)}"
                 )
             try:
                 current = current[seg]
@@ -500,7 +517,7 @@ def resolve_json_path(document: Any, segments: tuple[str | int, ...], expr: str 
         else:
             if not isinstance(current, dict):
                 raise ExtractError(
-                    f"{expr}: expected an object at {at}, got {type(current).__name__}"
+                    f"{expr}: expected an object at {at}, got {_json_type_name(current)}"
                 )
             if seg not in current:
                 raise ExtractError(f"{expr}: key {seg!r} not found at {at}")
@@ -654,7 +671,9 @@ def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
     if _JSON_CACHE_KEY not in cache:
         text = _response_text(body, cache)
         try:
-            cache[_JSON_CACHE_KEY] = json.loads(text)
+            cache[_JSON_CACHE_KEY] = json.loads(
+                text, parse_int=_parse_response_int, parse_float=_ResponseNumber
+            )
         except (ValueError, RecursionError) as exc:
             # The parser's text names a position in a body the server chose, so
             # it is logged and not put in the message, which becomes an error
@@ -662,6 +681,46 @@ def _response_json(body: bytes | None, cache: dict[str, Any]) -> Any:
             logger.debug("JSON parse failed: %s: %s", type(exc).__name__, exc)
             raise ExtractError("response body is not valid JSON") from None
     return cache[_JSON_CACHE_KEY]
+
+
+def _write_response_json(value: Any, parts: list[str]) -> None:
+    """Write compact JSON, emitting only decoder-validated number tokens verbatim."""
+    if isinstance(value, _ResponseNumber):
+        parts.append(value.text)
+    elif isinstance(value, list):
+        parts.append("[")
+        for i, item in enumerate(value):
+            if i:
+                parts.append(",")
+            _write_response_json(item, parts)
+        parts.append("]")
+    elif isinstance(value, dict):
+        parts.append("{")
+        for i, (key, item) in enumerate(value.items()):
+            if i:
+                parts.append(",")
+            parts.append(json.dumps(key))
+            parts.append(":")
+            _write_response_json(item, parts)
+        parts.append("}")
+    else:
+        parts.append(json.dumps(value))
+
+
+def _stringify_response(value: Any) -> str:
+    if isinstance(value, _ResponseNumber):
+        return value.text
+    try:
+        # Keep the fast stdlib encoder for subtrees without preserved numbers.
+        return stringify(value)
+    except TypeError:
+        # The only non-serializable type in a decoded response is _ResponseNumber.
+        parts: list[str] = []
+        try:
+            _write_response_json(value, parts)
+        except RecursionError:
+            raise ExtractError("extracted value is nested too deeply") from None
+        return "".join(parts)
 
 
 def find_header(headers: Mapping[str, str], name: str) -> "str | None":
@@ -698,7 +757,7 @@ def _apply_one(
         selected = resolve_json_path(_response_json(body, cache), rule.path or (), rule.expr)
         if selected is None:
             raise ExtractError(f"{rule.expr} resolved to null")
-        return stringify(selected)
+        return _stringify_response(selected)
 
     # regex — compile_extractor guarantees a pattern with >= 1 capture group.
     pattern = rule.pattern
