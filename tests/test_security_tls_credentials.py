@@ -21,7 +21,7 @@ import threading
 import pytest
 
 import pywrkr
-from pywrkr.config import BenchmarkConfig, SSLConfig
+from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, SSLConfig
 from pywrkr.distributed import _deserialize_ssl_config, _serialize_ssl_config
 from tests.helpers import cli as run_pywrkr
 from tests.helpers import make_test_pki
@@ -226,6 +226,22 @@ def test_api_refuses_credentials_over_unverified_tls(server):
         run(server.url, basic_auth="svc:pw")
     assert server.seen == []
     assert issubclass(pywrkr.InsecureCredentialsError, ValueError)
+
+
+def test_password_only_userinfo_refused_over_unverified_tls(server):
+    url = server.url.replace("https://", "https://:secret-token@")
+    with pytest.raises(pywrkr.InsecureCredentialsError, match="--ssl-verify"):
+        run(url)
+    assert server.seen == []
+
+
+@pytest.mark.parametrize("userinfo", ["user:pass", ":pass"])
+def test_scenario_ws_step_userinfo_refused_over_unverified_tls(server, userinfo):
+    ws_url = server.url.replace("https://", f"wss://{userinfo}@") + "ws"
+    scenario = Scenario(steps=[ScenarioStep(path=ws_url, ws=ws_url)])
+    with pytest.raises(pywrkr.InsecureCredentialsError, match="--ssl-verify"):
+        run("http://127.0.0.1:8000/", scenario=scenario)
+    assert server.seen == []
 
 
 def test_api_reads_ssl_verify_env(server, monkeypatch):
