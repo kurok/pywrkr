@@ -46,6 +46,8 @@ locals {
     "echo \"---PYWRKR_EXIT_CODE=$EXIT_CODE---\"",
     "echo '---PYWRKR_JSON_START---'",
     "cat /tmp/results.json",
+    # pywrkr writes JSON without a trailing newline.
+    "echo",
     "echo '---PYWRKR_JSON_END---'",
     # Last, so that this line also says that the run is complete. Jenkins waits
     # for its own id: an earlier build's master can still finish in this log.
