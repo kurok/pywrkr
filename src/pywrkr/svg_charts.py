@@ -188,6 +188,9 @@ def bar_chart(
     top = ticks[-1]
     left = 110 if horizontal else _left_margin(ticks, y_title)
     right, up, down = 16, 12, 54
+    if horizontal:
+        # The final tick is centered on the right edge of the plot.
+        right = max(right, math.ceil(len(_fmt(top)) * _CHAR_W / 2) + 2)
     pw, ph = width - left - right, height - up - down
     parts = [_open(width, height, y_title or x_title or "Bar chart")]
 

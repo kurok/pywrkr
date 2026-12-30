@@ -150,6 +150,15 @@ class TestBarChart:
         root = parse(bar_chart(["a", "b"], [1, 2], horizontal=True, unit=" ms"))
         assert titles(root) == ["a: 1 ms", "b: 2 ms"]
 
+    @pytest.mark.parametrize("maximum", [0.000125, 1.25e-9])
+    def test_horizontal_small_ticks_fit_in_viewbox(self, maximum):
+        root = parse(bar_chart(["a"], [maximum], horizontal=True))
+        _, _, width, _ = map(float, root.get("viewBox").split())
+        ticks = [t for t in root.iter(f"{NS}text") if t.get("text-anchor") == "middle"]
+        last = ticks[-1]
+        assert float(last.text) == maximum
+        assert float(last.get("x")) + len(last.text) * _CHAR_W / 2 <= width
+
     @pytest.mark.parametrize("horizontal", [False, True])
     @pytest.mark.parametrize(
         ("options", "fills", "first_label"),
@@ -213,8 +222,9 @@ class TestDonut:
                 continue
 
             outer, inner = shape.get("d").removesuffix(" Z").split(" L ")
-            for edge in (outer.removeprefix("M "), inner):
+            for edge, sweep in ((outer.removeprefix("M "), "1"), (inner, "0")):
                 first_point, *arcs = edge.split(" A ")
+                assert all(arc.split()[4] == sweep for arc in arcs)
                 if dominant:
                     start = list(map(float, first_point.split()))
                     for arc in arcs:
