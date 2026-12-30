@@ -661,10 +661,20 @@ class TestRefResolution(unittest.TestCase):
         self.assertEqual(report.skipped, [])
 
     def test_a_ref_to_an_invalid_or_missing_array_element_is_reported(self):
-        for token in ("00", "+0", "-1", "٠", "9" * 5000, "1", "-", "", "0/missing"):
+        for token in ("00", "+0", "-1", "٠", "9" * 5000, "10", "-", "", "0/missing"):
             ref = f"#/paths/~1source/get/parameters/{token}"
             with self.subTest(token=token[:16]):
-                report = openapi_to_scenario(self._spec_with_parameter_ref(ref))
+                spec = self._spec_with_parameter_ref(ref)
+                # Ten elements let two-character tokens reach the syntax check.
+                spec["paths"]["/source"]["get"]["parameters"].extend(
+                    {
+                        "name": f"offset{index}",
+                        "in": "query",
+                        "schema": {"type": "integer", "default": index},
+                    }
+                    for index in range(1, 10)
+                )
+                report = openapi_to_scenario(spec)
                 self.assertEqual(step_named(report.scenario["steps"], "copy")["path"], "/copy")
                 self.assertEqual(len(report.skipped), 1)
                 self.assertIn("GET /copy: parameter skipped", report.skipped[0])
