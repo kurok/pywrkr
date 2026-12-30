@@ -61,6 +61,7 @@ from pywrkr.reporting import (
     started_at_now,
     ws_results_section,  # noqa: F401 -- re-exported, see __all__
 )
+from pywrkr.request_headers import build_request_headers
 from pywrkr.run_lifecycle import finish_run, report_crashes, run_with_own_interrupt
 from pywrkr.status_keys import status_code_key, status_label
 
@@ -471,12 +472,9 @@ async def _run_one_connection(
     """One connect/use/close cycle. Returns True if the handshake succeeded."""
     if run_start is None:
         run_start = time.monotonic()
-    # Imported here: pywrkr.workers imports this module.
-    from pywrkr.workers import _build_request_headers
-
     kwargs: dict[str, Any] = {
         # Basic auth and cookies included, as for an HTTP request.
-        "headers": _build_request_headers(config) or None,
+        "headers": build_request_headers(config) or None,
         "timeout": aiohttp.ClientWSTimeout(ws_close=ws_config.close_timeout),
         "autoping": True,
         "max_msg_size": ws_config.max_message_size,

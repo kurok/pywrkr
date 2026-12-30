@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import io
 import ipaddress
@@ -65,6 +64,7 @@ from pywrkr.reporting import (
     print_autofind_summary,
     started_at_now,
 )
+from pywrkr.request_headers import build_request_headers as _build_request_headers
 from pywrkr.run_lifecycle import (
     finish_run,
     log_run_settings,
@@ -498,22 +498,6 @@ def make_url(url: str, random_param: bool) -> str:
     cb = f"_cb={uuid.uuid4().hex}"
     new_query = f"{parts.query}&{cb}" if parts.query else cb
     return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
-
-
-def _build_request_headers(config: BenchmarkConfig) -> dict[str, str]:
-    """Build the common request headers from benchmark config.
-
-    Assembles headers from config.headers, adds Basic auth and cookie
-    headers if configured. Returns a new dict each call to avoid
-    shared mutable state between workers.
-    """
-    headers = dict(config.headers)
-    if config.basic_auth:
-        encoded = base64.b64encode(config.basic_auth.encode()).decode()
-        headers["Authorization"] = f"Basic {encoded}"
-    if config.cookies:
-        headers["Cookie"] = "; ".join(config.cookies)
-    return headers
 
 
 # ---------------------------------------------------------------------------
