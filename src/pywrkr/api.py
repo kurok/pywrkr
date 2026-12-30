@@ -379,6 +379,9 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
                 # "got multiple values for keyword argument 'url'".
                 message += ". The target URL is the first argument."
             raise TypeError(message)
+        if kwargs.get("num_requests") is not None and "duration" not in kwargs:
+            # Match the CLI: a count-only run has no implicit duration cap.
+            kwargs["duration"] = None
         if "ssl_config" not in kwargs:
             # Like the CLI, read PYWRKR_SSL_VERIFY / PYWRKR_CA_BUNDLE /
             # PYWRKR_ALLOW_INSECURE_CREDENTIALS when the caller gave no setting.
@@ -440,7 +443,9 @@ async def arun(
         target: A URL, or a fully built :class:`Config`.
         on_tick: Called about once a second with a :class:`LiveStats` snapshot.
             An exception from it is logged and the run continues.
-        **kwargs: Any :class:`Config` field, when *target* is a URL.
+        **kwargs: Any :class:`Config` field, when *target* is a URL. For URL
+            targets, supplying ``num_requests`` without ``duration`` sets
+            ``duration=None``. A prebuilt :class:`Config` keeps its duration.
             ``thresholds``, here or in the :class:`Config`, also accepts
             expression strings such as ``"p95 < 300ms"``.
 

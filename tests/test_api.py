@@ -281,6 +281,43 @@ class TestArgumentHandling(unittest.IsolatedAsyncioTestCase):
                     rejected.append(field.name)
         self.assertEqual(rejected, [], f"public API rejects Config fields: {rejected}")
 
+    async def test_api_num_requests_without_duration_sets_duration_none(self):
+        from pywrkr.api import _build_config
+
+        config = _build_config("http://example.com", {"num_requests": 100})
+        self.assertEqual(config.num_requests, 100)
+        self.assertIsNone(config.duration)
+
+    async def test_api_num_requests_with_explicit_duration_keeps_both(self):
+        from pywrkr.api import _build_config
+
+        config = _build_config("http://example.com", {"num_requests": 100, "duration": 30})
+        self.assertEqual(config.num_requests, 100)
+        self.assertEqual(config.duration, 30)
+
+    async def test_api_none_num_requests_keeps_default_duration(self):
+        from pywrkr.api import _build_config
+
+        config = _build_config("http://example.com", {"num_requests": None})
+        self.assertIsNone(config.num_requests)
+        self.assertEqual(config.duration, 10.0)
+
+    async def test_api_prebuilt_config_keeps_duration_default(self):
+        from pywrkr.api import _build_config
+
+        source = pywrkr.Config(url="http://example.com", num_requests=100)
+        config = _build_config(source, {})
+        self.assertEqual(config.num_requests, 100)
+        self.assertEqual(config.duration, 10.0)
+        self.assertEqual(source.duration, 10.0)
+
+    async def test_api_explicit_none_duration_is_preserved(self):
+        from pywrkr.api import _build_config
+
+        config = _build_config("http://example.com", {"num_requests": 100, "duration": None})
+        self.assertEqual(config.num_requests, 100)
+        self.assertIsNone(config.duration)
+
     async def test_url_keyword_says_where_the_url_goes(self):
         """It used to reach the dataclass and raise 'multiple values for url'."""
         with self.assertRaises(TypeError) as ctx:
