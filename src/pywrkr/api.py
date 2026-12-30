@@ -444,8 +444,10 @@ async def arun(
         on_tick: Called about once a second with a :class:`LiveStats` snapshot.
             An exception from it is logged and the run continues.
         **kwargs: Any :class:`Config` field, when *target* is a URL. For URL
-            targets, supplying ``num_requests`` without ``duration`` sets
-            ``duration=None``. A prebuilt :class:`Config` keeps its duration.
+            targets, a non-``None`` ``num_requests`` without ``duration`` sets
+            ``duration=None``. ``num_requests=None`` keeps the default duration.
+            A prebuilt :class:`Config` keeps its duration; set
+            ``duration=None`` on it for no time limit.
             ``thresholds``, here or in the :class:`Config`, also accepts
             expression strings such as ``"p95 < 300ms"``.
 
