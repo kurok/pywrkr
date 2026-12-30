@@ -1495,7 +1495,9 @@ def _serialize_parameter(
         problem = f"style {style!r} does not define nested values"
     if problem:
         problem += "; it is written as plain text in the default style, so check the step"
-        value, style, deep = _stringify(value), default, False
+        style, deep = default, False
+        if isinstance(value, (dict, list)):
+            value = _stringify(value)
 
     if isinstance(value, dict):
         pairs = [(str(k), encode(v)) for k, v in value.items() if v is not None]

@@ -477,6 +477,29 @@ class TestValueGeneration(unittest.TestCase):
                 )
                 self.assertEqual(steps_of(spec)[0]["path"], f"/x?q={value}")
 
+    def test_required_deep_object_fallback_keeps_generated_placeholders_live(self):
+        cases = (
+            ({"type": "object", "default": {}}, "/x?q=${q}", [("query", "q")]),
+            ({"type": "string", "default": "${q}"}, "/x?q=%24%7Bq%7D", []),
+        )
+        for schema, path, placeholders in cases:
+            with self.subTest(schema=schema):
+                spec = _one_get(
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": True,
+                        "style": "deepObject",
+                        "example": None,
+                        "schema": schema,
+                    }
+                )
+
+                report = openapi_to_scenario(spec)
+
+                self.assertEqual(report.scenario["steps"][0]["path"], path)
+                self.assertEqual([(p.location, p.name) for p in report.placeholders], placeholders)
+
     def test_an_optional_parameter_with_an_explicit_null_example_is_omitted(self):
         spec = _one_get(
             {"name": "q", "in": "query", "example": None, "schema": {"default": "ignored"}}
