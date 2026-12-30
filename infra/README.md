@@ -61,6 +61,10 @@ Each Jenkins build sets its own `run_id`. The pipeline waits for that id and rea
 the exit code only from a log stream that has it, so a master that an earlier build left running
 cannot supply them.
 
+Update the master task definitions in both stacks before using the new extractor. It requires
+each marker on its own line. Older wrappers printed the end marker on the last line of JSON,
+so the extractor cannot read those logs.
+
 The wrapper is a constant `sh -c` script. The pywrkr arguments reach it as positional parameters
 (`"$@"`), so the shell never parses a URL, threshold or tag.
 
@@ -506,16 +510,10 @@ To build a report without Jenkins, run this from the repository root:
 ```bash
 aws logs filter-log-events --log-group-name "/ecs/pywrkr-dev/master" \
   --start-time $(( $(date +%s) - 3600 ))000 --region us-east-1 \
-  --output json --query 'events[*].message' > raw_logs.json
+  --output json > raw_logs.json
 
-python3 -c "
-import json, re
-full = chr(10).join(json.load(open('raw_logs.json')))
-m = re.search(r'---PYWRKR_JSON_START---\s*(.+?)\s*---PYWRKR_JSON_END---', full, re.DOTALL)
-json.dump(json.loads(m.group(1)), open('results.json', 'w'), indent=2)
-"
-
-python3 infra/jenkins/generate_report.py results.json report.html
+python3 infra/jenkins/extract_results.py raw_logs.json results.json exit_code && \
+  python3 infra/jenkins/generate_report.py results.json report.html
 ```
 
 ### Logs and metrics

@@ -52,6 +52,9 @@ def _run(stream, code, results, run_id=None):
         (_run("a", 64, []), (None, 64)),
         (_run("a", 64, ["cat: can't open '/tmp/results.json'"]), (None, 64)),
         (_run("a", 0, []), (None, 1)),
+        (_run("a", 0, ["null"]), (None, 1)),
+        (_run("a", 0, ["[]"]), (None, 1)),
+        (_run("a", 64, ["42"]), (None, 64)),
         ([], (None, 1)),
         # A restarted master: results and code come from the same task.
         (_events("a", "---PYWRKR_EXIT_CODE=0---") + _run("b", 2, ['{"x": 2}']), ({"x": 2}, 2)),
@@ -85,6 +88,32 @@ _NEW = _run("new", 2, ['{"x": 2}'], "12-1800")
 )
 def test_only_the_run_with_the_id_of_the_build_counts(events, expected):
     assert extract_results.extract(events, "12-1800") == expected
+
+
+@pytest.mark.parametrize("line", ["response: {}", "{} (echoed)"])
+def test_inline_markers_do_not_select_a_stream_or_replace_its_results(line):
+    # Even a complete run belongs to another build if its id only appears inline.
+    wrong_id = _OLD + _events("old", line.format("---PYWRKR_RUN_ID=12-1800---"))
+    assert extract_results.extract(wrong_id + _NEW, "12-1800") == ({"x": 2}, 2)
+
+    incomplete = _events("other", line.format("---PYWRKR_JSON_END---"))
+    assert extract_results.extract(incomplete + _NEW) == ({"x": 2}, 2)
+
+    noise = _events(
+        "new",
+        line.format("---PYWRKR_EXIT_CODE=0---"),
+        line.format("---PYWRKR_JSON_START---"),
+        '{"x": 0}',
+        "---PYWRKR_JSON_END---",
+    )
+    assert extract_results.extract(noise + _NEW) == ({"x": 2}, 2)
+
+
+def test_crlf_run_with_an_end_marker_inside_a_json_string():
+    results = {"error": "response: ---PYWRKR_JSON_END---"}
+    run = _run("new", 2, [json.dumps(results)], "12-1800")
+    message = "\r\n".join(event["message"] for event in run) + "\r\n"
+    assert extract_results.extract(_events("new", message), "12-1800") == (results, 2)
 
 
 def test_helper_takes_the_run_id_from_the_command_line(tmp_path, capsys):

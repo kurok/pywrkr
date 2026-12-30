@@ -23,8 +23,8 @@ import json
 import re
 import sys
 
+_START = "---PYWRKR_JSON_START---"
 _END = "---PYWRKR_JSON_END---"
-_RESULTS = re.compile(r"---PYWRKR_JSON_START---\s*(.+?)\s*---PYWRKR_JSON_END---", re.DOTALL)
 _EXIT_CODE = re.compile(r"---PYWRKR_EXIT_CODE=(\d+)---")
 UNKNOWN = 1
 
@@ -38,19 +38,27 @@ def extract(events: list[dict], run_id: str | None = None) -> tuple[dict | None,
     for event in events:
         streams.setdefault(event.get("logStreamName", ""), []).append(event.get("message", ""))
     for messages in streams.values():
-        text = "\n".join(messages)
-        if _END not in text:
+        # Only whole lines are markers. A response or JSON string may quote one.
+        lines = "\n".join(messages).replace("\r\n", "\n").split("\n")
+        if _END not in lines:
             continue
-        if run_id is not None and f"---PYWRKR_RUN_ID={run_id}---" not in text:
+        if run_id is not None and f"---PYWRKR_RUN_ID={run_id}---" not in lines:
             continue
-        code = _EXIT_CODE.search(text)
-        exit_code = int(code.group(1)) if code else UNKNOWN
-        found = _RESULTS.search(text)
+        exit_code = UNKNOWN
+        for line in lines:
+            if code := _EXIT_CODE.fullmatch(line):
+                exit_code = int(code.group(1))
+                break
         try:
-            return json.loads(found.group(1) if found else ""), exit_code
+            start = lines.index(_START) + 1
+            end = lines.index(_END, start)
+            results = json.loads("\n".join(lines[start:end]))
         except ValueError:
+            results = None
+        if not isinstance(results, dict):
             # The run wrote no usable results file, so it cannot have passed.
             return None, exit_code or UNKNOWN
+        return results, exit_code
     return None, UNKNOWN
 
 

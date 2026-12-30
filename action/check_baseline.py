@@ -8,6 +8,7 @@ benchmark has yet to create.
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import glob
 import os
@@ -128,25 +129,22 @@ def _cli_paths(raw_args: str) -> dict[str, str]:
     pywrkr checks these against each other, but it cannot know the final path of
     the results, which the Action stages, or the Markdown report.
     """
-    found = dict.fromkeys(_PATH_OPTIONS, "")
+    # Let the runner's argparse handle short clusters and '=' just as pywrkr does.
+    # Only -k, -l, -R and -w can precede -e in a cluster. Other short options
+    # consume their own value, which may itself start with "e".
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("-k", "-l", "-R", "-w", action="store_true")
+    parser.add_argument("-c", "-d", "-n", "-t", "-m", "-H", "-b", "-p", "-A", "-C", "-v", "-u")
+    parser.add_argument("-e", dest="--csv", default="")
+    for option, shortest in _PATH_OPTIONS.items():
+        aliases = [option[:n] for n in range(len(shortest), len(option) + 1)]
+        parser.add_argument(*aliases, dest=option, default="")
     try:
-        tokens = iter(shlex.split(raw_args))
-    except ValueError:
-        # The run step reports tokenization errors.
-        return found
-
-    for token in tokens:
-        if token == "--":
-            break
-        if token.startswith("-e"):  # Short for --csv, as `-e FILE` or `-eFILE`.
-            found["--csv"] = token[2:].removeprefix("=") or next(tokens, "")
-            continue
-        flag, separator, value = token.partition("=")
-        for option, shortest in _PATH_OPTIONS.items():
-            if flag.startswith(shortest) and option.startswith(flag):
-                found[option] = value if separator else next(tokens, "")
-                break
-    return found
+        parsed, _ = parser.parse_known_args(shlex.split(raw_args))
+    except (ValueError, argparse.ArgumentError):
+        # The run step reports tokenization and usage errors.
+        return dict.fromkeys(_PATH_OPTIONS, "")
+    return {option: vars(parsed)[option] for option in _PATH_OPTIONS}
 
 
 def main() -> int:

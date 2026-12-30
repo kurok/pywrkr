@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from action.check_baseline import validate_baseline_paths
+from pywrkr.main import _build_parser
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "action" / "check_baseline.py"
@@ -287,6 +289,29 @@ class TestSummaryDestination(unittest.TestCase):
         for args in ("--csv kept.json", "--html-report kept.json"):
             with self.subTest(args=args):
                 self._refused("results-file", RESULTS_FILE="kept.json", PYWRKR_ARGS=args)
+
+    def test_csv_short_options_guard_the_path_pywrkr_writes(self) -> None:
+        parser = _build_parser()
+        for args in (
+            "-ke out.csv",
+            "-lRweout.csv",
+            "-e=out.csv",
+            "-e==out.csv",
+            "-ke=out.csv",
+            "-ke==out.csv",
+            "--csv old.csv -keout.csv",
+            "-keold.csv --cs=out.csv",
+        ):
+            with self.subTest(args=args):
+                # argparse's handling of '=' in clusters varies by Python release.
+                csv = parser.parse_args(shlex.split(args)).csv
+                self._refused("--csv", RESULTS_FILE=csv, PYWRKR_ARGS=args)
+                self._allowed(RESULTS_FILE="=" + csv, PYWRKR_ARGS=args)
+
+    def test_other_short_option_values_are_not_csv_paths(self) -> None:
+        self._allowed(RESULTS_FILE="out.csv", PYWRKR_ARGS="-kbeout.csv")
+        self._allowed(RESULTS_FILE="out.csv", PYWRKR_ARGS="-e= out.csv")
+        self._refused("--csv", RESULTS_FILE="run.csv", PYWRKR_ARGS="-kbeout.csv -e run.csv")
 
     def test_a_baseline_glob_must_not_match_a_report(self) -> None:
         for variable in ("SUMMARY_FILE", "HTML_REPORT"):
