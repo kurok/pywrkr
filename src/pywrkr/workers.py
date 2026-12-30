@@ -1474,9 +1474,7 @@ async def scenario_worker(
                             stats.total_requests += 1
                             _record_step_request(stats, step_name)
                             _record_step_error(stats, step_name)
-                            if not outcome.hold_failed and stats.errors == errors_before_ws:
-                                stats.error_types[outcome.error or "WsError"] += 1
-                            elif step.extract:
+                            if outcome.hold_failed and step.extract:
                                 # The reader recorded the cause. Retain extraction
                                 # diagnostics for the reply received before the hold.
                                 _, failures = apply_extractors(step.extract, outcome.body, {})
@@ -1489,6 +1487,8 @@ async def scenario_worker(
                             # attempt once, not twice.
                             if stats.errors == errors_before_ws:
                                 stats.errors += 1
+                                if not outcome.hold_failed:
+                                    stats.error_types[outcome.error or "WsError"] += 1
                             gate.completed()
                             if outcome.cancelled:
                                 return

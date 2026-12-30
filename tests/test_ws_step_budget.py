@@ -14,7 +14,14 @@ from aiohttp import web
 
 import pywrkr
 from pywrkr.backends import ssl_context_from
-from pywrkr.config import BenchmarkConfig, Interrupt, Scenario, ScenarioStep, SSLConfig
+from pywrkr.config import (
+    BenchmarkConfig,
+    Interrupt,
+    Scenario,
+    ScenarioStep,
+    SSLConfig,
+    parse_extract_spec,
+)
 from pywrkr.exit_codes import EXIT_INTERRUPTED
 from pywrkr.reporting import parse_threshold
 from pywrkr.workers import run_benchmark, run_user_simulation
@@ -57,6 +64,7 @@ class WsStepServerCase(unittest.IsolatedAsyncioTestCase):
         await ws.prepare(request)
         self.opened.set()
         if mode == "peer-close":
+            await ws.receive()
             await ws.close()
             return ws
         if mode == "reply-then-deaf":
@@ -118,19 +126,23 @@ class TestStepCutByTheEndOfTheRun(WsStepServerCase):
                 )
 
     async def test_unanswered_handshake_is_an_error(self):
-        stats, code = await self.run_steps(self.step("no-handshake"), duration=0.5)
+        extract = parse_extract_spec({"token": {"json": "$.token"}}, "feed")
+        stats, code = await self.run_steps(
+            self.step("no-handshake", extract=extract), duration=0.5
+        )
         self.assert_counted_as_failed(stats, code)
-        self.assertEqual(dict(stats.error_types), {"ws_handshake_timeout": 2})
-
-    async def test_ws_step_handshake_failure_counts_error_type_once(self):
-        stats, _ = await self.run_steps(self.step("no-handshake"), duration=0.5)
+        self.assertEqual(stats.extract_failures, 0)
         self.assertEqual(stats.errors, 2)
         self.assertEqual(sum(stats.error_types.values()), stats.errors)
         self.assertEqual(dict(stats.error_types), {"ws_handshake_timeout": 2})
 
     async def test_ws_step_expect_peer_close_counts_error_type_once(self):
-        stats, _ = await self.run_steps(self.step("peer-close"), num_requests=2)
+        extract = parse_extract_spec({"token": {"json": "$.token"}}, "feed")
+        stats, _ = await self.run_steps(
+            self.step("peer-close", extract=extract), num_requests=2
+        )
         self.assertEqual(stats.errors, 2)
+        self.assertEqual(stats.extract_failures, 0)
         self.assertEqual(sum(stats.error_types.values()), stats.errors)
         self.assertEqual(dict(stats.error_types), {"ws_closed_by_peer": 2})
 
