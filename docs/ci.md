@@ -357,6 +357,12 @@ endpoints and one of verdicts. `--baseline` and `--fail-on` are refused with `64
 - `total_requests`: the sum;
 - `passed`: `false` when any endpoint fails any threshold.
 
+If an endpoint with requests omits `total_errors`, the `error_rate` output is empty and the
+Markdown summary omits the aggregate Errors and Error rate rows. A legacy endpoint with zero
+requests can omit `total_errors` and contribute zero when another endpoint records it. When every
+endpoint omits `total_errors`, the aggregate error count and rate are unknown. Transfer totals and
+rates require byte counts from every endpoint, including idle endpoints.
+
 For an `--autofind` result, `--threshold`, `--baseline` and `--fail-on` are refused with `64`. The
 exit code is `0` when a sustainable user count was found (or the ramp was interrupted) and `2` when
 none was. The outputs also include `max_sustainable_users`. The latencies, `rps` and `error_rate`

@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pywrkr.ci import endpoint_outcomes, render_markdown, summary_outputs
+from pywrkr.ci import endpoint_outcomes, load_results, render_markdown, summary_outputs
 from pywrkr.config import Threshold, WorkerStats
 from pywrkr.main import _build_summary_parser, _run_summary
 from pywrkr.multi_types import MultiUrlResult
@@ -272,6 +272,73 @@ class TestThroughput(unittest.TestCase):
         endpoint = _endpoint(0.01)
         del endpoint["duration_sec"]
         self.assertEqual(summary_outputs(_multi(endpoint), [])["rps"], "")
+
+
+def _load_legacy_results(tmp_path, *endpoints: dict) -> dict:
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"mode": "multi_url", "endpoints": endpoints}), encoding="utf-8")
+    return load_results(str(path))
+
+
+def test_partial_error_counts_are_unknown_in_the_summary(tmp_path):
+    results = _load_legacy_results(
+        tmp_path,
+        {"url": "http://h/a", "total_requests": 1, "total_errors": 1, "duration_sec": 1},
+        {"url": "http://h/b", "total_requests": 99, "duration_sec": 3},
+    )
+    threshold = Threshold("error_rate", "<=", 100, "error_rate <= 100%")
+    rows = endpoint_outcomes(results, [threshold])
+    outcomes = [outcome for _, block in rows for outcome in block]
+    outputs = summary_outputs(results, outcomes)
+    report = render_markdown(results, outcomes, endpoint_rows=rows)
+
+    assert outputs["error_rate"] == ""
+    assert "| Errors |" not in report
+    assert "| Error rate (errors / requests, all endpoints) |" not in report
+    assert outputs["total_requests"] == "100"
+    assert outputs["rps"] == "25.00"
+    assert "| Requests | 100 |" in report
+    assert "| Throughput (req/s, all endpoints) | 25.00 |" in report
+    assert "`http://h/a` | 1 | 100.00% |" in report
+    assert "`http://h/b` | 99 | n/a |" in report
+    assert [(o.actual, o.passed) for o in outcomes] == [(100.0, True), (None, False)]
+    assert outputs["passed"] == "false"
+
+
+@pytest.mark.parametrize(
+    "first_endpoint",
+    [{"total_requests": 4, "total_errors": 1}, {"total_requests": 0}],
+    ids=["recorded", "all-idle-and-missing"],
+)
+def test_legacy_idle_endpoint_without_errors(tmp_path, first_endpoint):
+    results = _load_legacy_results(tmp_path, first_endpoint, {"total_requests": 0})
+    endpoint_outcomes(results, None)
+
+    outputs = summary_outputs(results, [])
+    report = render_markdown(results)
+
+    if "total_errors" in first_endpoint:
+        assert outputs["error_rate"] == "25.0000"
+        assert "| Errors | 1 |" in report
+        assert "| Error rate (errors / requests, all endpoints) | 25.00% |" in report
+    else:
+        assert outputs["error_rate"] == ""
+        assert "| Errors |" not in report
+        assert "| Error rate (errors / requests, all endpoints) |" not in report
+
+
+def test_idle_legacy_endpoint_without_byte_count_makes_byte_metrics_unknown(tmp_path):
+    from pywrkr.ci import _multi_url_metric
+
+    results = _load_legacy_results(
+        tmp_path,
+        {"total_requests": 1, "total_bytes": 400, "duration_sec": 1},
+        {"total_requests": 0, "duration_sec": 1},
+    )
+    endpoint_outcomes(results, None)
+
+    assert _multi_url_metric(results, "total_bytes") is None
+    assert _multi_url_metric(results, "transfer_rate") is None
 
 
 @pytest.mark.parametrize(

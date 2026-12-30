@@ -324,28 +324,40 @@ def _multi_url_metric(results: dict, metric: str) -> "float | None":
 
     The top-level document has no latency fields on purpose (they differ per
     endpoint), so a summary that only read the top level left `p50`/`p95`/`rps`
-    empty (#459). Counters are summed. Endpoints run one after another, so a
-    rate is the summed count over the summed endpoint durations; adding the
+    empty (#459). Counters are summed when complete. Endpoints run one after
+    another, so a rate is the summed count over the summed durations; adding the
     per-endpoint rates would overstate it by the number of endpoints. The error
     rate is total errors over total requests. A latency has no sum: the worst
     endpoint is the number that decides whether the run met its SLO.
     """
     endpoints = [e for e in (results.get("endpoints") or ()) if isinstance(e, dict)]
-    values = [metric_value(endpoint, metric) for endpoint in endpoints]
     if metric in _SUMMED_METRICS:
-        present = [v for v in values if v is not None]
-        return sum(present) if present else None
+        counts = []
+        for endpoint in endpoints:
+            count = metric_value(endpoint, metric)
+            if count is not None:
+                counts.append(count)
+            elif not (
+                metric == "total_errors"
+                and metric not in endpoint
+                and metric_value(endpoint, "total_requests") == 0
+            ):
+                return None
+        # An idle legacy endpoint can omit its zero errors. Require at least
+        # one recorded count so a wholly unmeasured counter stays unknown.
+        return sum(counts) if counts else None
     if metric in _RATE_NUMERATORS:
-        counts = [metric_value(e, _RATE_NUMERATORS[metric]) for e in endpoints]
+        count = _multi_url_metric(results, _RATE_NUMERATORS[metric])
         durations = [metric_value(e, "duration") for e in endpoints]
-        if not endpoints or None in counts or None in durations:
+        if count is None or None in durations:
             return None
         seconds = sum(d for d in durations if d is not None)
-        return sum(c for c in counts if c is not None) / seconds if seconds > 0 else None
+        return count / seconds if seconds > 0 else None
     if metric == "error_rate":
         requests = _multi_url_metric(results, "total_requests")
         errors = _multi_url_metric(results, "total_errors")
         return None if not requests or errors is None else _percentage(errors, requests)
+    values = [metric_value(endpoint, metric) for endpoint in endpoints]
     worst = [v for v in values if v is not None]
     return max(worst) if worst else None
 
