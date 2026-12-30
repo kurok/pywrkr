@@ -1,8 +1,9 @@
 """Scenario WebSocket holds and reader cleanup."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 
 from pywrkr.config import BenchmarkConfig, Scenario, ScenarioStep, WorkerStats, WsStats
@@ -49,6 +50,101 @@ class TestHeldWebSocket(WsServerCase):
         self.assertEqual(stats.ws.close_frames_sent, 1)
         self.assertEqual(stats.ws.connections_dropped, 0)
 
+    async def test_reader_error_fails_only_the_current_iteration(self):
+        sockets = [AsyncMock(closed=False, close_code=1000) for _ in range(2)]
+        for ws in sockets:
+            ws.receive.side_effect = OSError("read failed")
+        with patch.object(aiohttp.ClientSession, "ws_connect", AsyncMock(side_effect=sockets)):
+            stats, code = await self.run_flow("/echo")
+        self.assertEqual(stats.crashed_workers, 0)
+        self.assertEqual(code, 2)
+        self.assertEqual(stats.step_requests, {"feed": 2})
+        self.assertEqual(stats.step_errors, {"feed": 2})
+        self.assertEqual(stats.total_requests, 2)
+        self.assertEqual(stats.errors, 2)
+        self.assertEqual(stats.error_types, {"ws_transport_error": 2})
+        self.assertEqual(stats.ws.connections_dropped, 2)
+        self.assertEqual(stats.ws.close_frames_sent, 2)
+
+
+async def _run_hold(ws, stats, ws_stats, *, expect=None, stop=None):
+    session = AsyncMock()
+    session.ws_connect.return_value = ws
+    return await execute_ws_step(
+        session,
+        "ws://example.test/feed",
+        {},
+        send=None,
+        expect_contains=expect,
+        hold=30,
+        timeout=5,
+        stats=stats,
+        ws_stats=ws_stats,
+        stop=stop,
+    )
+
+
+@pytest.mark.parametrize("error", [OSError, aiohttp.ClientError, RuntimeError])
+def test_hold_receive_failure_keeps_reply_and_latency(error):
+    stats, ws_stats = WorkerStats(), WsStats()
+    ws = AsyncMock(closed=False, close_code=1000)
+    with patch("pywrkr.websockets.time") as clock:
+        clock.monotonic.return_value = 0
+
+        async def receive():
+            if ws.receive.await_count == 1:
+                clock.monotonic.return_value = 1
+                return aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, "ready", "")
+            clock.monotonic.return_value = 10
+            raise error("read failed")
+
+        ws.receive.side_effect = receive
+        outcome = asyncio.run(_run_hold(ws, stats, ws_stats, expect="ready"))
+    assert not outcome.ok and outcome.hold_failed
+    assert outcome.body == b"ready"
+    assert outcome.latency == 1
+    assert stats.errors == 1
+    assert stats.error_types == {"ws_transport_error": 1}
+    assert ws_stats.connections_dropped == 1
+    assert ws_stats.close_frames_sent == 1
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["stop", "cancel"])
+def test_receive_failure_during_close_preserves_stop_or_cancellation(cancel):
+    async def go():
+        reading, closing, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        stats, ws_stats = WorkerStats(), WsStats()
+        ws = AsyncMock(closed=False, close_code=1000)
+
+        async def receive():
+            reading.set()
+            await closing.wait()
+            raise OSError("closed")
+
+        ws.receive.side_effect = receive
+        ws.close.side_effect = closing.set
+        step = asyncio.create_task(_run_hold(ws, stats, ws_stats, stop=stop))
+        async with asyncio.timeout(5):
+            await reading.wait()
+            if cancel:
+                step.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await step
+            else:
+                stop.set()
+                assert (await step).ok
+        assert stats.errors == ws_stats.connections_dropped == 0
+        assert ws_stats.close_frames_sent == 1
+
+    asyncio.run(go())
+
+
+def test_hold_reader_programming_error_propagates():
+    ws = AsyncMock(closed=False, close_code=1000)
+    ws.receive.side_effect = AssertionError("reader bug")
+    with pytest.raises(AssertionError, match="reader bug"):
+        asyncio.run(_run_hold(ws, WorkerStats(), WsStats()))
+
 
 @pytest.mark.parametrize("completed", [True, False], ids=["stopped", "cancelled-during-hold"])
 def test_execute_ws_step_cancels_reader_when_cancelled_during_close(completed):
@@ -77,22 +173,7 @@ def test_execute_ws_step_cancels_reader_when_cancelled_during_close(completed):
                 await asyncio.Future()
 
         ws = SlowClose()
-        session = AsyncMock()
-        session.ws_connect.return_value = ws
-        step = asyncio.create_task(
-            execute_ws_step(
-                session,
-                "ws://example.test/feed",
-                {},
-                send=None,
-                expect_contains=None,
-                hold=30,
-                timeout=5,
-                stats=WorkerStats(),
-                ws_stats=ws_stats,
-                stop=stop,
-            )
-        )
+        step = asyncio.create_task(_run_hold(ws, WorkerStats(), ws_stats, stop=stop))
         async with asyncio.timeout(5):
             reader = await reading
             if completed:

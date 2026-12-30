@@ -898,6 +898,25 @@ class WsStepOutcome:
     cancelled: bool = False
 
 
+async def _receive_during_hold(
+    ws: "aiohttp.ClientWebSocketResponse[Any]",
+    stats: WorkerStats,
+    ws_stats: WsStats,
+    shutdown: asyncio.Event,
+) -> bool:
+    """Count a failed hold here so joining the reader cannot raise it again."""
+    try:
+        return await _receive_loop(ws, stats, ws_stats, shutdown)
+    except (aiohttp.ClientError, OSError, RuntimeError):
+        if shutdown.is_set():
+            # Our own close woke the reader after the step ended.
+            return False
+        ws_stats.connections_dropped += 1
+        stats.errors += 1
+        stats.error_types["ws_transport_error"] += 1
+        return True
+
+
 async def execute_ws_step(
     session: "aiohttp.ClientSession",
     url: str,
@@ -968,7 +987,7 @@ async def execute_ws_step(
 
         latency = time.monotonic() - started
         if hold > 0:
-            reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
+            reader = asyncio.create_task(_receive_during_hold(ws, stats, ws_stats, shutdown))
             # Wait for the reader, the hold deadline or shutdown. Never cancel
             # receive() on timeout: close() below wakes and drains the reader.
             if stop is None:
