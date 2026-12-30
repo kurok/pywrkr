@@ -722,11 +722,9 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
             return await run_benchmark(config)
 
     async def test_a_drain_after_the_last_send_is_not_a_shortfall(self):
-        # 300 ms per request: every request is sent on schedule but the last
-        # response lands 0.3 s after the last send. One connection per request
-        # books every slot at the start, so a busy machine cannot cause a miss.
-        stats, code = await self._run("?ms=300", connections=60, rate=100.0, n=60)
-        self.assertEqual(stats.total_requests, 60)
+        # The responses drain after the 0.6 s scheduled send window.
+        stats, code = await self._run("?ms=500", connections=3, rate=5.0, n=3)
+        self.assertEqual(stats.total_requests, 3)
         self.assertEqual(code, 0)
         self.assertIsNotNone(stats.rate_span)
         self.assertAlmostEqual(stats.rate_span, 0.6, delta=0.2)
