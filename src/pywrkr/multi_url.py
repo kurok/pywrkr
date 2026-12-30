@@ -280,7 +280,7 @@ async def _run_multi_url(
         )
 
     interrupted = interrupt.interrupted.is_set()
-    if interrupted and results and not any(r.interrupted for r in results):
+    if interrupted and results and not any(r.exit_code == EXIT_INTERRUPTED for r in results):
         # The signal landed between two endpoints: every one that ran is whole,
         # but the run was still cut short and must exit 130.
         last = results[-1]
