@@ -848,7 +848,7 @@ def _example_from_schema(
             for value in choices:
                 if allow_null or value is not None:
                     return value, True
-    if isinstance(schema.get("const"), (str, int, float, bool)):
+    if isinstance(schema.get("const"), (str, int, float, bool, list, dict)):
         return schema["const"], True
 
     for key in ("allOf", "anyOf", "oneOf"):
