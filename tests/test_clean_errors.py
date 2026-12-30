@@ -409,3 +409,35 @@ def test_directory_output_path_fails_as_in_single_url_mode(
     assert err.count(f"cannot write {kind}") == 1  # once, not once per endpoint
     assert "Is a directory" in err
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("reports")) == ["reports"]
+
+
+@pytest.mark.parametrize("command", ["main", "openapi-import"])
+@pytest.mark.parametrize("ca_bundle", ["", "   "])
+@pytest.mark.parametrize("has_env_fallback", [False, True])
+def test_explicit_empty_ca_bundle_is_usage_error_even_with_env_fallback(
+    command, ca_bundle, has_env_fallback, monkeypatch, tmp_path, server
+):
+    monkeypatch.delenv("PYWRKR_SSL_VERIFY", raising=False)
+    monkeypatch.delenv("PYWRKR_CA_BUNDLE", raising=False)
+    if has_env_fallback:
+        monkeypatch.setenv("PYWRKR_CA_BUNDLE", "/valid/environment-fallback.pem")
+    if command == "main":
+        argv = (server, "-n", "1", "--ca-bundle", ca_bundle)
+    else:
+        spec = tmp_path / "openapi.json"
+        spec.write_text('{"openapi":"3.0.0","info":{"title":"test","version":"1"},"paths":{}}')
+        argv = (
+            "openapi-import",
+            str(spec),
+            "-o",
+            str(tmp_path / "scenario.json"),
+            "--ca-bundle",
+            ca_bundle,
+        )
+
+    code, _, err = run_main(*argv)
+
+    assert code == 64
+    assert "--ca-bundle" in err
+    assert "empty" in err.lower() or "whitespace" in err.lower()
+    assert "Traceback" not in err

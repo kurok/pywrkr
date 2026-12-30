@@ -1444,11 +1444,14 @@ def _resolve_ssl_config(args: argparse.Namespace) -> tuple[SSLConfig, SSLConfig]
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(EXIT_USAGE)
+    if args.ca_bundle is not None and not args.ca_bundle.strip():
+        print("Error: --ca-bundle must not be empty or whitespace-only", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
     # A --ca-bundle implies verification (SSLConfig.__post_init__), so it also
     # wins over PYWRKR_SSL_VERIFY=0.
     ssl_config = SSLConfig(
         verify=args.ssl_verify or env_ssl.verify,
-        ca_bundle=args.ca_bundle or env_ssl.ca_bundle,
+        ca_bundle=args.ca_bundle if args.ca_bundle is not None else env_ssl.ca_bundle,
         allow_insecure_credentials=args.allow_insecure_credentials
         or env_ssl.allow_insecure_credentials,
     )
