@@ -77,6 +77,22 @@ class TestAccepted(unittest.TestCase):
 
 
 class TestFirstRow(unittest.TestCase):
+    def test_leading_blank_line_before_header(self):
+        profile = _profile("\ntime_sec,multiplier\n0,0.5\n10,1.0\n")
+        self.assertTrue(profile.is_multiplier)
+        self.assertEqual(profile.points, [(0.0, 0.5), (10.0, 1.0)])
+
+    def test_blank_data_lines_preserve_points_and_physical_line_numbers(self):
+        profile = _profile("\n0,10\n\n2,20\n")
+        self.assertEqual(profile.points, [(0.0, 10.0), (2.0, 20.0)])
+
+        with self.assertRaisesRegex(ValueError, r"line 4"):
+            _profile("\n0,10\n\nbad,20\n")
+
+    def test_quoted_whitespace_single_column_is_not_blank(self):
+        with self.assertRaisesRegex(ValueError, r"at least two columns .*line 2"):
+            _profile('\n" "\n0,10\n')
+
     def test_a_damaged_point_is_not_taken_for_a_header(self):
         for row in ("O,10", ",10", "0s,10"):
             with (
@@ -94,6 +110,14 @@ class TestFirstRow(unittest.TestCase):
 
 
 class TestRefused(unittest.TestCase):
+    def test_malformed_single_column_row_refused(self):
+        for contents, line in (("time_sec,rate\n0,100\n5\n10,200\n", 3), ("5\n10,200\n", 1)):
+            with (
+                self.subTest(contents=contents),
+                self.assertRaisesRegex(ValueError, rf"at least two columns .*line {line}"),
+            ):
+                _profile(contents)
+
     def test_negative_rate(self):
         with self.assertRaises(ValueError) as ctx:
             _profile("time_sec,rate\n0,-50\n2,80\n")
@@ -152,6 +176,20 @@ class TestWorkerAndLibraryPath(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             CsvProfile.from_points("m.csv", [(0.0, -5.0), (2.0, 10.0)], False)
         self.assertIn("must not be negative", str(ctx.exception))
+
+    def test_from_points_refuses_decreasing_times(self):
+        with self.assertRaisesRegex(ValueError, "non-decreasing"):
+            CsvProfile.from_points("m.csv", [(0.0, 1.0), (2.0, 2.0), (1.0, 3.0)], True)
+
+    def test_deserialize_refuses_decreasing_times(self):
+        data = {
+            "kind": "csv",
+            "filepath": "m.csv",
+            "points": [[0.0, 1.0], [2.0, 2.0], [1.0, 3.0]],
+            "is_multiplier": True,
+        }
+        with self.assertRaisesRegex(ValueError, "non-decreasing"):
+            _deserialize_traffic_profile(data)
 
     def test_deserialize_refuses_negative_and_nan(self):
         for bad in (-5.0, float("nan"), float("inf")):

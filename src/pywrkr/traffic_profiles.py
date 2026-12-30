@@ -430,6 +430,7 @@ class CsvProfile(TrafficProfile):
             raise ValueError("CSV traffic profile has no data points")
         for n, (t, v) in enumerate(zip(profile._times, profile._values), start=1):
             profile._check_point(filepath, n, t, v)
+        profile._check_monotonic_times(filepath)
         return profile
 
     @property
@@ -469,30 +470,50 @@ class CsvProfile(TrafficProfile):
                 f"CSV traffic profile {what} must not be negative ({source}, line {line}): {v:g}"
             )
 
+    def _check_monotonic_times(self, source: str) -> None:
+        if any(self._times[j] < self._times[j - 1] for j in range(1, len(self._times))):
+            raise ValueError(f"CSV traffic profile times must be non-decreasing: {source}")
+
     def _load(self, filepath: str) -> None:
         """Load and parse CSV data points from file."""
         text = read_input_text(filepath, "CSV traffic profile", newline="")
-        rows = [row for _, row in iter_csv(text, f"CSV traffic profile {filepath}")]
+        rows = [
+            (line, row)
+            for line, row in iter_csv(
+                text, f"CSV traffic profile {filepath}", whitespace_as_blank=True
+            )
+            if row
+        ]
         if not rows:
             raise ValueError(f"CSV traffic profile is empty: {filepath}")
 
         # Detect header
         start = 0
+        first_line, first_row = rows[0]
         try:
-            float(rows[0][0])
+            float(first_row[0])
         except (ValueError, IndexError):
-            if len(rows[0]) > 1 and _is_number(rows[0][1]):
+            if len(first_row) < 2:
+                raise ValueError(
+                    f"CSV traffic profile row must have at least two columns "
+                    f"({filepath}, line {first_line}): {first_row!r}"
+                )
+            if _is_number(first_row[1]):
                 # A header has text in both cells. Dropping this row would lose a point.
                 raise ValueError(
-                    f"Invalid time in CSV traffic profile {filepath} (line 1): {rows[0]!r}"
+                    f"Invalid time in CSV traffic profile {filepath} "
+                    f"(line {first_line}): {first_row!r}"
                 ) from None
-            header = [c.strip().lower() for c in rows[0]]
+            header = [c.strip().lower() for c in first_row]
             self._is_multiplier = any(h in ("multiplier", "factor") for h in header)
             start = 1
 
-        for i, row in enumerate(rows[start:], start=start + 1):
+        for i, row in rows[start:]:
             if len(row) < 2:
-                continue
+                raise ValueError(
+                    f"CSV traffic profile row must have at least two columns "
+                    f"({filepath}, line {i}): {row!r}"
+                )
             try:
                 t, v = float(row[0]), float(row[1])
             except ValueError as e:
@@ -510,8 +531,7 @@ class CsvProfile(TrafficProfile):
         # time column is monotonically increasing.  Reject out-of-order input so
         # hand-edited/concatenated exports surface an error instead of silently
         # returning wrong rates.
-        if any(self._times[j] < self._times[j - 1] for j in range(1, len(self._times))):
-            raise ValueError(f"CSV traffic profile times must be non-decreasing: {filepath}")
+        self._check_monotonic_times(filepath)
 
     def rate_at(self, elapsed: float, duration: float, base_rate: float) -> float:
         times, values = self._times, self._values
