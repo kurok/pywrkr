@@ -2,11 +2,15 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from pywrkr import workers
-from pywrkr.config import BenchmarkConfig, RequestCounter, WorkerStats
+from pywrkr.backends import create_backend
+from pywrkr.config import ActiveUsers, BenchmarkConfig, RequestCounter, WorkerStats
 from pywrkr.traffic_profiles import RateLimiter
 
 
@@ -79,6 +83,57 @@ def test_every_attempt_is_in_both_throughput_series():
     stats = gate._stats
     assert sum(stats.rps_per_second) == 3
     assert [count for _, count in stats.rps_timeline] == [3]
+
+
+@pytest.mark.parametrize("wait_in", ["think_time", "rate_limiter"])
+def test_send_to_url_flushes_rps_timeline_on_cancellation(monkeypatch, wait_in):
+    # Keep the worker in its first throughput bucket regardless of HTTP latency.
+    monkeypatch.setattr(workers, "time", SimpleNamespace(monotonic=lambda: 10.0))
+
+    async def run():
+        waiting = asyncio.Event()
+
+        class StopEvent(asyncio.Event):
+            async def wait(self):
+                waiting.set()
+                return await super().wait()
+
+        async def reply(request):
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/", reply)
+        async with TestServer(app) as server:
+            config = BenchmarkConfig(
+                url=str(server.make_url("/")),
+                duration=None,
+                users=1,
+                think_time=60.0 if wait_in == "think_time" else 0.0,
+                think_time_jitter=0.0,
+            )
+            limiter = RateLimiter(rate=1 / 60) if wait_in == "rate_limiter" else None
+            backend = create_backend(config, 1)
+            stats = WorkerStats()
+            try:
+                task = asyncio.create_task(
+                    workers.user_worker(
+                        0, config, stats, backend, StopEvent(), 10.0, ActiveUsers(), limiter
+                    )
+                )
+                try:
+                    await asyncio.wait_for(waiting.wait(), timeout=5)
+                finally:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+            finally:
+                await backend.aclose()
+        return stats
+
+    stats = asyncio.run(run())
+    assert stats.total_requests == 1
+    assert stats.rps_per_second == [1]
+    assert stats.rps_timeline == [(10.0, 1)]
 
 
 @pytest.mark.parametrize(
