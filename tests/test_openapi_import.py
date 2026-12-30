@@ -477,6 +477,17 @@ class _CountedSchema(dict):
 
 
 class TestSchemaAllows(unittest.TestCase):
+    def test_reuses_a_shared_positive_composition_result_within_each_call(self):
+        intermediate = _CountedSchema(allOf=[{"type": "null"}])
+        spec = {"components": {"schemas": {"Maybe": intermediate}}}
+        refs = [
+            {"$ref": "#/components/schemas/Maybe"},
+            {"$ref": "#/components/schemas/Maybe"},
+        ]
+
+        self.assertTrue(_schema_allows({"anyOf": refs}, "null", spec))
+        self.assertEqual(intermediate.type_reads, 1)
+
     def test_reuses_a_shared_negative_result_within_each_call(self):
         label = _CountedSchema(type="string")
         spec = {
