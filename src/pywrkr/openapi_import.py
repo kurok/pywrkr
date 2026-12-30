@@ -562,9 +562,18 @@ def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
     target: Any = spec
     for part in ref[2:].split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
-        if not isinstance(target, dict) or part not in target:
-            raise SpecError(f"$ref {ref!r} does not resolve: no {part!r} at that level")
-        target = target[part]
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+            continue
+        if isinstance(target, list):
+            # Bound the token before converting it to an integer.
+            size = len(target)
+            if len(part) <= len(str(size)) and re.fullmatch(r"0|[1-9][0-9]*", part):
+                index = int(part)
+                if index < size:
+                    target = target[index]
+                    continue
+        raise SpecError(f"$ref {ref!r} does not resolve: no {part!r} at that level")
     return _resolve(target, spec, depth + 1)
 
 
