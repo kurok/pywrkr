@@ -18,6 +18,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 from pywrkr import ci
@@ -487,6 +488,87 @@ class TestLoadResults(unittest.TestCase):
             self.assertIn("expected a JSON object", str(ctx.exception))
         finally:
             os.unlink(path)
+
+
+@pytest.fixture(params=["single", "multi_url", "autofind"])
+def summary_document(request):
+    if request.param == "multi_url":
+        return {"mode": "multi_url", "endpoints": [{"total_requests": 1}]}
+    if request.param == "autofind":
+        return {"steps": [], "max_sustainable_users": None}
+    return {"total_requests": 1}
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_field"),
+    [
+        ("config", "not an object", "config"),
+        ("config", [], "config"),
+        ("config", False, "config"),
+        ("export_errors", "not an array", "export_errors"),
+        ("export_errors", {}, "export_errors"),
+        ("export_errors", "", "export_errors"),
+        ("export_errors", [{}, "not an object"], "export_errors[1]"),
+        ("config", {"duration": "10s"}, "config.duration"),
+        ("config", {"duration": ""}, "config.duration"),
+        ("config", {"duration": 10**400}, "config.duration"),
+    ],
+)
+def test_load_results_rejects_malformed_summary_fields(
+    tmp_path, summary_document, field, value, error_field
+):
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({**summary_document, field: value}), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc:
+        ci.load_results(str(path))
+
+    assert str(exc.value).startswith(f"{path}: ")
+    assert error_field in str(exc.value)
+
+
+@pytest.mark.parametrize("field", ["config", "export_errors"])
+@pytest.mark.parametrize(
+    "document", [{"total_requests": 1}, {"mode": "multi_url", "endpoints": []}]
+)
+def test_load_results_rejects_null_summary_fields_in_run_results(tmp_path, document, field):
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({**document, field: None}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"results\.json: .*{field}"):
+        ci.load_results(str(path))
+
+
+@pytest.mark.parametrize(("field", "value"), [("config", False), ("export_errors", [None])])
+def test_endpoint_outcomes_rejects_malformed_summary_fields(tmp_path, field, value):
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mode": "multi_url",
+                "endpoints": [{"total_requests": 1}, {"total_requests": 1, field: value}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    data = ci.load_results(str(path))
+
+    with pytest.raises(ValueError, match=rf"^endpoint #2: .*{field}"):
+        ci.endpoint_outcomes(data, None)
+
+
+def test_summary_renders_export_error_objects(tmp_path, summary_document):
+    path = tmp_path / "results.json"
+    data = {
+        **summary_document,
+        "config": {"duration": None},
+        "export_errors": [{"exporter": "otel", "endpoint": "collector", "error": "timeout"}],
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    summary = ci.render_markdown(ci.load_results(str(path)))
+
+    assert "metrics export failed (`otel` `collector`): `timeout`" in summary
 
 
 class TestSummaryCommand(unittest.TestCase):

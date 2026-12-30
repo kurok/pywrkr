@@ -136,6 +136,30 @@ def _endpoint_label(index: int, endpoint: dict) -> str:
     return " ".join(str(part) for part in parts if part)
 
 
+def _check_summary_fields(result: dict, label: str, *, allow_null: bool = False) -> None:
+    """Validate the optional config and export errors used in a summary.
+
+    Autofind files have historically accepted null for both fields.
+    """
+    config = result.get("config", {})
+    if config is None and allow_null:
+        config = {}
+    if not isinstance(config, dict):
+        raise ValueError(f"{label}: config must be a JSON object")
+    duration = config.get("duration")
+    if duration is not None and not is_measurement(duration):
+        raise ValueError(f"{label}: config.duration must be a finite number >= 0 or null")
+
+    errors = result.get("export_errors", [])
+    if errors is None and allow_null:
+        return
+    if not isinstance(errors, list):
+        raise ValueError(f"{label}: export_errors must be an array of objects")
+    for index, error in enumerate(errors):
+        if not isinstance(error, dict):
+            raise ValueError(f"{label}: export_errors[{index}] must be a JSON object")
+
+
 def _check_run(result: dict, label: str) -> None:
     """Refuse a single-run document whose fields could give a wrong verdict.
 
@@ -155,6 +179,7 @@ def _check_run(result: dict, label: str) -> None:
     for name in ("latency", "percentiles"):
         if name in result and not isinstance(result[name], dict):
             raise ValueError(f"{label}: expected a JSON object for {name}")
+    _check_summary_fields(result, label)
 
 
 def endpoint_outcomes(
@@ -615,17 +640,11 @@ def _check_autofind(result: dict, label: str) -> None:
 
     steps = result["steps"]
     need(isinstance(steps, list), "steps", "an array")
-    need(isinstance(result.get("config") or {}, dict), "config", "an object")
+    _check_summary_fields(result, label, allow_null=True)
     for key in ("interrupted", "limit_found"):
         need(isinstance(result.get(key, False), bool), key, "true or false")
     step_duration = result.get("step_duration")
     need(step_duration is None or is_measurement(step_duration), "step_duration", "a number >= 0")
-    errors = result.get("export_errors") or []
-    need(
-        isinstance(errors, list) and all(isinstance(error, dict) for error in errors),
-        "export_errors",
-        "an array of objects",
-    )
 
     passed = set()
     for i, step in enumerate(steps):
@@ -674,6 +693,8 @@ def load_results(path: str) -> dict:
         raise ValueError(f"{path}: has a malformed {malformed!r}")
     if is_autofind_result(data):
         _check_autofind(data, path)
+    else:
+        _check_summary_fields(data, path)
     return data
 
 
