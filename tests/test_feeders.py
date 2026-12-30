@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for data feeders and built-in template functions."""
 
+import asyncio
 import json
 import os
 import tempfile
+import time
 import unittest
 from io import StringIO
 from unittest.mock import patch
@@ -12,7 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 import pywrkr
-from pywrkr.config import parse_data_spec, validate_scenario_templates
+from pywrkr.config import RequestCounter, parse_data_spec, validate_scenario_templates
 from pywrkr.feeders import (
     CONSUMING_STRATEGIES,
     FEEDER_STRATEGIES,
@@ -31,6 +33,7 @@ from pywrkr.templating import (
     substitute,
     validate_function_call,
 )
+from pywrkr.workers import scenario_worker
 
 
 def write_file(contents: str, suffix: str) -> str:
@@ -479,6 +482,29 @@ class TestDataRuntime(unittest.TestCase):
         self.assertIsNotNone(runtime.next_rows())
         self.assertIsNone(runtime.next_rows())
         self.assertEqual(runtime.exhausted_feeders, ("a",))
+
+    def test_next_rows_does_not_partially_consume_when_later_feeder_exhausted(self):
+        for strategy in ("unique", "sequential", "loop"):
+            with self.subTest(strategy=strategy):
+                runtime = DataRuntime.for_feeders(
+                    {
+                        "a": make_feeder(strategy, name="a"),
+                        "b": make_feeder("unique", count=1, name="b"),
+                    }
+                )
+                self.assertEqual(runtime.next_rows(), {"a": {"i": "0"}, "b": {"i": "0"}})
+                self.assertIsNone(runtime.next_rows())
+                self.assertEqual(runtime.exhausted_feeders, ("b",))
+                self.assertEqual(runtime.cursors["a"].next_row(), {"i": "1"})
+
+    def test_next_rows_does_not_consume_when_a_feeder_shard_is_empty(self):
+        rows = shard_rows(({"i": "0"},), index=1, count=2)
+        runtime = DataRuntime.for_feeders(
+            {"a": make_feeder("unique", name="a"), "b": Feeder("b", "unique", rows)}
+        )
+        self.assertIsNone(runtime.next_rows())
+        self.assertEqual(runtime.exhausted_feeders, ("b",))
+        self.assertEqual(runtime.cursors["a"].next_row(), {"i": "0"})
 
     def test_no_feeders_yields_empty_rows(self):
         runtime = DataRuntime.for_feeders(None)
@@ -1012,24 +1038,75 @@ class TestDataDrivenIntegration(AioHTTPTestCase):
         self.assertEqual(usernames[:4], ["alice", "bob", "carol", "alice"])
 
     async def test_sequential_stops_the_run(self):
-        stats = await self._run(
-            {
-                "name": "Sequential",
-                "data": {"users": {"file": "users.csv", "strategy": "sequential"}},
-                "steps": [
-                    {
-                        "name": "login",
-                        "method": "POST",
-                        "path": "/login",
-                        "body": {"user": "${users.username}"},
-                    }
-                ],
-            },
-            users=1,
-            duration=5.0,
-        )
+        with self.assertLogs("pywrkr.workers", level="INFO") as logs:
+            stats = await self._run(
+                {
+                    "name": "Sequential",
+                    "data": {"users": {"file": "users.csv", "strategy": "sequential"}},
+                    "steps": [
+                        {
+                            "name": "login",
+                            "method": "POST",
+                            "path": "/login",
+                            "body": {"user": "${users.username}"},
+                        }
+                    ],
+                },
+                users=1,
+                duration=5.0,
+            )
         self.assertEqual(stats.total_requests, 3)
         self.assertEqual(stats.errors, 0)
+        self.assertTrue(any("data set(s) users exhausted" in line for line in logs.output))
+
+    async def _run_feeder_workers(self, *, connections=1, num_requests=None, deadline=None):
+        scenario = pywrkr.Scenario(
+            steps=[pywrkr.ScenarioStep(path="/u/${users.i}")],
+            data={"users": make_feeder("unique")},
+        )
+        config = pywrkr.BenchmarkConfig(
+            url=self._url(), scenario=scenario, connections=connections, num_requests=num_requests
+        )
+        runtime = DataRuntime.for_feeders(scenario.data)
+        counter = RequestCounter(num_requests) if num_requests is not None else None
+        stop = asyncio.Event()
+        start = time.monotonic()
+        stats = [pywrkr.WorkerStats() for _ in range(connections)]
+        backend = pywrkr.AiohttpBackend(config, connections)
+        try:
+            await asyncio.gather(
+                *(
+                    scenario_worker(
+                        i,
+                        config,
+                        ws,
+                        backend,
+                        stop,
+                        start,
+                        None,
+                        request_counter=counter,
+                        data_runtime=runtime,
+                        deadline=deadline,
+                    )
+                    for i, ws in enumerate(stats)
+                )
+            )
+        finally:
+            await backend.aclose()
+        return runtime, stats
+
+    async def test_scenario_worker_does_not_exhaust_feeder_past_num_requests(self):
+        with self.assertNoLogs("pywrkr.workers", level="INFO"):
+            runtime, stats = await self._run_feeder_workers(connections=5, num_requests=2)
+        self.assertEqual(sum(ws.total_requests for ws in stats), 2)
+        self.assertCountEqual(self.logins, [{"path": "/u/0"}, {"path": "/u/1"}])
+        self.assertEqual(runtime.next_rows(), {"users": {"i": "2"}})
+
+    async def test_scenario_worker_does_not_draw_rows_after_deadline(self):
+        deadline = time.monotonic() - 1
+        runtime, stats = await self._run_feeder_workers(deadline=deadline)
+        self.assertEqual(stats[0].total_requests, 0)
+        self.assertEqual(runtime.next_rows(), {"users": {"i": "0"}})
 
     async def test_functions_expand_per_request(self):
         await self._run(

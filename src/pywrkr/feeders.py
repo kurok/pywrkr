@@ -86,15 +86,24 @@ class FeederCursor:
 
     @property
     def exhausted(self) -> bool:
-        """True once a consuming strategy has handed out its last row."""
+        """True after an attempt to get a row finds none available."""
         return self._exhausted
 
-    def next_row(self) -> "dict[str, str] | None":
-        """Return the next row, or None when a consuming strategy is spent."""
+    def _check_available(self) -> bool:
+        """Check for a row without drawing it, recording exhaustion if unavailable."""
         rows = self.feeder.rows
-        if not rows:
+        if not rows or (
+            self.feeder.strategy not in ("random", "loop") and self._index >= len(rows)
+        ):
             self._exhausted = True
+            return False
+        return True
+
+    def next_row(self) -> "dict[str, str] | None":
+        """Return the next row, or None when the feeder has no row to give."""
+        if not self._check_available():
             return None
+        rows = self.feeder.rows
         if self.feeder.strategy == "random":
             return random.choice(rows)
         if self.feeder.strategy == "loop":
@@ -102,9 +111,6 @@ class FeederCursor:
             self._index += 1
             return row
         # sequential / unique: never reuse a row.
-        if self._index >= len(rows):
-            self._exhausted = True
-            return None
         row = rows[self._index]
         self._index += 1
         return row
@@ -130,9 +136,13 @@ class DataRuntime:
     def next_rows(self) -> "dict[str, dict[str, str]] | None":
         """Draw one row per data set for a user's next iteration.
 
-        Returns None when a consuming data set has run dry, which is the signal
-        for the calling user to stop rather than replay stale data.
+        Returns None if any data set has no row available. In that case, no
+        feeder advances.
         """
+        # Report the first unavailable feeder and draw only on a successful check.
+        if not all(cursor._check_available() for cursor in self.cursors.values()):
+            return None
+
         rows: dict[str, dict[str, str]] = {}
         for name, cursor in self.cursors.items():
             row = cursor.next_row()
