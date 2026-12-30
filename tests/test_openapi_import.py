@@ -25,6 +25,7 @@ from pywrkr.openapi_import import (
     SAFE_METHODS,
     OpenApiImportConfig,
     SpecError,
+    _schema_allows,
     convert_openapi,
     load_spec,
     openapi_to_scenario,
@@ -466,6 +467,82 @@ class TestValueGeneration(unittest.TestCase):
         self.assertEqual(openapi_to_scenario(spec).scenario["steps"][0]["path"], "/x/${user_id}")
 
 
+class _CountedSchema(dict):
+    type_reads = 0
+
+    def get(self, key, default=None):
+        if key == "type":
+            self.type_reads += 1
+        return super().get(key, default)
+
+
+class TestSchemaAllows(unittest.TestCase):
+    def test_reuses_a_shared_negative_result_within_each_call(self):
+        label = _CountedSchema(type="string")
+        spec = {
+            "components": {
+                "schemas": {
+                    "Label": label,
+                    "DisplayLabel": {"$ref": "#/components/schemas/Label"},
+                }
+            }
+        }
+        schema = {
+            "anyOf": [
+                {"$ref": "#/components/schemas/Label"},
+                {"$ref": "#/components/schemas/DisplayLabel"},
+            ]
+        }
+
+        self.assertFalse(_schema_allows(schema, "null", spec))
+        self.assertEqual(label.type_reads, 1)
+        label["nullable"] = True
+        self.assertTrue(_schema_allows(schema, "null", spec))
+
+    def test_compositions_stop_when_the_result_is_known(self):
+        for key, wanted, first, expected in (
+            ("anyOf", "string", {"type": "string"}, True),
+            ("oneOf", "string", {"type": ["string", "null"]}, True),
+            ("allOf", "string", {"type": "string"}, True),
+            ("allOf", "null", {"type": "integer"}, False),
+        ):
+            with self.subTest(key=key, wanted=wanted):
+                unused = _CountedSchema(type="null")
+                self.assertIs(_schema_allows({key: [first, unused]}, wanted, {}), expected)
+                self.assertEqual(unused.type_reads, 0)
+
+    def test_a_shared_result_depends_on_remaining_composition_depth(self):
+        spec = {"components": {"schemas": {"Maybe": {"oneOf": [{"type": "null"}]}}}}
+        shallow = {"$ref": "#/components/schemas/Maybe"}
+        deep = {"anyOf": [shallow]}
+
+        self.assertTrue(_schema_allows({"anyOf": [deep, shallow]}, "null", spec, depth=6))
+        self.assertFalse(_schema_allows({"allOf": [shallow, deep]}, "null", spec, depth=6))
+
+    def test_the_ref_depth_limit_applies_to_each_path_to_a_shared_schema(self):
+        direct = {"$ref": "#/components/schemas/Maybe"}
+        alias = {"$ref": "#/components/schemas/Alias"}
+        spec = {
+            "components": {
+                "schemas": {
+                    "Alias": direct,
+                    "Maybe": {"type": "null"},
+                }
+            }
+        }
+        with patch("pywrkr.openapi_import._MAX_REF_DEPTH", 8):
+            self.assertTrue(_schema_allows({"allOf": [direct, alias]}, "null", spec, depth=5))
+            self.assertFalse(_schema_allows({"allOf": [direct, alias]}, "null", spec, depth=6))
+
+    def test_a_composition_cycle_can_still_use_a_matching_alternative(self):
+        ref = {"$ref": "#/components/schemas/Node"}
+        node = {"anyOf": [ref, {"type": "string"}]}
+        spec = {"components": {"schemas": {"Node": node}}}
+
+        self.assertTrue(_schema_allows(ref, "string", spec))
+        self.assertFalse(_schema_allows(ref, "null", spec))
+
+
 class TestBodyGeneration(unittest.TestCase):
     def body(self, spec=None) -> dict:
         return step_named(steps_of(spec, methods=("GET", "POST")), "createWidget")["body"]
@@ -484,6 +561,17 @@ class TestBodyGeneration(unittest.TestCase):
         media = spec["paths"]["/widgets"]["post"]["requestBody"]["content"]["application/json"]
         media["example"] = {"sku": "OVERRIDE"}
         self.assertEqual(self.body(spec), {"sku": "OVERRIDE"})
+
+    def test_a_string_example_in_a_referenced_composition_is_json_encoded(self):
+        spec = json.loads(json.dumps(WIDGET_SPEC))
+        spec["components"]["schemas"]["Label"] = {"type": "string"}
+        media = spec["paths"]["/widgets"]["post"]["requestBody"]["content"]["application/json"]
+        media.update(
+            schema={"allOf": [{"$ref": "#/components/schemas/Label"}, {"maxLength": 10}]},
+            example="42",
+        )
+
+        self.assertEqual(self.body(spec), '"42"')
 
     def test_a_required_field_with_no_example_becomes_a_placeholder_in_the_body(self):
         spec = json.loads(json.dumps(WIDGET_SPEC))

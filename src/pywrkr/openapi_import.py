@@ -1223,27 +1223,44 @@ def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
     """Whether the schema declares the type *wanted* (``"null"`` also by ``nullable``)."""
-    if depth > 8:
-        return False
-    try:
-        schema = _resolve(schema, spec, depth)
-    except SpecError:
-        return False
-    if not isinstance(schema, dict):
-        return False
-    declared = schema.get("type")
-    if declared == wanted or (isinstance(declared, list) and wanted in declared):
-        return True
-    if wanted == "null" and schema.get("nullable") is True:
-        return True
-    for key in ("allOf", "anyOf", "oneOf"):
-        options = schema.get(key)
-        if isinstance(options, list) and options:
-            allowed = [_schema_allows(option, wanted, spec, depth + 1) for option in options]
-            # Null has to satisfy every part of an allOf.
-            if all(allowed) if key == "allOf" and wanted == "null" else any(allowed):
-                return True
-    return False
+    memo: dict[tuple[int, str, int], bool] = {}
+
+    def allows(node: Any, depth: int) -> bool:
+        if depth > 8:
+            return False
+        try:
+            node = _resolve(node, spec, depth)
+        except SpecError:
+            return False
+        if not isinstance(node, dict):
+            return False
+
+        # Aliases share a result after resolution, provided their composition
+        # depth is the same. Deeper paths have less room to find a match.
+        cache_key = (id(node), wanted, depth)
+        cached = memo.get(cache_key)
+        if cached is not None:
+            return cached
+
+        declared = node.get("type")
+        allowed = (
+            declared == wanted
+            or (isinstance(declared, list) and wanted in declared)
+            or (wanted == "null" and node.get("nullable") is True)
+        )
+        if not allowed:
+            for key in ("allOf", "anyOf", "oneOf"):
+                options = node.get(key)
+                if isinstance(options, list) and options:
+                    # Null has to satisfy every part of an allOf.
+                    combine = all if key == "allOf" and wanted == "null" else any
+                    if combine(allows(option, depth + 1) for option in options):
+                        allowed = True
+                        break
+        memo[cache_key] = allowed
+        return allowed
+
+    return allows(schema, depth)
 
 
 def _body_text(value: Any, operation: Operation, spec: dict) -> Any:
