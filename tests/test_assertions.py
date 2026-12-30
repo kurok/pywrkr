@@ -21,7 +21,9 @@ from pywrkr.assertions import (
     parse_duration,
     parse_step_assertions,
 )
+from pywrkr.config import BenchmarkConfig
 from pywrkr.reporting import build_step_stats, print_step_table
+from pywrkr.workers import needs_body
 
 OK_BODY = json.dumps({"id": 42, "email": "a@b.c", "active": True, "score": 1.5}).encode()
 OK_HEADERS = {"Content-Type": "application/json; charset=utf-8", "X-Trace": "abc123"}
@@ -98,6 +100,19 @@ class TestParseStepAssertions(unittest.TestCase):
         )
         self.assertTrue(header_only.any)
         self.assertFalse(header_only.needs_body)
+
+    def test_empty_body_contains_is_an_assertion_that_needs_the_body(self):
+        rules = parse_step_assertions({"assert_body_contains": ""}, "Step 0")
+        self.assertTrue(rules.needs_body)
+        self.assertTrue(rules.any)
+        self.assertEqual(
+            keys(evaluate_assertions(rules, 200, None, {}, 0.01)),
+            ["AssertBody: '' not found"],
+        )
+
+    def test_empty_body_contains_matches_a_captured_empty_body(self):
+        rules = parse_step_assertions({"assert_body_contains": ""}, "Step 0")
+        self.assertEqual(evaluate_assertions(rules, 200, b"", {}, 0.01), [])
 
     def test_bad_status_type(self):
         with self.assertRaises(ValueError) as ctx:
@@ -412,6 +427,14 @@ class TestScenarioAssertionLoading(unittest.TestCase):
 
     def test_hand_built_step_without_assertions(self):
         self.assertFalse(pywrkr.ScenarioStep(path="/").assertions.any)
+
+    def test_empty_body_contains_survives_public_scenario_loading_and_overrides_no_read_body(self):
+        scenario = self._load({"steps": [{"path": "/", "assert_body_contains": ""}]})
+        step = scenario.steps[0]
+        self.assertTrue(step.assertions.any)
+        self.assertTrue(step.assertions.needs_body)
+        config = BenchmarkConfig(url="http://example.test/", read_body=False)
+        self.assertTrue(needs_body(config, step))
 
 
 # ---------------------------------------------------------------------------
