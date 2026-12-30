@@ -99,11 +99,14 @@ has no TLS for this channel.
 
 Whatever the secret, a worker refuses a configuration when:
 
-- the target, or an OTel or Prometheus endpoint, is not an `http://` or `https://` URL;
+- the target, or a legacy OTel or Prometheus endpoint sent by an older master, has a scheme other
+  than `http://` or `https://`;
 - a scenario `ws:` step is not a `ws(s)://` or `http(s)://` URL, or an HTTP step path could move the
   request to another host;
 - a traffic profile names a file on the worker;
 - the CA bundle cannot be loaded on the worker (when verification is on and the run uses TLS);
+- a TLS run uses request credentials without certificate verification or the
+  `--allow-insecure-credentials` opt-out;
 - the configuration is malformed;
 - `--http2` is requested and the worker lacks the `pywrkr[http2]` extra, or has
   `PYWRKR_DENY_PRIVATE_TARGETS` set.
@@ -163,9 +166,9 @@ is empty in the merged result, and the timeline is built from `rps_timeline`.
 ### Live metrics
 
 With `--export-interval` and `--otel-endpoint` or `--prom-remote-write`, workers send progress to the
-master and the master exports cluster-wide values, tagged `role=master`. A worker that is silent for
-more than three intervals is left out of the current window. Workers export nothing themselves. See
-[observability.md](observability.md).
+master and the master exports cluster-wide values, tagged `role=master`. Exporter URLs and any
+credentials in them stay on the master. A worker that is silent for more than three intervals is
+left out of the current window. See [observability.md](observability.md).
 
 ## Partial runs
 

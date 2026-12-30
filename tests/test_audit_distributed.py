@@ -994,6 +994,34 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn(field_name, reply["error"])
 
+    def test_check_worker_target_refuses_credentials_over_unverified_tls(self):
+        for credentials in (
+            {"headers": {"Authorization": "Bearer test-token"}},
+            {"basic_auth": "user:test-password"},
+            {"cookies": ["session=test-cookie"]},
+        ):
+            with self.subTest(credential_type=next(iter(credentials))):
+                config = pywrkr.BenchmarkConfig(
+                    url="https://127.0.0.1:8443/",
+                    ssl_config=pywrkr.SSLConfig(verify=False, allow_insecure_credentials=False),
+                    **credentials,
+                )
+                with self.assertRaises(pywrkr.InsecureCredentialsError):
+                    check_worker_target(config)
+
+    def test_check_worker_target_accepts_verified_tls_or_explicit_opt_out(self):
+        for ssl_config in (
+            pywrkr.SSLConfig(verify=True, allow_insecure_credentials=False),
+            pywrkr.SSLConfig(verify=False, allow_insecure_credentials=True),
+        ):
+            with self.subTest(ssl_config=ssl_config):
+                config = pywrkr.BenchmarkConfig(
+                    url="https://127.0.0.1:8443/",
+                    headers={"Authorization": "Bearer test-token"},
+                    ssl_config=ssl_config,
+                )
+                check_worker_target(config)
+
     async def test_malformed_config_returns_1_with_an_error_reply(self):
         for bad in ({}, {"url": "http://127.0.0.1:1/", "body": "not base64!"}, {"url": None}):
             with self.subTest(config=bad):

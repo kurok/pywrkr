@@ -52,6 +52,24 @@ class TestConfigSerialization(unittest.TestCase):
         self.assertEqual(restored.connections, config.connections)
         self.assertEqual(restored.method, config.method)
 
+    def test_serialize_config_omits_exporter_endpoints(self):
+        otel = "https://user:otel-password@otel.example.invalid/v1/metrics"
+        prom = "https://user:prom-password@prom.example.invalid/api/v1/write"
+        config = BenchmarkConfig(
+            url="http://localhost/",
+            otel_endpoint=otel,
+            prom_remote_write=prom,
+            export_interval=2.5,
+        )
+
+        data = _serialize_config(config)
+
+        self.assertNotIn("otel_endpoint", data)
+        self.assertNotIn("prom_remote_write", data)
+        self.assertEqual(data["export_interval"], 2.5)
+        self.assertEqual(config.otel_endpoint, otel)
+        self.assertEqual(config.prom_remote_write, prom)
+
     def test_config_with_body(self):
         config = BenchmarkConfig(url="http://localhost/", body=b'{"key": "value"}', method="POST")
         data = _serialize_config(config)

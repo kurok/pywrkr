@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from pywrkr.assertions import StepAssertions, parse_step_assertions
-from pywrkr.backends import HTTP2_INSTALL_HINT, check_ca_bundle, http2_available
+from pywrkr.backends import (
+    HTTP2_INSTALL_HINT,
+    check_ca_bundle,
+    check_credentials_over_tls,
+    http2_available,
+)
 from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
     DEFAULT_CONNECTIONS,
@@ -310,12 +315,13 @@ def check_worker_target(config: BenchmarkConfig) -> None:
       worker actually connects to -- must equal ``ws``, as the scenario
       loader requires. A value that starts with ``${`` is only known once
       rendered, so its scheme and host are checked when the step runs (#533).
-    * ``otel_endpoint`` and ``prom_remote_write``, when set, must be http(s).
+    * ``otel_endpoint`` and ``prom_remote_write``, if sent by an older master, must be http(s).
 
     * An HTTP step path must start with ``/``, ``?`` or ``#`` when it is
       literal, so a step cannot move a request to another host (#493).
 
     * The method, headers, and cookies must be ones that HTTP can send.
+    * Credentials require certificate verification for TLS unless explicitly opted out.
 
     A link-local or instance-metadata host in any of these is allowed but
     logged: the master chose it, not this host. The host itself is not
@@ -328,7 +334,9 @@ def check_worker_target(config: BenchmarkConfig) -> None:
     Raises:
         ValueError: A URL in *config* is one the worker will not contact, or
             (``CABundleError``) the CA bundle for a verified TLS target or
-            scenario step cannot be loaded on this node.
+            scenario step cannot be loaded on this node, or
+            (``InsecureCredentialsError``) the run would send credentials over
+            unverified TLS without an opt-out.
     """
     validate_target_url(config.url, context=" from master")
     if config.basic_auth is not None:
@@ -362,6 +370,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
         if endpoint:
             check_url_scheme(endpoint, f" in {name} from master")
             _warn_if_link_local(endpoint, name)
+    check_credentials_over_tls(config, [config.url])
 
 
 def _serialize_ssl_config(ssl_cfg: SSLConfig) -> dict:
@@ -707,8 +716,7 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
         # Previously missing fields:
         "ssl_config": _serialize_ssl_config(config.ssl_config),
         "tags": dict(config.tags),
-        "otel_endpoint": config.otel_endpoint,
-        "prom_remote_write": config.prom_remote_write,
+        # Exporter URLs stay on the master because they can contain credentials.
         "export_interval": config.export_interval,
         "thresholds": [_serialize_threshold(t) for t in config.thresholds],
         # Carried for a faithful round-trip; a worker never acts on them, because

@@ -551,8 +551,8 @@ class TestDistributedSerialization(unittest.TestCase):
         self.assertTrue(d.ssl_config.verify)
         self.assertEqual(d.ssl_config.ca_bundle, "/path/ca.pem")
         self.assertEqual(d.tags, {"env": "prod", "region": "us-east"})
-        self.assertEqual(d.otel_endpoint, "http://otel:4318")
-        self.assertEqual(d.prom_remote_write, "http://prom:9090/write")
+        self.assertIsNone(d.otel_endpoint)
+        self.assertIsNone(d.prom_remote_write)
         self.assertEqual(len(d.thresholds), 1)
         self.assertEqual(d.thresholds[0].metric, "p95")
         self.assertEqual(d.thresholds[0].operator, "<")
@@ -576,7 +576,7 @@ class TestDistributedSerialization(unittest.TestCase):
         self.assertTrue(d.live_dashboard)
 
     def test_config_round_trip_field_completeness(self):
-        """Ensure _serialize_config covers every BenchmarkConfig field.
+        """Ensure _serialize_config covers every field that travels to workers.
 
         If a new field is added to BenchmarkConfig but not to
         _serialize_config/_deserialize_config, this test will fail —
@@ -595,7 +595,15 @@ class TestDistributedSerialization(unittest.TestCase):
         #   unaffected. See TestWebSocketNotDistributed.
         # - rate_nodes: set by the master on its own report config from the
         #   number of workers that reported; a worker judges only itself
-        EXCLUDED = {"_quiet", "traffic_profile", "websocket", "rate_nodes"}
+        # - otel_endpoint and prom_remote_write: exporter URLs stay on the master
+        EXCLUDED = {
+            "_quiet",
+            "traffic_profile",
+            "websocket",
+            "rate_nodes",
+            "otel_endpoint",
+            "prom_remote_write",
+        }
 
         config_fields = {f.name for f in fields(BenchmarkConfig)} - EXCLUDED
         serialized_keys = set(_serialize_config(BenchmarkConfig(url="http://localhost/")).keys())
