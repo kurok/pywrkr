@@ -215,8 +215,21 @@ async def finish_run(
 
     if nothing_worked is None:
         nothing_worked = all_requests_failed(stats)
-    if failure is None and not outputs_ok:
-        failure = "an output file could not be written"
+
+    # The report and the JSON use the same assessment. A missed floor also
+    # blocks a baseline save: the requested load was never applied.
+    rate = rate_verdict(
+        config,
+        stats.total_requests,
+        duration,
+        interrupted=interrupted,
+        send_span=stats.rate_span,
+    )
+    if failure is None:
+        if not outputs_ok:
+            failure = "an output file could not be written"
+        elif rate is not None and rate.floor_failed:
+            failure = "the achieved rate was below the --fail-on-rate floor"
     codes.append(
         run_baseline_gate(
             stats,
@@ -246,16 +259,6 @@ async def finish_run(
             logger.warning("%s", nothing_worked_text)
         codes.append(EXIT_FAILED)
 
-    # --fail-on-rate: the run carried less load than asked for, so the numbers
-    # describe a load that was never applied. The assessment is shared with the
-    # report and the JSON, so the number that fails the run is the one on screen.
-    rate = rate_verdict(
-        config,
-        stats.total_requests,
-        duration,
-        interrupted=interrupted,
-        send_span=stats.rate_span,
-    )
     if rate is not None and rate.floor_failed:
         logger.error(
             "Achieved %.2f rps of the %.2f %starget, below the --fail-on-rate %s%% floor.",
@@ -264,10 +267,8 @@ async def finish_run(
             "average " if rate.target_rps != config.rate else "",
             f"{rate.fail_on_rate:g}",
         )
-        codes.append(EXIT_FAILED)
 
-    # *failure* covers an output file that print_results could not write. A
-    # crashed worker means load was silently dropped.
+    # A crashed worker means load was silently dropped.
     if failure is not None or stats.crashed_workers:
         codes.append(EXIT_FAILED)
     # The weakest signal: it only decides the exit code of an otherwise clean run.

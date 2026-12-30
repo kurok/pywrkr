@@ -38,9 +38,11 @@ from pywrkr.exit_codes import EXIT_FAILED, EXIT_REGRESSION, combine_exit_codes
 from pywrkr.markdown import code_span
 from pywrkr.multi_types import HTTP_METHODS, MultiUrlResult, UrlEntry
 from pywrkr.reporting import (
+    _endpoint_duration,
     build_multi_url_json,
     check_baseline_paths,
     failed_run_reason,
+    rate_verdict,
     write_baseline,
 )
 from pywrkr.terminal import safe_text
@@ -357,8 +359,8 @@ def _save_skip_reason(
 ) -> "str | None":
     """Why this run must not replace a baseline file, or ``None`` when it may.
 
-    Judged on the runs' own codes, before the gate adds its own: a regression
-    (3) or a threshold breach (2) still has complete numbers worth saving.
+    Judged before the comparison gate adds its own codes. A threshold breach
+    (2) can mask a rate floor miss, so also check each endpoint's rate verdict.
     """
     if interrupted or any(r.interrupted for r in results):
         return "the run was interrupted"
@@ -367,6 +369,15 @@ def _save_skip_reason(
     for index, r in enumerate(results, 1):
         if failed_run_reason(r.stats) is not None or r.exit_code == EXIT_FAILED:
             return f"endpoint #{index} failed"
+        if r.config is not None:
+            rate = rate_verdict(
+                r.config,
+                r.stats.total_requests,
+                _endpoint_duration(r),
+                send_span=r.stats.rate_span,
+            )
+            if rate is not None and rate.floor_failed:
+                return f"endpoint #{index} missed the --fail-on-rate floor"
     return None
 
 

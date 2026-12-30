@@ -37,6 +37,7 @@ from pywrkr.multi_baseline import (
 )
 from pywrkr.multi_url import MultiUrlResult, UrlEntry, run_multi_url
 from pywrkr.reporting import OutputWriteError, build_multi_url_json, parse_threshold
+from pywrkr.run_lifecycle import finish_run
 from tests.helpers import cli, finish_cli, spawn_cli
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -515,6 +516,54 @@ def _result(url: str, requests: int = 10, errors: int = 0, exit_code: int = 0) -
     return MultiUrlResult(
         url=url, method="GET", stats=stats, duration=1.0, exit_code=exit_code, measured_duration=1.0
     )
+
+
+@pytest.mark.parametrize("floor", [90, None], ids=["floor-miss", "advisory-shortfall"])
+def test_combined_baseline_checks_rate_floor_despite_threshold_breach(floor, tmp_path, capsys):
+    entries = [UrlEntry("http://h/a"), UrlEntry("http://h/b")]
+    baseline, report = tmp_path / "baseline.json", tmp_path / "report.json"
+    baseline.write_bytes(b"prior baseline")
+    config = BenchmarkConfig(
+        url=entries[0].url,
+        duration=None,
+        num_requests=10,
+        rate=100,
+        fail_on_rate=floor,
+        thresholds=[parse_threshold("p95 < 0ms")],
+        save_baseline=str(baseline),
+        json_output=str(report),
+    )
+
+    async def run_fixture(config, *, interrupt, on_complete):
+        stats = _result(config.url).stats
+        stats.rate_span = 0.1 if config.url == entries[0].url else 1.0
+        code = await finish_run(
+            stats,
+            1.2,
+            config.connections,
+            config,
+            start_time=0.0,
+            started_at=None,
+            interrupted=interrupt.interrupted.is_set(),
+        )
+        on_complete(stats, 1.2, config.connections)
+        return stats, code
+
+    with patch("pywrkr.multi_url.run_benchmark", run_fixture):
+        results = asyncio.run(run_multi_url(entries, config))
+
+    assert [result.exit_code for result in results] == [2, 2]
+    document = json.loads(report.read_text())
+    assert document["exit_code"] == 2
+    rates = [endpoint["rate_verdict"] for endpoint in document["endpoints"]]
+    assert [rate["passed"] for rate in rates] == [True, False]
+    assert [rate["floor_failed"] for rate in rates] == [False, floor is not None]
+    if floor is None:
+        assert json.loads(baseline.read_text()) == document
+    else:
+        assert baseline.read_bytes() == b"prior baseline"
+        err = capsys.readouterr().err
+        assert f"Baseline not saved to {baseline}:" in err and "endpoint #2" in err
 
 
 def test_unwritable_baseline_exits_1(tmp_path: Path) -> None:
