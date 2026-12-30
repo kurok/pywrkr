@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from pywrkr import reporting
 from pywrkr.config import (
     BenchmarkConfig,
+    check_cookie,
     check_header,
     check_method,
     check_url_chars,
@@ -85,11 +86,11 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
 
 
 def check_request_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:
-    """Refuse a method or a header that would make every request fail.
+    """Refuse an invalid method, header, or static cookie.
 
     Raises:
-        ValueError: The method or a header name is not an HTTP token, or the
-            headers are not a mapping of strings without CR, LF and NUL.
+        ValueError: The method, header mapping or list of cookie strings has
+            an invalid type or contains malformed request data.
     """
     check_method(config.method, names.get("method", "method"))
     option = names.get("headers", "headers")
@@ -99,6 +100,11 @@ def check_request_options(config: BenchmarkConfig, names: Mapping[str, str] = _F
         if not isinstance(name, str) or not isinstance(value, str):
             raise ValueError(f"{option}: names and values must be strings")
         check_header(name, value, option)
+    option = names.get("cookies", "cookies")
+    if not isinstance(config.cookies, list):
+        raise ValueError(f"{option} must be a list of strings")
+    for cookie in config.cookies:
+        check_cookie(cookie, option)
 
 
 def check_rate_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:

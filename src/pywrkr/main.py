@@ -72,6 +72,7 @@ from pywrkr.config import (
     Threshold,
     WebSocketConfig,
     check_basic_auth,
+    check_cookie,
     check_header,
     check_verbosity,
     load_scenario,
@@ -165,16 +166,6 @@ def _header_check(s: str) -> tuple[str, str]:
     return name, value
 
 
-def _check_cookie(value: str, where: str) -> None:
-    """Refuse a cookie with CR, LF or NUL (header injection), whatever its source.
-
-    Raises:
-        ValueError: naming *where* the value came from, never the value.
-    """
-    if any(c in value for c in "\r\n\0"):
-        raise ValueError(f"{where}: a cookie {_CTRL_MESSAGE}")
-
-
 def _split_credential_lines(text: str, where: str) -> list[tuple[int, str]]:
     """Split *text* into (line number, line) pairs for a credential source.
 
@@ -266,7 +257,7 @@ def _cookie_arg(s: str) -> list[str]:
     """``-C`` converter: ``name=value``, or ``@FILE`` with one such line each."""
     if not s.startswith("@") or "=" in s:
         try:
-            _check_cookie(s, _FLAG_COOKIE)
+            check_cookie(s, _FLAG_COOKIE)
         except ValueError as e:
             raise argparse.ArgumentTypeError(str(e)) from None
         return [s]
@@ -274,7 +265,7 @@ def _cookie_arg(s: str) -> list[str]:
     cookies = []
     for number, line in _read_credential_lines(path, _FLAG_COOKIE):
         try:
-            _check_cookie(line, f"{_FLAG_COOKIE}: {path} line {number}")
+            check_cookie(line, f"{_FLAG_COOKIE}: {path} line {number}")
         except ValueError as e:
             raise argparse.ArgumentTypeError(str(e)) from None
         cookies.append(line)
@@ -1889,7 +1880,7 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
     cookie = os.environ.get("PYWRKR_COOKIE", "")
     if cookie.strip() and not args.cookies:
         try:
-            _check_cookie(cookie, "PYWRKR_COOKIE")
+            check_cookie(cookie, "PYWRKR_COOKIE")
         except ValueError as e:
             parser.error(str(e))
         args.cookies = [cookie]
@@ -2035,6 +2026,7 @@ def _validate_url_and_mode(
 _FLAGS = {
     "method": "--method (-m)",
     "headers": "--header (-H)",
+    "cookies": _FLAG_COOKIE,
     "connections": "--connections (-c)",
     "threads": "--threads (-t)",
     "users": "--users (-u)",
@@ -2162,6 +2154,7 @@ def _validate_load_params(
         url="",
         method=args.method,
         headers=dict(args.headers),
+        cookies=args.cookies,
         connections=args.connections,
         threads=args.threads,
         duration=duration,
