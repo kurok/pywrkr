@@ -15,6 +15,7 @@ import pywrkr
 from pywrkr.config import parse_extract_spec, parse_scenario
 from pywrkr.templating import (
     ExtractError,
+    HeaderInjectionError,
     TemplateError,
     apply_extractors,
     compile_extractor,
@@ -539,6 +540,25 @@ class TestRenderStep(unittest.TestCase):
         step = pywrkr.ScenarioStep(path="/${missing}")
         path, _, _ = _render_step(step, {}, {}, True)
         self.assertEqual(path, "/${missing}")
+
+    def test_render_step_rejects_invalid_templated_header_names(self):
+        for rendered_name in ("", "Bad Name", "Bad:Name", "Bad\tName"):
+            with self.subTest(rendered_name=rendered_name):
+                step = pywrkr.ScenarioStep(path="/", headers={"${name}": "1"})
+                with self.assertRaises(HeaderInjectionError) as ctx:
+                    _render_step(step, {}, {"name": rendered_name}, False)
+                self.assertEqual(ctx.exception.header, rendered_name)
+                self.assertEqual(ctx.exception.template, "${name}")
+                if rendered_name:
+                    self.assertNotIn(rendered_name, str(ctx.exception))
+
+    def test_render_step_accepts_rfc_9110_tchar_header_names(self):
+        name = "!#$%&'*+-.^_`|~09AZaz"
+        step = pywrkr.ScenarioStep(path="/", headers={"X-${name}": "1"})
+
+        _, headers, _ = _render_step(step, {}, {"name": name}, False)
+
+        self.assertEqual(headers, {f"X-{name}": "1"})
 
 
 # ---------------------------------------------------------------------------
