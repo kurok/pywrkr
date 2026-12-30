@@ -235,10 +235,9 @@ def _load_csv_rows(text: str, source: str) -> list[dict[str, str]]:
 def _rows_from_records(
     records: "Iterator[tuple[int, list[str]]]", source: str
 ) -> list[dict[str, str]]:
-    try:
-        _, header = next(records)
-    except StopIteration:
-        raise ValueError(f"{source}: file is empty; a CSV data file needs a header row") from None
+    header = next((values for _, values in records if values), None)
+    if header is None:
+        raise ValueError(f"{source}: file is empty; a CSV data file needs a header row")
 
     header = [name.strip() for name in header]
     if not any(header):
