@@ -394,8 +394,11 @@ def test_api_ready_made_config_explicit_ssl_is_used_as_given(server, monkeypatch
         basic_auth="u:p",
         ssl_config=SSLConfig(verify=False, allow_insecure_credentials=False, ca_bundle=None),
     )
-    # Equal to the default, so env still applies (documented rule); a distinct
-    # explicit setting is kept.
+    # The environment must not opt an explicit SSLConfig into sending credentials.
+    with pytest.raises(pywrkr.InsecureCredentialsError):
+        pywrkr.run(config)
+    assert server.seen == []
+
     explicit = BenchmarkConfig(
         url=server.url,
         num_requests=1,
@@ -404,4 +407,4 @@ def test_api_ready_made_config_explicit_ssl_is_used_as_given(server, monkeypatch
         ssl_config=SSLConfig(verify=True, ca_bundle=str(server.ca)),
     )
     assert pywrkr.run(explicit).total_errors == 0
-    assert pywrkr.run(config).total_errors == 0
+    assert len(server.seen) == 1
