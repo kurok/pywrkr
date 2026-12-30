@@ -299,7 +299,9 @@ async def _count_send_failure(
         counted = await _drain_buffered(ws, stats, ws_stats) < 0
     else:
         done, _ = await asyncio.wait({reader}, timeout=timeout)
-        counted = bool(done) and reader.result()
+        counted = (
+            bool(done) and not reader.cancelled() and reader.exception() is None and reader.result()
+        )
     if not counted:
         ws_stats.connections_dropped += 1
         stats.errors += 1
@@ -520,12 +522,14 @@ async def _run_one_connection(
     # reader is never cancelled.
     reader: "asyncio.Task[bool] | None" = None
     shutdown = asyncio.Event()
+    send_counted = asyncio.Event()
+    propagate_reader_error = False
     send_error: "Exception | None" = None
     try:
         if ws_config.expect_reply:
             send_error = await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
         else:
-            reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown))
+            reader = asyncio.create_task(_receive_loop(ws, stats, ws_stats, shutdown, send_counted))
             if ws_config.messages:
                 send_error = await _send_loop(ws, ws_config, stats, ws_stats, stop, run_start)
             else:
@@ -539,17 +543,28 @@ async def _run_one_connection(
             await _count_send_failure(
                 ws, send_error, reader, stats, ws_stats, ws_config.close_timeout
             )
+            send_counted.set()
+        else:
+            # Never replace a send failure or a cancellation with a reader error.
+            propagate_reader_error = True
     finally:
         shutdown.set()
+        close_finished = False
         try:
             await _close_socket(ws, ws_stats, ws_config.close_timeout)
-            await _drain_reader(reader, ws_config.close_timeout)
+            close_finished = True
+            await _drain_reader(
+                reader, ws_config.close_timeout, propagate_error=propagate_reader_error
+            )
         except asyncio.CancelledError:
-            # A second signal: the close frame is sent, its answer is not awaited.
-            ws_stats.close_unacked += 1
+            # Cancellation during drain leaves the close result intact.
+            if not close_finished:
+                ws_stats.close_unacked += 1
             if reader is not None:
                 reader.cancel()
                 await asyncio.wait({reader})
+                if not reader.cancelled():
+                    reader.exception()
             raise
         finally:
             fleet.closed()
@@ -572,16 +587,22 @@ async def _first_of(waiter, task: "asyncio.Task") -> None:
             await asyncio.wait({pending_waiter})
 
 
-async def _drain_reader(reader: "asyncio.Task | None", timeout: float) -> None:
-    """Await a reader task that a socket close should have already ended."""
+async def _drain_reader(
+    reader: "asyncio.Task | None", timeout: float, *, propagate_error: bool = True
+) -> None:
+    """Join the reader after close, keeping caller and reader cancellation distinct."""
     if reader is None:
         return
-    try:
-        await asyncio.wait_for(reader, timeout=timeout)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
+    done, _ = await asyncio.wait({reader}, timeout=timeout)
+    if not done:
         reader.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            _ = await reader
+        await asyncio.wait({reader})
+    if not reader.cancelled():
+        if propagate_error:
+            reader.result()
+        else:
+            # The reader may have failed after the send was already counted.
+            reader.exception()
 
 
 async def _send_loop(
@@ -648,6 +669,7 @@ async def _receive_loop(
     stats: WorkerStats,
     ws_stats: WsStats,
     shutdown: "asyncio.Event | None" = None,
+    send_counted: "asyncio.Event | None" = None,
 ) -> bool:
     """Read until the socket ends, counting everything that arrives.
 
@@ -663,8 +685,12 @@ async def _receive_loop(
     while True:
         msg = await ws.receive()
         expected = shutdown is not None and shutdown.is_set()
-        if not _account_message(msg, stats, ws_stats, expected_close=expected):
-            return msg.type is aiohttp.WSMsgType.ERROR or not expected
+        # An ERROR frame can arrive during close, after the send timeout.
+        counted = send_counted is not None and send_counted.is_set()
+        if not _account_message(
+            msg, stats, ws_stats, expected_close=expected, already_counted=counted
+        ):
+            return not counted and (msg.type is aiohttp.WSMsgType.ERROR or not expected)
 
 
 async def run_websocket_benchmark(
@@ -975,8 +1001,10 @@ async def execute_ws_step(
         return outcome
     finally:
         shutdown.set()
+        close_finished = False
         try:
             await _close_socket(ws, ws_stats, DEFAULT_WS_CLOSE_TIMEOUT)
+            close_finished = True
             await _drain_reader(reader, DEFAULT_WS_CLOSE_TIMEOUT)
         except asyncio.CancelledError:
             if reader is not None:
@@ -991,9 +1019,9 @@ async def execute_ws_step(
                     reader.exception()
             if outcome is None:
                 raise
-            # The stop grace ran out on a peer that does not answer the close.
             # The step itself was over, so its result must not be lost.
-            ws_stats.close_unacked += 1
+            if not close_finished:
+                ws_stats.close_unacked += 1
             outcome.cancelled = True
 
 
