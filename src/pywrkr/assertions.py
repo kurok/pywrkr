@@ -155,7 +155,7 @@ class StepAssertions:
     @property
     def needs_body(self) -> bool:
         """True when a rule has to look at the response body."""
-        return bool(self.body_contains or self.body_regex or self.json_rules)
+        return bool(self.body_contains is not None or self.body_regex or self.json_rules)
 
     @property
     def any(self) -> bool:
