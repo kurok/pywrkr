@@ -17,7 +17,7 @@ import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Coroutine, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
@@ -1869,6 +1869,30 @@ async def _await_workers(
     return [_task_outcome(task) for task in tasks]
 
 
+async def _finish_cleanup(
+    cleanup: Coroutine[object, object, None], *, rollback: bool = False
+) -> None:
+    """Finish cleanup despite repeated cancellations, preserving the first failure."""
+    task = asyncio.create_task(cleanup)
+    cancelled = None
+    while not task.done():
+        try:
+            # Cancelling wait() leaves the child running. Keep a strong reference
+            # and join it before returning control to the caller.
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    try:
+        task.result()
+    except (Exception, asyncio.CancelledError) as exc:
+        if not rollback and cancelled is None:
+            raise
+        # A transport exception can contain private connection details.
+        logger.warning("Run cleanup failed (%s)", type(exc).__name__)
+    if not rollback and cancelled is not None:
+        raise cancelled
+
+
 async def _abort_run(
     tasks: list[asyncio.Task],
     stop_event: asyncio.Event,
@@ -1887,12 +1911,16 @@ async def _abort_run(
     for task in owned:
         if not task.done():
             task.cancel()
-    try:
-        await asyncio.gather(*owned, return_exceptions=True)
-        if streaming is not None:
-            await streaming.abort()
-    finally:
-        await backend.aclose()
+
+    async def reap() -> None:
+        try:
+            await asyncio.gather(*owned, return_exceptions=True)
+            if streaming is not None:
+                await streaming.abort()
+        finally:
+            await backend.aclose()
+
+    await _finish_cleanup(reap(), rollback=True)
 
 
 async def _finalize_run(
@@ -1967,14 +1995,15 @@ async def _finalize_run(
 
     streaming_errors: list[dict[str, str]] = []
     try:
-        await backend.aclose()
+        await _finish_cleanup(backend.aclose())
         if streaming is not None:
             # Emit a final snapshot even for a run cut short by SIGINT.
             await streaming.aclose()
-    finally:
+    except BaseException:
         # Cancellation can skip or interrupt the final drain.
         if streaming is not None:
-            await streaming.abort()
+            await _finish_cleanup(streaming.abort(), rollback=True)
+        raise
     if streaming is not None:
         # Closed, so the counts are final. A push that failed mid-run is a
         # failed export even if the closing push got through.

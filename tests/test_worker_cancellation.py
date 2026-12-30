@@ -46,9 +46,12 @@ class TestWorkerCancellation(unittest.IsolatedAsyncioTestCase):
             export_interval=60,
         )
         self.enterContext(patch("pywrkr.workers.create_backend", return_value=backend))
-        return asyncio.create_task(
+        task = asyncio.create_task(
             run(config, on_snapshot=on_snapshot, install_signal_handlers=False)
         )
+        # The runner may wait for a separate cleanup task during backend close.
+        backend.before_run.add(task)
+        return task
 
     async def test_run_benchmark_cancellation_cancels_in_flight_workers(self):
         for run in (run_benchmark, run_user_simulation):
@@ -64,12 +67,23 @@ class TestWorkerCancellation(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_during_backend_close_aborts_exporter(self):
         closing = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
 
         class SlowClose(_BlockedBackend):
             async def aclose(self):
+                calls.append("started")
                 closing.set()
-                await asyncio.Event().wait()
+                await release.wait()
+                calls.append("finished")
 
+        real_abort = StreamingExporter.abort
+
+        async def abort(exporter):
+            calls.append("abort")
+            await real_abort(exporter)
+
+        self.enterContext(patch.object(StreamingExporter, "abort", abort))
         backend = SlowClose()
         task = self._start_run(run_benchmark, backend, on_snapshot=lambda snapshot: None)
         async with asyncio.timeout(2):
@@ -79,18 +93,63 @@ class TestWorkerCancellation(unittest.IsolatedAsyncioTestCase):
                 worker.cancel()
             await closing.wait()
             task.cancel()
+            # Deliver cancellation before allowing close to finish. Shielding
+            # without joining the close task would let abort run first.
+            asyncio.get_running_loop().call_soon(release.set)
             with self.assertRaises(asyncio.CancelledError):
                 await task
+        self.assertEqual(calls, ["started", "finished", "abort"])
         self.assertEqual(asyncio.all_tasks() - backend.before_run, set())
+
+    async def test_repeated_cancellation_waits_for_workers_and_aborts_exporter(self):
+        exiting = asyncio.Event()
+        release = asyncio.Event()
+        exited = set()
+
+        class SlowSessions(_BlockedBackend):
+            @asynccontextmanager
+            async def create_session(self, stats, isolate_cookies=True):
+                try:
+                    yield self
+                finally:
+                    exiting.set()
+                    await release.wait()
+                    exited.add(asyncio.current_task())
+
+        backend = SlowSessions()
+        task = self._start_run(run_benchmark, backend, on_snapshot=lambda snapshot: None)
+        async with asyncio.timeout(2):
+            await backend.in_send.wait()
+            task.cancel("first")
+            await exiting.wait()
+            task.cancel("second")
+            release.set()
+            with self.assertRaises(asyncio.CancelledError) as caught:
+                await task
+        self.assertEqual(caught.exception.args, ("first",))
+        self.assertEqual(exited, backend.workers)
+        self.assertEqual(backend.pending_at_close, [set()])
+        self.assertEqual(asyncio.all_tasks() - backend.before_run, set())
+
+    async def test_cleanup_failure_preserves_exporter_start_error_or_cancellation(self):
+        class BrokenClose(_BlockedBackend):
+            async def aclose(self):
+                await super().aclose()
+                raise OSError("private connection details")
+
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), self.assertLogs("pywrkr.workers", "WARNING") as logs:
+                await self._check_start_failure(run_benchmark, cancel, BrokenClose())
+                self.assertIn("OSError", " ".join(logs.output))
+                self.assertNotIn("private connection details", " ".join(logs.output))
 
     async def test_run_benchmark_streaming_start_failure_cleans_up(self):
         for run in (run_benchmark, run_user_simulation):
             for cancel in (False, True):
                 with self.subTest(run=run.__name__, cancel=cancel):
-                    await self._check_start_failure(run, cancel)
+                    await self._check_start_failure(run, cancel, _BlockedBackend())
 
-    async def _check_start_failure(self, run, cancel):
-        backend = _BlockedBackend()
+    async def _check_start_failure(self, run, cancel, backend):
         started = asyncio.Event()
         failure = RuntimeError("exporter startup failed")
         real_start = StreamingExporter.start
