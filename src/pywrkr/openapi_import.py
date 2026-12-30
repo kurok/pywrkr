@@ -1048,7 +1048,7 @@ _UNTEMPLATED_AUTH = (
     "`{name}`: its scheme or key name contains '${{', which pywrkr would run as a template, "
     "so no header was generated. Add the credentials by hand."
 )
-_INVALID_AUTH_TOKEN = (
+_INVALID_AUTH_NOTE = (
     "`{name}`: the {field} must be an HTTP token, so no header was generated. "
     "Add the credentials by hand."
 )
@@ -1132,7 +1132,7 @@ def _scheme_header(
         if isinstance(style, str) and "${" in style:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
         if not _is_http_token(style):
-            return {}, _INVALID_AUTH_TOKEN.format(name=name, field="HTTP scheme")
+            return {}, _INVALID_AUTH_NOTE.format(name=name, field="HTTP scheme")
         style = style.lower()
         label = style.title()
         what = f"`{name}` is HTTP {style}"
@@ -1148,7 +1148,7 @@ def _scheme_header(
         if "${" in key:
             return {}, _UNTEMPLATED_AUTH.format(name=name)
         if location == "header" and not _is_http_token(raw_key):
-            return {}, _INVALID_AUTH_TOKEN.format(name=name, field="apiKey header name")
+            return {}, _INVALID_AUTH_NOTE.format(name=name, field="apiKey header name")
         what = f"`{name}` is an apiKey in the {location} named `{key}`"
         if location in ("header", "cookie") and not in_scenario:
             option = "-C" if location == "cookie" else "-H"
