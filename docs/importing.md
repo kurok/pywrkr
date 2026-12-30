@@ -67,7 +67,10 @@ Headers:
   `connection`, `content-length`, `host`, `origin`, `referer`, `sec-ch-ua`, `sec-ch-ua-mobile`,
   `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
   `upgrade-insecure-requests`, `user-agent`. Dropped names are listed in a warning.
-- Several recorded `Cookie` fields are joined with `; `.
+- Repeated `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `If-Match`, and
+  `If-None-Match` fields are joined with a comma and space in recorded order. Repeated `Cookie`
+  fields are joined with a semicolon and space. These fields use the casing of the first recorded name.
+  For other headers, the last value for each exact spelling is kept.
 - HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`), which browsers record, are
   always dropped, also with `--keep-header`. A server refuses a request that carries them.
 
