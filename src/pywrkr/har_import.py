@@ -41,6 +41,20 @@ logger = logging.getLogger(__name__)
 _HTTP_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
+# RFC 9110 sections 5.2, 12.5 and 13.1 define comma-separated field lines
+# for these request headers. Combine only fields with known list syntax.
+_COMMA_LIST_REQUEST_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-charset",
+        "accept-encoding",
+        "accept-language",
+        "if-match",
+        "if-none-match",
+    }
+)
+
+
 @dataclass
 class HarEntry:
     """A single request extracted from a HAR file."""
@@ -267,6 +281,7 @@ def parse_har(path: str) -> list[HarEntry]:
         # {"name", "value"} objects; guard against exporters that emit a dict
         # (iterating a dict yields keys, which have no .get) or other shapes.
         headers: dict[str, str] = {}
+        combined: dict[str, tuple[str, list[str]]] = {}
         raw_headers = request.get("headers", [])
         if isinstance(raw_headers, list):
             for h in raw_headers:
@@ -277,20 +292,21 @@ def parse_har(path: str) -> list[HarEntry]:
                 # An HTTP/2 recording also lists the pseudo-headers (:authority,
                 # :method, :path, :scheme). They are not header fields (RFC 9113
                 # section 8.3), and a server refuses a request that carries them.
-                if name and not name.startswith(":"):
-                    # Preserve the recorded header name casing so
-                    # --preserve-headers emits the original-cased names.
-                    if name.lower() == "cookie":
-                        # HTTP/2 clients may send several cookie fields
-                        # (RFC 9113 section 8.2.3), and a HAR may spell the
-                        # name Cookie or cookie. One header is sent, so join
-                        # them under the first spelling instead of keeping
-                        # only the last.
-                        first = next((k for k in headers if k.lower() == "cookie"), None)
-                        if first is not None:
-                            headers[first] = f"{headers[first]}; {value}"
-                            continue
+                if not name or name.startswith(":"):
+                    continue
+                field_name = name.lower()
+                if field_name == "cookie" or field_name in _COMMA_LIST_REQUEST_HEADERS:
+                    if field_name not in combined:
+                        # Keep the first spelling and position in the output.
+                        headers[name] = value
+                        combined[field_name] = (name, [])
+                    combined[field_name][1].append(value)
+                else:
                     headers[name] = value
+        for field_name, (name, values) in combined.items():
+            # RFC 9113 section 8.2.3 uses a semicolon for split Cookie fields.
+            separator = "; " if field_name == "cookie" else ", "
+            headers[name] = separator.join(values)
 
         # Extract body. The HAR spec allows postData.text to be a plain string
         # or, when postData.encoding == "base64", a base64-encoded payload.
