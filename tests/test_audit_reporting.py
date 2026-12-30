@@ -71,6 +71,14 @@ class TestRep1PrometheusLabelEscaping(unittest.TestCase):
         self.assertIn('good="ok"', body)
         self.assertNotIn("injected", body)
 
+    def test_trailing_newline_label_name_dropped(self):
+        body = self._capture_body({"env\n": "injected", "good": "ok"})
+        non_comment = [line for line in body.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(len(non_comment), len(_EXPORT_METRICS))
+        self.assertIn('good="ok"', body)
+        self.assertNotIn('env\n=', body)
+        self.assertNotIn('injected', body)
+
 
 class TestRep2ConsistentMedian(unittest.TestCase):
     """rep-2: latency.median must equal nearest-rank percentiles.p50."""
