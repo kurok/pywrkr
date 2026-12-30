@@ -143,7 +143,7 @@ def test_connect_until_stopped_closes_socket_if_cancelled_while_draining():
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 worker.cancel()  # a second interrupt arrives during shutdown
-                return ws
+            return ws
 
         worker = asyncio.create_task(_connect_until_stopped(connect(), 5, stop))
         with pytest.raises(asyncio.CancelledError):
@@ -183,7 +183,8 @@ def test_connect_until_stopped_closes_socket_completed_during_timeout():
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
-                return ws
+                pass
+            return ws
 
         with pytest.raises(TimeoutError):
             await _connect_until_stopped(connect(), timeout=0.01, stop=asyncio.Event())
