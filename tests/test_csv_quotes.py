@@ -77,3 +77,42 @@ def test_the_command_exits_64(tmp_path):
     assert done.returncode == 64
     assert "line 6: a quoted value is not closed" in done.stderr
     assert "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_blank_lines_before_header_are_skipped(tmp_path, newline):
+    path = tmp_path / "users.csv"
+    path.write_text(f"{newline}  {newline}id,name{newline}1,Ada{newline}")
+
+    assert load_feeder("users", str(path)).rows == ({"id": "1", "name": "Ada"},)
+
+
+def test_blank_only_file_has_no_header(tmp_path):
+    path = tmp_path / "users.csv"
+    path.write_text(" \n\r\n\t\n")
+
+    with pytest.raises(ValueError, match="file is empty"):
+        load_feeder("users", str(path))
+
+
+def test_explicit_empty_header_column_is_still_rejected(tmp_path):
+    path = tmp_path / "users.csv"
+    path.write_text("\nid,\n1,Ada\n")
+
+    with pytest.raises(ValueError, match="header column\\(s\\) 2 have no name"):
+        load_feeder("users", str(path))
+
+
+def test_empty_quoted_data_and_physical_error_line_after_blank_header_prefix(tmp_path):
+    path = tmp_path / "users.csv"
+    path.write_text('\n\nid,name\n1,""\n\n2,Ada,extra\n')
+
+    with pytest.raises(ValueError, match="line 6 has 3 value\\(s\\)"):
+        load_feeder("users", str(path))
+
+
+def test_empty_quoted_data_after_blank_header_prefix_is_preserved(tmp_path):
+    path = tmp_path / "users.csv"
+    path.write_text('\n\nid,name\n1,""\n')
+
+    assert load_feeder("users", str(path)).rows == ({"id": "1", "name": ""},)
