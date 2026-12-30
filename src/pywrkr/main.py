@@ -56,6 +56,7 @@ from pywrkr.config import (
     DEFAULT_CONNECTIONS,
     DEFAULT_DURATION,
     DEFAULT_MASTER_PORT,
+    DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_THINK_TIME_JITTER,
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
@@ -476,6 +477,13 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help="Path to CA bundle for SSL verification; implies --ssl-verify "
         "(or set PYWRKR_CA_BUNDLE)",
+    )
+    parser.add_argument(
+        "--max-response-bytes",
+        type=int,
+        default=DEFAULT_MAX_RESPONSE_BYTES,
+        help="Maximum decoded bytes per HTTP response body read "
+        f"(default: {DEFAULT_MAX_RESPONSE_BYTES}). Larger responses count as errors",
     )
     parser.add_argument(
         "--no-read-body",
@@ -1653,6 +1661,7 @@ _OPTION_MODES: dict[str, frozenset[_Mode]] = {
     "keepalive": _HTTP,
     "verify_length": _HTTP_LOAD,
     "no_read_body": _HTTP_LOAD,
+    "max_response_bytes": _HTTP,
     "random_param": _HTTP,
     "timeout": _TARGET,
     "ssl_verify": _TARGET,
@@ -2033,6 +2042,7 @@ _FLAGS = {
     "num_requests": "--num-requests (-n)",
     "duration": "--duration (-d)",
     "timeout_sec": "--timeout",
+    "max_response_bytes": "--max-response-bytes",
     "ramp_up": "--ramp-up",
     "think_time": "--think-time",
     "think_time_jitter": "--think-jitter",
@@ -2160,6 +2170,7 @@ def _validate_load_params(
         duration=duration,
         num_requests=args.num_requests,
         timeout_sec=args.timeout,
+        max_response_bytes=args.max_response_bytes,
         users=args.users,
         ramp_up=args.ramp_up,
         think_time=args.think_time,
@@ -2576,6 +2587,7 @@ def _parse_and_validate_args(
         compare_format=args.compare_format,
         websocket=_build_websocket_config(parser, args),
         read_body=not args.no_read_body,
+        max_response_bytes=args.max_response_bytes,
     )
 
     _run_check(parser, check_step_thresholds, config)
@@ -2742,6 +2754,7 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
             random_param=args.random_param,
             timeout_sec=args.timeout,
             keepalive=config.keepalive,
+            max_response_bytes=config.max_response_bytes,
             connections=config.connections,
             ssl_config=config.ssl_config,
             json_output=args.json,

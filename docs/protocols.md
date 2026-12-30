@@ -156,8 +156,8 @@ before `-d`.
 - `-H` headers and `-A` credentials are sent with the handshake. `--timeout` limits the handshake.
   See [Credentials](cli-reference.md#credentials) for keeping them off the command line.
 - These are rejected: `-m`, `-b`, `-p`, `-n`, `-C`, `-u`, `-R`, `-l`, `--rate`, `--rate-ramp`,
-  `--traffic-profile`, `--http2`, `--latency-breakdown`, `--autofind`, `--url-file`, `--scenario`
-  and `--master`.
+  `--traffic-profile`, `--http2`, `--latency-breakdown`, `--autofind`, `--url-file`, `--scenario`,
+  `--max-response-bytes` and `--master`.
 - `--export-interval` and `--live` are rejected. Metrics are exported once, at the end.
 - `-t`, `-v`, `--think-time`, `--think-jitter`, `--no-keepalive` and `--no-read-body` have no
   effect, so a value other than the default is rejected.

@@ -90,7 +90,7 @@ It also rejects the other options that it cannot use: `--scenario`, `--data`, `-
 `--latency-breakdown`, `--live`, `--csv`, `--html`, `--html-report`, `--baseline`,
 `--save-baseline`, `--fail-on`, `--strict-config` and `--compare-format`.
 
-It uses `-c`, `--timeout`, `--keepalive`, `-R`, `-v` (for the requests of every step), the think-time options, the TLS options, `--json`,
+It uses `-c`, `--timeout`, `--max-response-bytes`, `--keepalive`, `-R`, `-v` (for the requests of every step), the think-time options, the TLS options, `--json`,
 `--tag` and the export options.
 
 ### Request
@@ -119,6 +119,7 @@ See [Protocols](protocols.md).
 | `--no-keepalive` | | Close the connection after each request. The last of the two flags wins |
 | `--http2` | off | Needs the `http2` extra. Over `http://` it uses HTTP/2 with prior knowledge (h2c). Refused when `PYWRKR_DENY_PRIVATE_TARGETS` is on |
 | `--follow-redirects` | off | Follow 3xx responses instead of measuring them. Custom headers are not sent to another scheme, host or port |
+| `--max-response-bytes` | `16777216` | Positive integer. Each [decoded HTTP response body](load-modes.md#skipping-the-response-body) over the limit counts as one `ResponseTooLargeError` |
 | `--no-read-body` | off | Release the connection without reading the body. Latency then excludes the body transfer, and the byte count includes only what was read |
 | `-l`, `--verify-length` | off | Count responses whose `Content-Length` differs from the first one of the same target, or of the same step in a scenario. They are not counted as errors of the run. A distributed run uses one reference for all workers |
 
@@ -237,7 +238,7 @@ These options apply to `ws://` and `wss://` targets. See [Protocols](protocols.m
 
 A `ws://` target rejects `-m` (other than GET), `-b`, `-p`, `-n`, `-C`, `-u`, `-l`, `-R`, `--http2`,
 `--latency-breakdown`, `--rate`, `--rate-ramp`, `--traffic-profile`, `--scenario`, `--autofind`,
-`--master` and `--url-file`. `-H` and `-A` apply to the handshake, and `--follow-redirects` follows
+`--master`, `--max-response-bytes` and `--url-file`. `-H` and `-A` apply to the handshake, and `--follow-redirects` follows
 a redirected one.
 
 It also rejects `--export-interval` and `--live`, because metrics are exported once, at the end.

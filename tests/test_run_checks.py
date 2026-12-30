@@ -97,6 +97,7 @@ REFUSED = [
     ({"users": 0}, "-u 0 -d 1", "{users} must be"),
     ({"num_requests": 0}, "-n 0", "{num_requests} must be"),
     ({"duration": 0}, "-d 0", "{duration} must be"),
+    ({"max_response_bytes": 0}, "--max-response-bytes 0", "{max_response_bytes} must be"),
     ({"timeout_sec": 0}, "--timeout 0", "{timeout_sec} must be"),
     ({"ramp_up": -1}, "--ramp-up -1", "{ramp_up} must be"),
     ({"think_time": -1}, "--think-time -1", "{think_time} must be"),
@@ -139,6 +140,7 @@ def test_both_refuse_it(options, argv, message, capsys):
     ("options", "argv"),
     [
         ({}, ""),
+        ({"max_response_bytes": 32}, "--max-response-bytes 32"),
         ({"num_requests": 5, "duration": None}, "-n 5"),
         ({"users": 4, "ramp_up": 5, "duration": 6}, "-u 4 --ramp-up 5 -d 6"),
         ({"rate": 20, "rate_ramp": 50, "duration": 5}, "--rate 20 --rate-ramp 50 -d 5"),
@@ -168,6 +170,14 @@ def test_none_is_refused_where_a_value_is_needed(field, mode):
     """The command line always has a value; ``timeout_sec=None`` crashed every worker (#734)."""
     with pytest.raises(ValueError, match=f"^{field} must be .* got None"):
         _library({**mode, field: None})
+
+
+@pytest.mark.parametrize("limit", [None, -1, 1.5, True, float("inf"), "32"])
+def test_response_limit_must_be_a_positive_integer(limit):
+    with pytest.raises(ValueError, match="max_response_bytes"):
+        _library({"max_response_bytes": limit})
+    with pytest.raises(ValueError, match="max_response_bytes"):
+        check_worker_target(pywrkr.Config(url=URL, max_response_bytes=limit))
 
 
 def test_a_config_object_is_checked_too():

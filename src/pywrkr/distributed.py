@@ -29,6 +29,7 @@ from pywrkr.compare import parse_fail_on
 from pywrkr.config import (
     _MAX_STEP_NAMES,
     DEFAULT_CONNECTIONS,
+    DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_RESERVOIR_SIZE,
     DEFAULT_THINK_TIME_JITTER,
     DEFAULT_THREADS,
@@ -350,6 +351,7 @@ def check_worker_target(config: BenchmarkConfig) -> None:
             "method": "method from master",
             "headers": "headers from master",
             "cookies": "cookies from master",
+            "max_response_bytes": "max_response_bytes from master",
         },
     )
     _warn_if_link_local(config.url, "target")
@@ -731,6 +733,7 @@ def _serialize_config(config: BenchmarkConfig) -> dict:
         # Without this a worker would read bodies while the master reported a
         # run that did not, or the reverse.
         "read_body": config.read_body,
+        "max_response_bytes": config.max_response_bytes,
         "scenario": _serialize_scenario(config.scenario),
         "html_report": config.html_report,
         "csv_output": config.csv_output,
@@ -800,6 +803,7 @@ def _deserialize_config(data: dict) -> BenchmarkConfig:
         strict_config=data.get("strict_config", False),
         compare_format=data.get("compare_format", "table"),
         read_body=data.get("read_body", True),
+        max_response_bytes=data.get("max_response_bytes", DEFAULT_MAX_RESPONSE_BYTES),
         scenario=_deserialize_scenario(data.get("scenario")),
         html_report=data.get("html_report"),
         csv_output=data.get("csv_output"),

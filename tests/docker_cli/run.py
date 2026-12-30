@@ -175,6 +175,9 @@ async def check_http(cli: CLI, target: Target) -> None:
     assert result()["status_codes"] == {"200": 1}
 
     target.requests.clear()
+    await cli(target.http, "-n", "1", "--max-response-bytes", "1", "--json", "result.json", code=1)
+    assert result()["error_types"] == {"ResponseTooLargeError": 1}
+    target.requests.clear()
     await cli(target.https, "-A", "a:b", "-n", "1", code=64)
     assert not target.requests
     _, err = await cli(target.https, "--ssl-verify", "-n", "1", code=1)

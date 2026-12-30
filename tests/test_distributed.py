@@ -71,6 +71,13 @@ class TestConfigSerialization(unittest.TestCase):
         self.assertEqual(config.otel_endpoint, otel)
         self.assertEqual(config.prom_remote_write, prom)
 
+    def test_response_limit_roundtrip_and_older_master(self):
+        config = BenchmarkConfig(url="http://localhost/", max_response_bytes=1234)
+        data = _serialize_config(config)
+        self.assertEqual(_deserialize_config(data).max_response_bytes, 1234)
+        del data["max_response_bytes"]
+        self.assertEqual(_deserialize_config(data).max_response_bytes, 16 * 1024 * 1024)
+
     def test_config_with_body(self):
         config = BenchmarkConfig(url="http://localhost/", body=b'{"key": "value"}', method="POST")
         data = _serialize_config(config)

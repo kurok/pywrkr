@@ -24,7 +24,7 @@ import aiohttp
 import yarl  # installed with aiohttp, which depends on it; the parser ws_connect uses
 
 from pywrkr.assertions import StepAssertions, evaluate_assertions
-from pywrkr.backends import Backend, BackendSession, create_backend
+from pywrkr.backends import Backend, BackendSession, ResponseTooLargeError, create_backend
 from pywrkr.compare import SCHEMA_VERSION
 from pywrkr.config import (
     ActiveUsers,
@@ -38,6 +38,7 @@ from pywrkr.config import (
     _count_second,
     _relay_interrupt,
     check_header,
+    check_max_response_bytes,
     count_content_encoding,
     default_step_name,
     error_percentage,
@@ -171,6 +172,7 @@ _V4_TAG = "[v4]"
 # Each backend supplies its own; this is the fallback for direct callers.
 _DEFAULT_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
     aiohttp.ClientError,
+    ResponseTooLargeError,
     asyncio.TimeoutError,
     OSError,
 )
@@ -2513,6 +2515,7 @@ async def run_autofind(config: AutofindConfig) -> list[StepResult]:
         value = getattr(config, name)
         if not -math.inf < value < math.inf:
             raise ValueError(f"{name} must be finite, got {value}")
+    check_max_response_bytes(config.max_response_bytes)
     if config.timeout_sec is None or not 0 < config.timeout_sec < math.inf:
         raise ValueError(f"timeout_sec must be finite and greater than 0, got {config.timeout_sec}")
     if not 0 <= config.think_time < math.inf:
@@ -2571,6 +2574,7 @@ async def _run_autofind(
             think_time=config.think_time,
             think_time_jitter=config.think_time_jitter,
             timeout_sec=config.timeout_sec,
+            max_response_bytes=config.max_response_bytes,
             keepalive=config.keepalive,
             random_param=config.random_param,
             ramp_up=0.0,

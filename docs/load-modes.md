@@ -390,7 +390,8 @@ little for both limits, so a step also fails, as `FAIL (stalled, 5 cut off)`, in
 
 Autofind sends plain, unauthenticated GET requests to the URL.
 
-- These options apply: `--think-time`, `--think-jitter`, `-R`, `--timeout`, `--no-keepalive`, `-c`,
+- These options apply: `--think-time`, `--think-jitter`, `-R`, `--timeout`, `--max-response-bytes`,
+  `--no-keepalive`, `-c`,
   `-v` (for the requests of every step),
   the TLS options, `--json`, `--tag`, `--otel-endpoint`, `--prom-remote-write` and
   `--export-interval`.
@@ -490,8 +491,15 @@ available for WebSocket targets.
 
 ## Skipping the response body
 
-By default pywrkr reads each response body in full and holds it in memory until the request ends.
-There is no size limit.
+By default pywrkr retains up to 16 MiB per HTTP response body it reads, measured after
+decompression. For larger benchmarks, set a positive byte limit such as
+`--max-response-bytes 67108864` (64 MiB). Allow memory for each concurrent request and for
+temporary buffers used by the HTTP client's decoder.
+
+A body over the limit stops the request and counts as one `ResponseTooLargeError`. Its status
+and partial body are discarded. With `--follow-redirects`, the limit applies to the final response
+and to each intermediate body read by `--http2`. The default backend releases intermediate
+responses without reading them.
 
 `--no-read-body` releases the response without reading the body:
 

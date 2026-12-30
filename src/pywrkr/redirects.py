@@ -11,8 +11,8 @@ caller's headers for the rest of the chain. Cookies are left to aiohttp; for htt
 Each redirect that leaves the origin this way is counted in
 ``WorkerStats.redirect_headers_withheld``, so the report can say so.
 
-The library still follows the redirect itself, so methods, bodies, hop limits
-and latency timing are unchanged.
+Both libraries prepare each redirected request. For HTTPX the backend sends it
+explicitly so it can bound the response body at every hop.
 """
 
 from __future__ import annotations

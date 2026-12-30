@@ -30,13 +30,20 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
+from io import BytesIO
 from typing import TYPE_CHECKING, Iterable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
 from aiohttp import connector as aiohttp_connector
 
-from pywrkr.config import LATENCY_PHASES, LatencyBreakdown, WorkerStats
+from pywrkr.config import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    LATENCY_PHASES,
+    LatencyBreakdown,
+    WorkerStats,
+    check_max_response_bytes,
+)
 from pywrkr.credential_names import is_credential_name
 from pywrkr.netguard import DENY_PRIVATE_ENV, deny_private_targets, socket_factory_for_env
 from pywrkr.redirects import (
@@ -73,6 +80,15 @@ HTTPX_PHASES = ("ttfb", "transfer", "total")
 
 class BackendUnavailableError(RuntimeError):
     """Raised when a requested backend's dependencies are not installed."""
+
+
+class ResponseTooLargeError(Exception):
+    """A decoded HTTP response exceeded the configured byte limit."""
+
+
+def _check_response_size(size: int, limit: int) -> None:
+    if size > limit:
+        raise ResponseTooLargeError(f"decoded response exceeds {limit} bytes")
 
 
 class CABundleError(ValueError):
@@ -615,6 +631,7 @@ class AiohttpSession(BackendSession):
         "_stats",
         "_follow_redirects",
         "_redirect_stats",
+        "_max_response_bytes",
     )
 
     def __init__(
@@ -625,12 +642,14 @@ class AiohttpSession(BackendSession):
         stats: "WorkerStats | None" = None,
         follow_redirects: bool = False,
         redirect_stats: "WorkerStats | None" = None,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._session = session
         self._ssl = ssl_verify
         self._jar = jar
         self._follow_redirects = follow_redirects
         self._redirect_stats = redirect_stats
+        self._max_response_bytes = max_response_bytes
         # Only set when the run asked for a latency breakdown: finalizing one
         # needs the body-read to be over, which is here rather than in a trace
         # hook.
@@ -689,7 +708,12 @@ class AiohttpSession(BackendSession):
             ) as resp,
         ):
             if read_body:
-                data = await resp.read()
+                # Content-Length can be absent or describe compressed bytes.
+                buffer = BytesIO()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    _check_response_size(buffer.tell() + len(chunk), self._max_response_bytes)
+                    buffer.write(chunk)
+                data = buffer.getvalue()
             else:
                 # Releases the connection back to the pool, draining whatever is
                 # outstanding in the background. Keep-alive is preserved -- an
@@ -729,9 +753,16 @@ class AiohttpBackend(Backend):
     # ValueError is aiohttp's answer to an unsendable request -- a control
     # character in a header, most often. It belongs here so one bad request is
     # one counted error rather than a dead virtual user.
-    transport_errors = (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError)
+    transport_errors = (
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        OSError,
+        ValueError,
+        ResponseTooLargeError,
+    )
 
     def __init__(self, config: "BenchmarkConfig", pool_limit: int) -> None:
+        check_max_response_bytes(config.max_response_bytes)
         self._config = config
         self._ssl_verify = config.ssl_config.verify
         self._ws_ssl_context: "ssl.SSLContext | None" = None
@@ -780,6 +811,7 @@ class AiohttpBackend(Backend):
             stats if self._config.latency_breakdown else None,
             self._config.follow_redirects,
             stats,
+            self._config.max_response_bytes,
         )
 
     def ws_ssl_context(self) -> "ssl.SSLContext | None":
@@ -885,12 +917,18 @@ def _is_semaphore_over_release(exc: BaseException) -> bool:
 class HttpxSession(BackendSession):
     """httpx AsyncClient wrapper.
 
-    Two send paths: the plain one, and a streaming one used only when a latency
-    breakdown was requested, because measuring time-to-first-byte means not
-    buffering the whole body up front.
+    Both paths stream responses to enforce the deadline and decoded byte limit.
+    Only the latency-breakdown path records timing samples.
     """
 
-    __slots__ = ("_client", "_httpx", "_stats", "_collect_phases", "_backend")
+    __slots__ = (
+        "_client",
+        "_httpx",
+        "_stats",
+        "_collect_phases",
+        "_backend",
+        "_max_response_bytes",
+    )
 
     def __init__(
         self,
@@ -899,7 +937,9 @@ class HttpxSession(BackendSession):
         stats: WorkerStats,
         collect_phases: bool,
         backend: "HttpxBackend | None" = None,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
+        self._max_response_bytes = max_response_bytes
         self._backend = backend
         self._client = client
         self._httpx = httpx_mod
@@ -927,9 +967,8 @@ class HttpxSession(BackendSession):
         trace_ctx: "dict | None" = None,
         read_body: bool = True,
     ) -> BackendResponse:
-        # read_body is accepted and ignored: httpx's non-streaming send has
-        # already read the body by the time it returns, so there is nothing to
-        # skip. Documented rather than silently different.
+        # As documented, --no-read-body has no effect on this backend.
+        # Closing an unread h2 response can leak a stream in httpcore.
         deadline = time.monotonic() + timeout_sec
         collect = self._collect_phases and trace_ctx is not None
         if self._backend is None:
@@ -1002,6 +1041,12 @@ class HttpxSession(BackendSession):
                     max(deadline - time.monotonic(), 0) + _TOTAL_TIMEOUT_MARGIN
                 ):
                     response = await self._send_with_deadline(request, deadline, collect)
+            except ResponseTooLargeError:
+                # Like cancellation, closing early can leave a live h2 stream
+                # in httpcore. Retire the generation and never replay the request.
+                if self._backend is not None:
+                    await asyncio.shield(self._backend.evict_connections(generation))
+                raise
             except self._httpx.TimeoutException as exc:
                 # Name every timeout TimeoutError, as on aiohttp.
                 raise TimeoutError(f"{type(exc).__name__}: {exc}") from exc
@@ -1065,34 +1110,31 @@ class HttpxSession(BackendSession):
         the deadline between chunks. TTFB is only recorded when asked for.
         """
         start = time.monotonic()
-        resp = await self._client.send(request, stream=True)
-        first_byte: "float | None" = None
-        chunks: list[bytes] = []
-        # httpcore reads this dict anew before every network read, so updating
-        # it moves the timeout of the next read.
-        read_timeouts = request.extensions.get("timeout")
-        over_released = False
-        try:
-            self._limit_read(read_timeouts, deadline)
-            async for chunk in resp.aiter_bytes():
-                if first_byte is None:
-                    first_byte = time.monotonic()
-                chunks.append(chunk)
-                self._limit_read(read_timeouts, deadline)
-        finally:
-            try:
-                await resp.aclose()
-            except ValueError as exc:
-                # Raised by the close itself, after the body was read: the
-                # response is good and only the pool's slot count is wrong.
-                # (If the body read failed, that error is already propagating.)
-                if not _is_semaphore_over_release(exc):
-                    raise
-                over_released = True
-        if over_released and self._backend is not None:
-            await asyncio.shield(
-                self._backend.evict_connections(self._backend.generation, close=False)
-            )
+        if self._client.follow_redirects:
+            # Even with stream=True, automatic redirects call aread() and
+            # retain each body in history. Use HTTPX's prepared next request
+            # (method, cookies and redirect hooks intact), draining each hop
+            # under the same deadline without retaining its body.
+            for hop in range(self._client.max_redirects + 1):
+                # Only the original URL should start an auth flow. A redirect
+                # request already has the headers HTTPX selected for that hop.
+                resp = await self._client.send(
+                    request,
+                    stream=True,
+                    follow_redirects=False,
+                    auth=self._httpx.USE_CLIENT_DEFAULT if hop == 0 else self._httpx.Auth(),
+                )
+                if resp.next_request is None:
+                    break
+                await self._read_body(resp, request, deadline, discard=True)
+                request = resp.next_request
+            else:
+                raise self._httpx.TooManyRedirects(
+                    "Exceeded maximum allowed redirects.", request=request
+                )
+        else:
+            resp = await self._client.send(request, stream=True)
+        data, first_byte = await self._read_body(resp, request, deadline)
         end = time.monotonic()
         if collect_phases:
             if first_byte is None:  # empty body: first byte is the end of the response
@@ -1108,10 +1150,46 @@ class HttpxSession(BackendSession):
             )
         return BackendResponse(
             status=resp.status_code,
-            body=b"".join(chunks),
+            body=data,
             headers=dict(resp.headers),
             http_version=normalize_http_version(resp.http_version),
         )
+
+    async def _read_body(
+        self, resp, request, deadline: float, *, discard: bool = False
+    ) -> tuple[bytes, float | None]:
+        first_byte: "float | None" = None
+        buffer = BytesIO()
+        size = 0
+        # httpcore reads this dict anew before every network read, so updating
+        # it moves the timeout of the next read.
+        read_timeouts = request.extensions.get("timeout")
+        over_released = False
+        try:
+            self._limit_read(read_timeouts, deadline)
+            async for chunk in resp.aiter_bytes():
+                if first_byte is None:
+                    first_byte = time.monotonic()
+                size += len(chunk)
+                _check_response_size(size, self._max_response_bytes)
+                if not discard:
+                    buffer.write(chunk)
+                self._limit_read(read_timeouts, deadline)
+        finally:
+            try:
+                await resp.aclose()
+            except ValueError as exc:
+                # Raised by the close itself, after the body was read: the
+                # response is good and only the pool's slot count is wrong.
+                # (If the body read failed, that error is already propagating.)
+                if not _is_semaphore_over_release(exc):
+                    raise
+                over_released = True
+        if over_released and self._backend is not None:
+            await asyncio.shield(
+                self._backend.evict_connections(self._backend.generation, close=False)
+            )
+        return buffer.getvalue(), first_byte
 
     @staticmethod
     def _limit_read(read_timeouts: "dict | None", deadline: float) -> None:
@@ -1135,6 +1213,7 @@ class HttpxBackend(Backend):
     name = BACKEND_HTTPX
 
     def __init__(self, config: "BenchmarkConfig", pool_limit: int) -> None:
+        check_max_response_bytes(config.max_response_bytes)
         self._httpx = _import_httpx()
         self._config = config
         self.generation = 0
@@ -1148,6 +1227,7 @@ class HttpxBackend(Backend):
             H2StreamSlotError,
             H2ConnectionError,
             UnsendableRequestError,
+            ResponseTooLargeError,
         )
         # httpx limits TCP connections, not concurrent HTTP/2 streams.
         self.request_slots = asyncio.Semaphore(max(1, pool_limit))
@@ -1196,6 +1276,7 @@ class HttpxBackend(Backend):
             stats,
             collect_phases=self._config.latency_breakdown,
             backend=self,
+            max_response_bytes=self._config.max_response_bytes,
         )
 
     async def reap_detached_connections(self) -> None:
