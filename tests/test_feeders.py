@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -263,7 +264,10 @@ class TestLoadFeeder(unittest.TestCase):
             os.unlink(path)
 
     def _json(self, payload, **kwargs):
-        path = write_file(json.dumps(payload), ".json")
+        return self._json_text(json.dumps(payload), **kwargs)
+
+    def _json_text(self, text, **kwargs):
+        path = write_file(text, ".json")
         try:
             return load_feeder(kwargs.pop("name", "users"), path, **kwargs)
         finally:
@@ -344,6 +348,26 @@ class TestLoadFeeder(unittest.TestCase):
     def test_json_null_becomes_json_null(self):
         self.assertEqual(self._json([{"a": None}]).rows[0], {"a": "null"})
 
+    def test_json_number_tokens_survive_substitution(self):
+        for token in ("9007199254740993.0", "12.30", "1e-400", "1e400", "2.50E+007", "-0"):
+            with self.subTest(token=token):
+                feeder = self._json_text(f'[{{"value": {token}}}]')
+                rows = DataRuntime.for_feeders({"users": feeder}).next_rows()
+                self.assertEqual(
+                    substitute('{"value": ${users.value}}', {}, rows=rows),
+                    f'{{"value": {token}}}',
+                )
+
+    def test_json_integer_digit_limit_still_applies(self):
+        limit = sys.int_info.str_digits_check_threshold
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(limit)
+
+        token = "9" * limit
+        self.assertEqual(self._json_text(f'[{{"id": {token}}}]').rows[0], {"id": token})
+        with self.assertRaisesRegex(ValueError, r"not valid JSON: .*integer string conversion"):
+            self._json_text(f'[{{"id": {token}9}}]')
+
     def test_missing_file(self):
         with self.assertRaises(ValueError) as ctx:
             load_feeder("users", "/nonexistent/users.csv")
@@ -379,10 +403,14 @@ class TestLoadFeeder(unittest.TestCase):
             self._json({"a": 1})
         self.assertIn("JSON array of objects", str(ctx.exception))
 
+        with self.assertRaisesRegex(ValueError, "JSON array of objects, got float"):
+            self._json_text("1.0")
+
     def test_json_record_not_an_object(self):
         with self.assertRaises(ValueError) as ctx:
             self._json([1, 2])
         self.assertIn("must be an object", str(ctx.exception))
+        self.assertIn("got int", str(ctx.exception))
 
     def test_json_nested_value_rejected(self):
         with self.assertRaises(ValueError) as ctx:
