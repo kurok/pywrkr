@@ -979,6 +979,16 @@ async def execute_ws_step(
             await _close_socket(ws, ws_stats, DEFAULT_WS_CLOSE_TIMEOUT)
             await _drain_reader(reader, DEFAULT_WS_CLOSE_TIMEOUT)
         except asyncio.CancelledError:
+            if reader is not None:
+                # The interrupted close may never wake receive(). A further
+                # cancellation must not interrupt the reader's own cleanup.
+                reader.cancel()
+                while not reader.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait({reader})
+                if not reader.cancelled():
+                    # Observe a racing failure without replacing the step result.
+                    reader.exception()
             if outcome is None:
                 raise
             # The stop grace ran out on a peer that does not answer the close.
