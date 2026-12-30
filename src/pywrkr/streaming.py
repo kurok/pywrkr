@@ -247,6 +247,7 @@ class StreamingExporter:
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=queue_size)
         self._tasks: list[asyncio.Task] = []
         self._stop = asyncio.Event()
+        self._close_lock = asyncio.Lock()
         # Where snapshots go. The default is the OTel/Prometheus push, present
         # only when an endpoint is actually configured; a distributed worker
         # adds one that forwards to the master, so the sampling, the bounded
@@ -287,7 +288,9 @@ class StreamingExporter:
             stats.window_latencies = self._window
 
     async def start(self) -> None:
-        """Spawn the sampler and sender tasks."""
+        """Spawn the sampler and sender once. Starting after shutdown is a no-op."""
+        if self._tasks or self._stop.is_set():
+            return
         for stats in self._all_stats:
             self.enable_window_capture(stats)
         self._tasks = [
@@ -296,17 +299,24 @@ class StreamingExporter:
         ]
 
     async def aclose(self) -> None:
-        """Emit a final snapshot, drain the queue, and stop."""
-        self._stop.set()
-        try:
-            self._queue.put_nowait(self._build_snapshot(final=True))
-            self.queued += 1
-        except asyncio.QueueFull:
-            self.dropped += 1
-        # Give the sender a bounded chance to flush what is queued.
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._queue.join(), timeout=self._interval * 2 + 5)
-        await self.abort()
+        """Stop the exporter, flushing one final snapshot if it was running."""
+        async with self._close_lock:
+            if self._stop.is_set():
+                return
+            self._stop.set()
+            if not self._tasks:
+                return
+            try:
+                try:
+                    self._queue.put_nowait(self._build_snapshot(final=True))
+                    self.queued += 1
+                except asyncio.QueueFull:
+                    self.dropped += 1
+                # Give the sender a bounded chance to flush what is queued.
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._queue.join(), timeout=self._interval * 2 + 5)
+            finally:
+                await self.abort()
 
     async def abort(self) -> None:
         """Reap sampler and sender without waiting for a final export on cancellation."""
