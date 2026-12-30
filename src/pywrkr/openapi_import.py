@@ -922,15 +922,15 @@ def _placeholder_name(raw: str) -> str:
     return cleaned
 
 
-def _placeholder_names(raw_names: Iterable[str]) -> dict[str, str]:
+def _placeholder_names(raw_names: Iterable[str], reserved: set[str]) -> dict[str, str]:
     """A ``${...}`` name for each of *raw_names*, different for different names.
 
     ``user-id`` and ``user_id`` both clean up to ``user_id``. The name that needs
-    no clean-up keeps it, whatever the order, and the other one gets a number.
+    no clean-up keeps it unless reserved. Colliding names get a number.
     """
     unique = list(dict.fromkeys(raw_names))
-    names = {raw: raw for raw in unique if _placeholder_name(raw) == raw}
-    taken = set(names)
+    names = {raw: raw for raw in unique if raw not in reserved and _placeholder_name(raw) == raw}
+    taken = reserved.union(names)
     for raw in unique:
         if raw not in names:
             base = candidate = _placeholder_name(raw)
@@ -1192,13 +1192,18 @@ def _build_report(
             raise SpecError(str(e)) from None
     operations, skipped = select_operations(spec, config)
     auth_headers, auth_notes = _auth_requirements(spec, operations, output_format)
+    # Template bindings are shared by every step in the scenario.
+    auth_values = {value for headers in auth_headers for value in headers.values()}
+    auth_variables = set(_find_placeholders(list(auth_values)))
 
     steps: list[dict] = []
     placeholders: list[Placeholder] = []
     limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
     try:
         for operation, headers in zip(operations, auth_headers, strict=True):
-            step = _build_step(operation, spec, config, headers, placeholders, skipped)
+            step = _build_step(
+                operation, spec, config, headers, auth_variables, placeholders, skipped
+            )
             if step is not None:
                 steps.append(step)
     finally:
@@ -1374,6 +1379,7 @@ def _build_step(
     spec: dict,
     config: OpenApiImportConfig,
     auth_headers: dict[str, str],
+    auth_variables: set[str],
     placeholders: list[Placeholder],
     skipped: list[str],
 ) -> "dict | None":
@@ -1388,8 +1394,11 @@ def _build_step(
     path = query = ""
     headers: dict[str, str] = {}
     if location is None:
+        supplied_headers = {name.lower() for name in auth_headers}
+        if content_type:
+            supplied_headers.add("content-type")
         path, query, headers = _render_parameters(
-            operation, spec, auth_headers, placeholders, notes
+            operation, spec, supplied_headers, auth_variables, placeholders, notes
         )
         _count_example_data(sum(map(len, (path, query, *headers.values()))))
         location = _spec_template_location(operation.path, headers, value)
@@ -1536,7 +1545,8 @@ def _parameter_value(param: dict, spec: dict, *, allow_null: bool = True) -> tup
 def _render_parameters(
     operation: Operation,
     spec: dict,
-    auth_headers: dict[str, str],
+    supplied_headers: set[str],
+    auth_variables: set[str],
     placeholders: list[Placeholder],
     notes: list[str],
 ) -> tuple[str, str, dict[str, str]]:
@@ -1549,8 +1559,6 @@ def _render_parameters(
     path_values: dict[str, str] = {}
     query_parts: list[str] = []
     headers: dict[str, str] = {}
-    auth_names = {name.lower() for name in auth_headers}
-
     values: list[tuple[str, str, dict, bool, str, str | None]] = []
     for param in operation.parameters:
         name = str(param["name"])
@@ -1570,8 +1578,8 @@ def _render_parameters(
         # a requirement to include the parameter.
         recover_null = required and location != "path" and exact and value is None
         if recover_null:
-            if location == "header" and name.lower() in auth_names:
-                continue  # the active security scheme already supplies this header
+            if location == "header" and name.lower() in supplied_headers:
+                continue
             value, exact = _parameter_value(param, spec, allow_null=False)
         missing = not exact or value is None
         if missing and not required:
@@ -1588,7 +1596,7 @@ def _render_parameters(
 
     declared = {name for name, location, *_ in values if location == "path"}
     leftovers = [token for token in tokens if token not in declared]
-    variables = _placeholder_names([v[0] for v in values if v[3]] + leftovers)
+    variables = _placeholder_names([v[0] for v in values if v[3]] + leftovers, auth_variables)
 
     for name, location, param, missing, text, problem in values:
         if missing:

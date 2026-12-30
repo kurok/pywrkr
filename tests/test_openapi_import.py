@@ -722,6 +722,25 @@ class TestBodyGeneration(unittest.TestCase):
 
         self.assertEqual(self.body(spec), "null")
 
+    def test_body_media_type_satisfies_required_null_content_type(self):
+        spec = json.loads(json.dumps(WIDGET_SPEC))
+        post = spec["paths"]["/widgets"]["post"]
+        post["parameters"] = [
+            {
+                "name": "content-type",
+                "in": "header",
+                "required": True,
+                "example": None,
+                "schema": {"type": "string"},
+            }
+        ]
+
+        report = openapi_to_scenario(spec, OpenApiImportConfig(methods=("POST",)))
+
+        step = report.scenario["steps"][0]
+        self.assertEqual(step["headers"]["Content-Type"], "application/json")
+        self.assertEqual(report.placeholders, [])
+
     def test_a_string_example_in_a_referenced_composition_is_json_encoded(self):
         spec = json.loads(json.dumps(WIDGET_SPEC))
         spec["components"]["schemas"]["Label"] = {"type": "string"}
@@ -1075,6 +1094,50 @@ class TestRefResolution(unittest.TestCase):
 
 
 class TestAuth(unittest.TestCase):
+    def test_recovered_query_placeholders_do_not_share_credential_variables(self):
+        cases = (
+            (
+                {"type": "http", "scheme": "bearer"},
+                "token",
+                "token",
+                "Authorization",
+                "Bearer ${token}",
+            ),
+            (
+                {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+                "X-API-Key",
+                "X_API_Key",
+                "X-API-Key",
+                "${X_API_Key}",
+            ),
+        )
+        for scheme, query_name, variable, header, credential in cases:
+            for public_query in (False, True):
+                with self.subTest(scheme=scheme, public_query=public_query):
+                    query = {"name": query_name, "in": "query", "required": True, "example": None}
+                    spec = _one_get(query)
+                    get = spec["paths"]["/x"]["get"]
+                    get["parameters"].append({**query, "name": f"{variable}_1"})
+                    spec["components"] = {"securitySchemes": {"auth": scheme}}
+                    spec["security"] = [{"auth": []}]
+                    if public_query:
+                        get["security"] = []
+                        spec["paths"]["/auth"] = {"get": {"operationId": "auth", "responses": {}}}
+
+                    report = openapi_to_scenario(spec)
+
+                    steps = report.scenario["steps"]
+                    query_step = step_named(steps, "g")
+                    auth_step = step_named(steps, "auth") if public_query else query_step
+                    self.assertEqual(auth_step["headers"], {header: credential})
+                    self.assertEqual(
+                        query_step["path"],
+                        f"/x?{query_name}=${{{variable}_2}}&{variable}_1=${{{variable}_1}}",
+                    )
+                    self.assertEqual(
+                        [p.name for p in report.placeholders], [f"{variable}_2", f"{variable}_1"]
+                    )
+
     def test_null_required_header_fallback_preserves_active_authentication(self):
         cases = (
             ("X-API-Key", {"type": "apiKey", "in": "header", "name": "X-API-Key"}, "sample"),
