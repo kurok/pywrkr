@@ -341,6 +341,19 @@ class TestWorkerStatsBounds(unittest.TestCase):
             old = _deserialize_stats({"step_latencies": data["step_latencies"]})
             self.assertEqual(old.step_requests, {"a": 5, "b": 4})
 
+    def test_legacy_step_totals_include_extremes_outside_the_reservoir(self):
+        # Keep the first two values under either sampling algorithm.
+        with (
+            patch.object(_dist, "DEFAULT_RESERVOIR_SIZE", 2),
+            patch("random.sample", side_effect=lambda values, n: values[:n]),
+            patch("random.random", return_value=0.99),
+        ):
+            stats = _deserialize_stats({"step_latencies": {"home": [2.0, 2.0, 1.0, 5.0]}})
+        samples = stats.step_latencies["home"]
+        self.assertEqual(list(samples), [2.0, 2.0])
+        self.assertEqual(samples.total_seen, 4)
+        self.assertEqual(samples.totals(), (1.0, 5.0, 10.0, 34.0))
+
     def test_legacy_step_samples_are_bounded_in_total_before_conversion(self):
         with patch.object(_dist, "_MAX_STEP_SAMPLES", 5):
             samples = {"a": [0.1] * 3, "b": [0.2] * 2}

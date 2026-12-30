@@ -10,7 +10,6 @@ import json
 import logging
 import math
 import os
-import random
 import re
 import socket
 import time
@@ -1146,10 +1145,10 @@ def _latency_sampler(
     """
     seen_name = f"{name}_total_seen"
     seen = _checked_seen(seen_name, int(_non_negative(seen_name, total_seen)), len(items), size)
-    if len(items) > DEFAULT_RESERVOIR_SIZE:
-        # An older worker sent every step latency. Sample uniformly without
-        # allocating a shuffled copy of the entire list.
-        items = random.sample(items, DEFAULT_RESERVOIR_SIZE)
+    if len(items) > DEFAULT_RESERVOIR_SIZE and running is None and seen == len(items):
+        # Older workers sent every step latency. Feed the whole list through
+        # the reservoir so even dropped samples count toward the exact totals.
+        return LatencySampler(DEFAULT_RESERVOIR_SIZE, items)
     sampler = LatencySampler.from_list(items, total_seen=seen)
     if running is None:
         return sampler
