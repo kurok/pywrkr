@@ -28,6 +28,8 @@ from pywrkr.reporting import build_results_dict, print_results
 from pywrkr.websockets import (
     WsStats,
     _close_socket,
+    _Fleet,
+    _run_one_connection,
     connection_start_times,
     execute_ws_step,
     is_websocket_url,
@@ -153,13 +155,13 @@ class TestCloseSocket(unittest.IsolatedAsyncioTestCase):
 
 class TestWebSocketSendOSError(unittest.IsolatedAsyncioTestCase):
     async def test_send_loop_returns_all_oserrors_without_accounting_a_send(self):
-        from pywrkr.websockets import _count_send_failure, _send_loop
+        from pywrkr.websockets import _send_loop
 
         for error_type in (BrokenPipeError, ConnectionAbortedError, OSError):
             with self.subTest(error_type=error_type.__name__):
                 error = error_type("send failed")
                 stats = WorkerStats()
-                ws_stats = WsStats()
+                ws_stats = WsStats(primary_metric="messages")
                 result = await _send_loop(
                     _SendFailureSocket(error),
                     WebSocketConfig(messages=["hello"], message_interval=0.01),
@@ -171,13 +173,29 @@ class TestWebSocketSendOSError(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(result, error)
                 self.assertEqual(ws_stats.messages_sent, 0)
                 self.assertEqual(stats.total_requests, 0)
-                reader = asyncio.create_task(asyncio.sleep(0, result=False))
-                await reader
-                await _count_send_failure(
-                    _SendFailureSocket(error), error, reader, stats, ws_stats, 1.0
-                )
+                ws = _SendFailureSocket(error)
+                with patch("pywrkr.websockets._receive_loop", return_value=False):
+                    await _run_one_connection(
+                        _SendFailureSession(ws),  # type: ignore[arg-type]
+                        "ws://example.test/socket",
+                        BenchmarkConfig(url="ws://example.test/socket"),
+                        WebSocketConfig(
+                            messages=["hello"],
+                            message_interval=0.01,
+                            expect_reply=False,
+                        ),
+                        stats,
+                        ws_stats,
+                        _Fleet(),
+                        asyncio.Event(),
+                        None,
+                    )
                 self.assertEqual(ws_stats.connections_dropped, 1)
                 self.assertEqual(stats.error_types[f"ws_send_{error_type.__name__}"], 1)
+                self.assertEqual(stats.errors, 1)
+                self.assertTrue(ws.closed)
+                self.assertEqual(ws_stats.messages_sent, 0)
+                self.assertEqual(stats.total_requests, 0)
 
     async def test_scenario_step_returns_failed_outcome_for_all_oserrors(self):
         for error_type in (BrokenPipeError, ConnectionAbortedError, OSError):
