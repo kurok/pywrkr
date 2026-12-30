@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -130,28 +131,110 @@ def test_helper_takes_the_run_id_from_the_command_line(tmp_path, capsys):
         extract_results.main(["--run-id", "", *paths])
 
 
-@pytest.mark.parametrize("path", [_SINGLE, _MULTI], ids=["single", "multi"])
-def test_pipeline_waits_for_and_reads_only_its_own_run(path):
-    text = path.read_text()
+@pytest.fixture(params=[_SINGLE, _MULTI], ids=["single", "multi"])
+def poll_step(request):
+    text = request.param.read_text()
+    for step in re.finditer(
+        r"def (?P<result>\w+) = sh\(\s*script: (?P<quote>'''|\"\"\")"
+        r"(?P<script>.*?)(?P=quote),\s*(?P<mode>\w+): true\s*\)"
+        r"\s*(?:\.trim\(\)\s*)?(?P<condition>if [^\n]+)",
+        text,
+        re.S,
+    ):
+        if "--filter-pattern" in step["script"] and "PYWRKR_RUN_ID" in step["script"]:
+            return text, step
+    pytest.fail("Could not find the CloudWatch polling step")
+
+
+def test_pipeline_waits_for_and_reads_only_its_own_run(poll_step):
+    text, step = poll_step
     assert 'env.PYWRKR_RUN_ID = "${env.BUILD_NUMBER}-${System.currentTimeMillis()}"' in text
     assert re.search(r"run_id:\s+env\.PYWRKR_RUN_ID", text)
-
-    # The poll must end on the id of this build, not on any finished run.
-    marker = re.search(r'\.contains\("(---PYWRKR_RUN_ID=\$\{env\.PYWRKR_RUN_ID\}---)"\)', text)
-    assert marker
-    assert "contains('PYWRKR_JSON_END')" not in text
-    needle = marker.group(1).replace("${env.PYWRKR_RUN_ID}", "12-1800")
-    server_side = re.search(r"--filter-pattern ['\"](\w+)['\"]", text).group(1)
-
-    def finished(events):
-        return needle in "\t".join(e["message"] for e in events if server_side in e["message"])
-
-    assert not finished(_OLD)
-    assert not finished(_OLD + _NEW[:-1])
-    assert finished(_OLD + _NEW) and finished(_NEW + _OLD)
+    assert step["mode"] == "returnStatus"
+    assert step["condition"].strip() == f"if ({step['result']} == 0) {{"
+    assert "--output json" in step["script"]
 
     command = next(line for line in text.splitlines() if "extract_results.py" in line)
     assert re.search(r'--run-id \\?"\\?\$PYWRKR_RUN_ID\\?" ', command)
+
+
+_MARKER = "---PYWRKR_RUN_ID=12-1800---"
+_TARGET_SAMPLE = "target-response-example-secret"
+
+
+@pytest.mark.parametrize(
+    ("events", "raw_json", "aws_status", "finished"),
+    [
+        pytest.param(_OLD + _NEW, None, 0, True, id="current-build"),
+        pytest.param(_OLD + _NEW[:-1], None, 0, False, id="old-build"),
+        pytest.param(
+            _events("new", f"response: {_TARGET_SAMPLE} {_MARKER}"), None, 0, False, id="inline"
+        ),
+        pytest.param(_events("new", f"{_MARKER}\tresponse"), None, 0, False, id="tab-suffix"),
+        pytest.param(_events("new", f"\t{_MARKER}"), None, 0, False, id="tab-prefix"),
+        pytest.param(_events("new", f"response\r{_MARKER}"), None, 0, False, id="bare-cr"),
+        pytest.param(_events("new", f"first\n{_MARKER}\nlast"), None, 0, True, id="multiline-lf"),
+        pytest.param(
+            _events("new", f"first\r\n{_MARKER}\r\nlast"), None, 0, True, id="multiline-crlf"
+        ),
+        pytest.param(
+            _events("new", "---PYWRKR_RUN_ID=", "12-1800---"), None, 0, False, id="split-events"
+        ),
+        pytest.param([], None, 0, False, id="no-events"),
+        pytest.param([], "", 0, False, id="empty-output"),
+        pytest.param([], '{"events": [', 0, False, id="malformed-json"),
+        pytest.param([], '{"events": [17]}', 0, False, id="malformed-event"),
+        pytest.param([], "[]", 0, False, id="unexpected-json-shape"),
+        pytest.param([], "", 254, False, id="aws-error"),
+        pytest.param(_NEW, None, 254, False, id="aws-error-with-marker"),
+    ],
+)
+def test_pipeline_poll_matches_a_complete_marker(
+    poll_step, tmp_path, events, raw_json, aws_status, finished
+):
+    _, step = poll_step
+    script = step["script"]
+    if step["quote"] == '"""':
+        # Interpolate the regional Groovy string, leaving escaped shell dollars intact.
+        values = {"masterLogGroup": "master logs", "startTime": "123", "region": "us-east-1"}
+        for name, value in values.items():
+            script = script.replace(f"${{{name}}}", value)
+        script = script.replace(r"\$", "$")
+
+    fake_aws = tmp_path / "aws"
+    fake_aws.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" --output text "*) cat "$AWS_FIXTURE/text" ;;\n'
+        '  *" --output json "*) cat "$AWS_FIXTURE/json" ;;\n'
+        "  *) exit 99 ;;\n"
+        "esac\n"
+        'exit "$AWS_STATUS"\n'
+    )
+    fake_aws.chmod(0o755)
+    (tmp_path / "text").write_text(
+        "\t".join(e["message"] for e in events if "PYWRKR_RUN_ID" in e["message"])
+    )
+    (tmp_path / "json").write_text(json.dumps({"events": events}) if raw_json is None else raw_json)
+
+    done = subprocess.run(
+        ["sh", "-xe", "-c", script],
+        cwd=_ROOT,
+        env={
+            "PATH": f"{tmp_path}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin",
+            "AWS_FIXTURE": str(tmp_path),
+            "AWS_STATUS": str(aws_status),
+            "AWS_DEFAULT_REGION": "us-east-1",
+            "MASTER_LOG_GROUP": "master logs",
+            "TEST_START_TIME": "123",
+            "PYWRKR_RUN_ID": "12-1800",
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert (done.returncode == 0) is finished, done.stdout + done.stderr
+    assert _TARGET_SAMPLE not in done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("module", _MODULES, ids=["single", "multi"])

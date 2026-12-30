@@ -327,21 +327,22 @@ pipeline {
                     // This accounts for: Fargate task startup + test duration + result upload
                     def foundJson = false
                     for (int i = 0; i < 60; i++) {
-                        def check = sh(
+                        def pollStatus = sh(
                             script: '''
-                                aws logs filter-log-events \
+                                set +x
+                                events=$(aws logs filter-log-events \
                                     --log-group-name "$MASTER_LOG_GROUP" \
                                     --start-time "$TEST_START_TIME" \
                                     --filter-pattern "PYWRKR_RUN_ID" \
                                     --region "$AWS_DEFAULT_REGION" \
                                     --no-cli-pager \
-                                    --output text \
-                                    --query 'events[].message' 2>/dev/null || true
+                                    --output json 2>/dev/null) || exit $?
+                                printf '%s' "$events" | python3 infra/jenkins/check_run_marker.py "$PYWRKR_RUN_ID"
                             ''',
-                            returnStdout: true
-                        ).trim()
+                            returnStatus: true
+                        )
 
-                        if (check.contains("---PYWRKR_RUN_ID=${env.PYWRKR_RUN_ID}---")) {
+                        if (pollStatus == 0) {
                             foundJson = true
                             echo "Test complete. JSON results found in CloudWatch."
                             break
