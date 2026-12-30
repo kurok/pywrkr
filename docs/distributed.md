@@ -112,6 +112,10 @@ Whatever the secret, a worker refuses a configuration when:
   `PYWRKR_DENY_PRIVATE_TARGETS` set.
 
 Headers and tags must map strings to strings, and cookies must be a list of `name=value` strings.
+A WebSocket step's `hold` travels as a nonnegative number of seconds. An omitted or null value
+disables the hold. Feeder strategies must be `loop`, `sequential`, `random`, or `unique`. An
+omitted strategy defaults to `loop`.
+
 A worker needs a positive duration or a request count. Virtual users have a default duration
 of 60 seconds. A worker assigned zero requests finishes without sending any.
 
@@ -136,7 +140,9 @@ divided by it. Thresholds, `--baseline`, `--fail-on`, `--fail-on-rate`, `--json`
 The master discards a worker result if its reported send span exceeds the time since the master
 started distributing the configuration plus one closing interval. At a fixed rate, that interval
 is one request at the cluster rate, even when a worker sent just one request. For a ramp or
-traffic profile, the closing interval can be as long as the elapsed time.
+traffic profile, the closing interval can be as long as the elapsed time. To account for clock
+drift between hosts, the master adds 0.02% to the elapsed time, up to one second, before
+calculating this limit.
 
 ```text
   Duration:          2.00s

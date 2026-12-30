@@ -492,6 +492,7 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
 def _deserialize_scenario_step(data: dict) -> ScenarioStep:
     if not isinstance(data, dict) or not isinstance(data.get("headers", {}), dict):
         raise ValueError("scenario steps and their headers must be objects")
+    hold = data.get("hold")
     step_label = data.get("name") or default_step_name(data.get("method", "GET"), data["path"])
     return ScenarioStep(
         path=data["path"],
@@ -510,7 +511,7 @@ def _deserialize_scenario_step(data: dict) -> ScenarioStep:
         ws=data.get("ws"),
         send=data.get("send"),
         expect_message_contains=data.get("expect_message_contains"),
-        hold=data.get("hold", 0.0) or 0.0,
+        hold=0.0 if hold is None else _non_negative("scenario step hold", hold),
     )
 
 
@@ -555,6 +556,17 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
             raise ValueError(f"invalid scenario {key}")
     if not isinstance(data.get("steps", []), list):
         raise ValueError("scenario steps must be an array")
+    feeders = {}
+    for name, spec in (data.get("data") or {}).items():
+        strategy = spec.get("strategy", FEEDER_STRATEGIES[0])
+        if strategy not in FEEDER_STRATEGIES:
+            raise ValueError("invalid scenario feeder strategy")
+        feeders[name] = Feeder(
+            name=name,
+            strategy=strategy,
+            rows=tuple(spec.get("rows", [])),
+            source=spec.get("source", ""),
+        )
     think_time = data.get("think_time")
     if not data.get("think_time_set"):
         # An earlier master sends 0.0 for "not set".
@@ -567,15 +579,7 @@ def _deserialize_scenario(data: dict | None) -> Scenario | None:
         on_extract_failure=data.get("on_extract_failure", defaults.on_extract_failure),
         on_template_error=data.get("on_template_error", defaults.on_template_error),
         session=data.get("session", defaults.session),
-        data={
-            name: Feeder(
-                name=name,
-                strategy=spec.get("strategy", FEEDER_STRATEGIES[0]),
-                rows=tuple(spec.get("rows", [])),
-                source=spec.get("source", ""),
-            )
-            for name, spec in (data.get("data") or {}).items()
-        },
+        data=feeders,
     )
 
 
@@ -1406,6 +1410,9 @@ _DEFAULT_MAX_RATE_SPAN = 365 * 24 * 60 * 60
 
 def _rate_span_limit(config: BenchmarkConfig, elapsed: float) -> float:
     """Bound RateLimiter.send_span() by elapsed time plus one closing slot."""
+    # The hosts measure elapsed time on different monotonic clocks. Allow
+    # 200 ppm of drift, capped at one second even for a long run.
+    elapsed += min(elapsed * 0.0002, 1.0)
     if config.rate is None or config.rate <= 0:
         return elapsed
     if config.traffic_profile is not None or config.rate_ramp is not None:

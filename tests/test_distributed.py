@@ -115,6 +115,30 @@ class TestConfigSerialization(unittest.TestCase):
                     _deserialize_config({**base, **bad})
                 self.assertNotIn("private-value", str(caught.exception))
 
+    def test_wire_feeder_strategy_is_checked_and_defaults_to_loop(self):
+        feeder = {"rows": [{"id": "1"}]}
+        scenario = {"steps": [{"path": "/"}], "data": {"accounts": feeder}}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": scenario}
+        self.assertEqual(_deserialize_config(wire).scenario.data["accounts"].strategy, "loop")
+        for strategy in ("private-value", None, []):
+            with self.subTest(strategy=strategy):
+                feeder["strategy"] = strategy
+                with self.assertRaisesRegex(ValueError, "strategy") as error:
+                    _deserialize_config(wire)
+                self.assertNotIn("private-value", str(error.exception))
+
+    def test_wire_hold_requires_a_nonnegative_number_or_null(self):
+        url = "ws://localhost/chat"
+        step = {"path": url, "ws": url}
+        wire = {"url": "http://localhost/", "duration": 1, "scenario": {"steps": [step]}}
+        for hold, expected in ((None, 0.0), (0, 0.0), (0.5, 0.5)):
+            step["hold"] = hold
+            self.assertEqual(_deserialize_config(wire).scenario.steps[0].hold, expected)
+        for hold in ("bad", False, [], -1, float("inf")):
+            with self.subTest(hold=hold), self.assertRaisesRegex(ValueError, "hold"):
+                step["hold"] = hold
+                _deserialize_config(wire)
+
     def test_wire_defaults_count_only_and_zero_work_shards(self):
         url = "http://localhost/"
         with self.assertRaises((ValueError, TypeError)):
@@ -543,6 +567,21 @@ class TestStatsSerialization(unittest.TestCase):
             with self.subTest(span=span), self.assertRaisesRegex(ValueError, "rate_span"):
                 _deserialize_stats({"total_requests": 10, "rate_span": span}, max_span=limit)
         self.assertEqual(_deserialize_stats({"rate_span": 4.0}, max_span=4.0).rate_span, 4.0)
+
+    def test_rate_span_allows_bounded_clock_drift(self):
+        config = BenchmarkConfig(
+            url="http://localhost/", duration=None, num_requests=10002, rate=10
+        )
+        # A worker clock running 100 ppm fast adds 0.1s over 1000s, on top of the 0.1s slot.
+        limit = _dist._rate_span_limit(config, elapsed=1000)
+        stats = _deserialize_stats({"rate_span": 1000.2}, max_rate_span=limit)
+        self.assertEqual(stats.rate_span, 1000.2)
+        config.rate = 0.1
+        for elapsed, span in ((0.01, 15.0), (100000, 100012.0)):
+            with self.subTest(elapsed=elapsed), self.assertRaisesRegex(ValueError, "rate_span"):
+                _deserialize_stats(
+                    {"rate_span": span}, max_rate_span=_dist._rate_span_limit(config, elapsed)
+                )
 
     def test_empty_stats_roundtrip(self):
         stats = WorkerStats()

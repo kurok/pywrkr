@@ -983,6 +983,16 @@ class TestWorkerRequiresSecretAndValidTarget(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("step 2", reply["error"])
 
+    async def test_worker_refuses_invalid_websocket_hold(self):
+        url = "ws://127.0.0.1:1/chat"
+        step = {"path": url, "ws": url, "hold": "PRIVATE-VALUE"}
+        rc, reply = await self._run_against_fake_master(
+            {"url": "http://127.0.0.1:1/", "duration": 1, "scenario": {"steps": [step]}}
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(reply["type"], "error")
+        self.assertNotIn("PRIVATE-VALUE", reply["error"])
+
     async def test_worker_rejects_non_http_metrics_endpoint(self):
         for field_name in ("otel_endpoint", "prom_remote_write"):
             with self.subTest(field=field_name):
