@@ -927,7 +927,8 @@ Examples:
         help=(
             "Do not copy this request header into the generated steps, even with "
             "--preserve-headers (repeatable, case-insensitive). Adds to the "
-            "default skip list (host, connection, content-length, user-agent, "
+            "default skip list (host, connection, content-length, "
+            "transfer-encoding and other headers of one connection, user-agent, "
             "referer, origin, accept-encoding and the sec-* fetch hints)"
         ),
     )
