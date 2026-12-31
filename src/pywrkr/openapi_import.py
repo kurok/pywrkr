@@ -596,17 +596,20 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     return spec
 
 
-def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
+def _resolve(node: Any, spec: dict, depth: int = 0, siblings: "list[dict] | None" = None) -> Any:
     """Follow a single-document ``$ref``.
 
     Cross-document refs are out of scope; they are reported where they are
-    found rather than resolved to nothing and silently dropped.
+    found rather than resolved to nothing and silently dropped. The keys next to
+    each ``$ref`` are added to *siblings*, the closest first.
     """
     if not isinstance(node, dict) or "$ref" not in node:
         return node
     if depth >= _MAX_REF_DEPTH:
         raise SpecError(f"$ref chain longer than {_MAX_REF_DEPTH} hops; the document has a cycle")
     ref = node["$ref"]
+    if siblings is not None and len(node) > 1:
+        siblings.append({key: value for key, value in node.items() if key != "$ref"})
     pointer = ""
     if isinstance(ref, str) and ref.startswith("#"):
         # Decode the local URI fragment before interpreting JSON Pointer tokens.
@@ -634,7 +637,43 @@ def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
                     target = target[index]
                     continue
         raise SpecError(f"$ref {ref!r} does not resolve: no {part!r} at that level")
-    return _resolve(target, spec, depth + 1)
+    return _resolve(target, spec, depth + 1, siblings)
+
+
+#: The keys next to a ``$ref`` that say something about the shape of the value.
+_SHAPE_KEYS = frozenset(("properties", "required", "type", "format", "items"))
+
+
+def _resolve_schema(node: Any, spec: dict, depth: int = 0) -> "tuple[Any, list[dict]]":
+    """The schema that *node* stands for, and where to look for its value, in order.
+
+    In OpenAPI 3.1 the keys next to a ``$ref`` apply too, and in 3.0 they do not.
+    A value there is meant for this use of the schema, so it comes before the
+    target's. Of the other keys, those that the target lacks are added to it. Its
+    ``allOf``, ``anyOf`` and ``oneOf`` are not: they would hide the target.
+    """
+    siblings: list[dict] = []
+    schema = _resolve(node, spec, depth, siblings)
+    if not isinstance(schema, dict):
+        return schema, []
+    if not siblings or str(spec.get("openapi", "")).startswith("3.0"):
+        return schema, [schema]
+    sources = [*siblings, schema]
+    if not any(_SHAPE_KEYS & extra.keys() for extra in siblings):
+        return schema, sources
+    _count_example_data(_BUILT_VALUE_SIZE * len(schema))
+    merged = dict(schema)
+    for extra in reversed(siblings):
+        for key, value in extra.items():
+            if key == "properties" and isinstance(value, dict):
+                own = merged.get(key)
+                merged[key] = {**own, **value} if isinstance(own, dict) else value
+            elif key == "required" and isinstance(value, list):
+                own = merged.get(key)
+                merged[key] = [*own, *value] if isinstance(own, list) else value
+            elif key in _SHAPE_KEYS:
+                merged.setdefault(key, value)
+    return merged, sources
 
 
 def _typed(value: Any, kind: type, where: str) -> Any:
@@ -891,22 +930,23 @@ def _example_from_schema(
         return None, False
     _count_example_data(_BUILT_VALUE_SIZE)
     try:
-        schema = _resolve(schema, spec, depth)
+        schema, sources = _resolve_schema(schema, spec, depth)
     except SpecError:
         return None, False
     if not isinstance(schema, dict):
         return None, False
 
-    for single, multiple in (("example", "examples"), ("default", "enum")):
-        if single in schema and (allow_null or schema[single] is not None):
-            return schema[single], True
-        choices = schema.get(multiple)
-        if isinstance(choices, list):
-            for value in choices:
-                if allow_null or value is not None:
-                    return value, True
-    if isinstance(schema.get("const"), (str, int, float, bool, list, dict)):
-        return schema["const"], True
+    for source in sources:
+        for single, multiple in (("example", "examples"), ("default", "enum")):
+            if single in source and (allow_null or source[single] is not None):
+                return source[single], True
+            choices = source.get(multiple)
+            if isinstance(choices, list):
+                for value in choices:
+                    if allow_null or value is not None:
+                        return value, True
+        if isinstance(source.get("const"), (str, int, float, bool, list, dict)):
+            return source["const"], True
 
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
@@ -942,14 +982,7 @@ def _schema_value(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
     value, exact = _example_from_schema(schema, spec, depth)
     if value is not None or not exact or _schema_allows(schema, "null", spec):
         return value, exact
-    given = {
-        key: [v for v in val if v is not None]
-        if key in ("examples", "enum") and isinstance(val, list)
-        else val
-        for key, val in _resolve(schema, spec).items()
-        if val is not None
-    }
-    value, exact = _example_from_schema(given, spec, depth)
+    value, exact = _example_from_schema(schema, spec, depth, allow_null=False)
     return value, exact and value is not None
 
 
