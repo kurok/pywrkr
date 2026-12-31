@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--ws-expect-reply`, a message that the server sent on its own and that has arrived when the next `--ws-message` is sent, such as a greeting on connect, is counted in `unexpected_replies` and no longer taken for the reply. Every round trip after it came out near zero, so a latency threshold could pass on a slow server. A close that has arrived by then ends the socket without a further message. **Behaviour change:** round-trip times against such a server are higher than in older baselines, and a server that closes after its reply gives fewer requests, so a higher `error_rate`. (#963)
+
 ## [7.0.0] - 2026-12-23
 
 A reliability release: results, thresholds and exit codes are right in many cases where a run could pass without its check or fail by chance, distributed runs keep the load and the statistics of a single run, and input that cannot work is refused before the first request.

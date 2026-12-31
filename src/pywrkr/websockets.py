@@ -141,6 +141,10 @@ def _build_ssl_context(config: BenchmarkConfig) -> "ssl.SSLContext | None":
 _STOP_REPLY_SECONDS = 1.0
 
 
+#: Frames that aiohttp answers itself.
+_CONTROL_FRAMES = (aiohttp.WSMsgType.PING, aiohttp.WSMsgType.PONG)
+
+
 class _ReplyWaiter:
     """Bounded reads on one socket, cut short when the run stops.
 
@@ -169,6 +173,17 @@ class _ReplyWaiter:
             return None
         finally:
             self._limit = None
+
+    def has_buffered_frame(self) -> bool:
+        """Whether a frame for the caller has already arrived.
+
+        aiohttp has no public way to ask. A read that finds nothing is no
+        substitute: it costs half the message rate of a fast server, and after
+        it aiohttp no longer waits for the peer's close frame. So a buffered
+        ping or pong, which ``receive`` does not return, does not count.
+        """
+        buffered = getattr(getattr(self._ws, "_reader", None), "_buffer", ())
+        return any(entry[0].type not in _CONTROL_FRAMES for entry in buffered)
 
     async def watch_stop(self) -> None:
         """Shorten the read in progress when the run stops."""
@@ -623,12 +638,18 @@ async def _send_loop(
     reply_lost = False
     try:
         while not stop.is_set():
-            # A frame that came after its message was given up, and before the
-            # next one is sent, cannot answer the next one.
-            while reply_lost and (overdue := await replies.receive(0)) is not None:
-                if not _account_message(overdue, stats, ws_stats):
+            # A frame that came before the next message is sent cannot answer it:
+            # a greeting, a push, or a reply whose message was given up. If it
+            # stayed, every later round trip would be timed against it.
+            while ws_config.expect_reply and (reply_lost or replies.has_buffered_frame()):
+                early = await replies.receive(0)
+                if early is None:
+                    break
+                if not _account_message(early, stats, ws_stats):
                     return None
                 ws_stats.unexpected_replies += 1
+                if stop.is_set():  # a peer that never pauses must not hold up the end
+                    return None
 
             payload = ws_config.messages[index % len(ws_config.messages)]
             index += 1

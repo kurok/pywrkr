@@ -203,6 +203,12 @@ after that reply is given up:
 - Replies carry no message ID. A reply that comes later than two timeouts can be taken for the reply
   to the next message, so its round-trip time is too short. If replies can be that late, use a longer
   `--ws-reply-timeout`.
+- A message that the server sends on its own, such as a greeting, is counted in `unexpected_replies`
+  and is not timed if it has arrived when pywrkr sends its next message.
+- One that arrives while pywrkr waits for a reply is taken for that reply. The real reply is then
+  dropped if it arrives before the next message is sent. If `--ws-message-interval` is shorter than the
+  server's response time, it does not, and the round-trip times that follow can be too short as well.
+  Use a longer interval for such a server.
 - When the run stops, a message in flight gets at most one more second for its reply. Without one it
   is a `ws_reply_timeout` error.
 
