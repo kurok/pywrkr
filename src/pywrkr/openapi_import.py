@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -231,18 +232,37 @@ class ImportReport:
 
 _YAML_TAG = "tag:yaml.org,2002:"
 
+#: The plain values that are not text: type, pattern and possible first characters.
+#: Null and booleans as in YAML 1.2. Of the numbers, not ``+1555``, ``007``, ``0x1F``,
+#: ``.inf`` or ``12e5``: they are more often an id, and would be sent changed.
+_YAML_SCALARS = (
+    ("null", re.compile(r"(?:null|Null|NULL|~|)\Z"), ["n", "N", "~", ""]),
+    ("bool", re.compile(r"(?:true|True|TRUE|false|False|FALSE)\Z"), list("tTfF")),
+    ("int", re.compile(r"-?(?:0|[1-9][0-9]*)\Z"), list("-0123456789")),
+    (
+        "float",
+        re.compile(r"-?(?:\.[0-9]+|(?:0|[1-9][0-9]*)\.[0-9]*)(?:[eE][-+]?[0-9]+)?\Z"),
+        list("-.0123456789"),
+    ),
+)
+
+#: Boolean fields of OpenAPI. Text there means nothing, and ``required: no`` as
+#: text would be true, so these still accept the YAML 1.1 words.
+_YAML_FLAGS = frozenset(("required", "explode", "nullable", "allowReserved"))
+_YAML_FLAG_WORDS = frozenset(("yes", "no", "on", "off"))
+
 
 def _json_types_loader(yaml: Any) -> Any:
     """A SafeLoader that gives only what JSON can hold, as an OpenAPI document may use.
 
-    A date, a binary value and every mapping key (``200``, ``on``) stay the text
+    A date, a binary value, every mapping key (``200``, ``on``) and a value that
+    only YAML 1.1 reads as a boolean or a number (``NO``, ``12:30``) stay the text
     that was written. A value that does not fit its type is an error with a position.
     """
-    timestamp = f"{_YAML_TAG}timestamp"
 
     class _JsonTypesLoader(yaml.SafeLoader):
         yaml_implicit_resolvers = {
-            first: [(tag, pattern) for tag, pattern in entries if tag != timestamp]
+            first: [(tag, pattern) for tag, pattern in entries if tag == f"{_YAML_TAG}merge"]
             for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
         }
 
@@ -255,7 +275,31 @@ def _json_types_loader(yaml: Any) -> Any:
                     else (key, value)
                     for key, value in node.value
                 ]
+                self._read_flags(node)
             return super().construct_mapping(node, deep)
+
+        def _read_flags(self, node: Any) -> None:
+            """Give the boolean type to a plain yes/no/on/off where only a boolean fits."""
+            fields = {
+                key.value: value
+                for key, value in node.value
+                if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+            }
+            wanted = _YAML_FLAGS
+            if "type" in fields and fields["type"].value == "boolean":
+                wanted = wanted | {"default", "example"}
+            for name in wanted & fields.keys():
+                value = fields[name]
+                if (
+                    value.style is None
+                    and value.tag == f"{_YAML_TAG}str"
+                    and value.value.lower() in _YAML_FLAG_WORDS
+                ):
+                    value.tag = f"{_YAML_TAG}bool"
+
+        def construct_yaml_float(self, node: Any) -> Any:
+            value = super().construct_yaml_float(node)
+            return value if math.isfinite(value) else node.value
 
         def construct_object(self, node: Any, deep: bool = False) -> Any:
             try:
@@ -266,7 +310,10 @@ def _json_types_loader(yaml: Any) -> Any:
                     None, None, f"the value is not a valid {kind}", node.start_mark
                 ) from None
 
-    _JsonTypesLoader.add_constructor(timestamp, yaml.SafeLoader.construct_yaml_str)
+    for kind, pattern, first in _YAML_SCALARS:
+        _JsonTypesLoader.add_implicit_resolver(f"{_YAML_TAG}{kind}", pattern, first)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}float", _JsonTypesLoader.construct_yaml_float)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}timestamp", yaml.SafeLoader.construct_yaml_str)
     _JsonTypesLoader.add_constructor(f"{_YAML_TAG}binary", yaml.SafeLoader.construct_yaml_str)
     _JsonTypesLoader.add_constructor(f"{_YAML_TAG}set", yaml.SafeLoader.construct_yaml_map)
     return _JsonTypesLoader
