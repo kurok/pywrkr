@@ -253,6 +253,8 @@ pywrkr compare 'baselines/*.json' current.json --fail-on "p95 > +10%"
 - If any file reports `total_errors`, a legacy file with zero requests and no `total_errors`
   contributes zero to the mean error count and pooled run-level rate. If a file with requests
   omits `total_errors`, both metrics are unknown and their comparison rules fail as unevaluated.
+- The `error_rate` of a step is unknown in the same way if a file of a run with errors does not say
+  how many the step had.
 - A step or percentile that only some files have is averaged over those files. The output notes
   steps with fewer runs.
 - Files that disagree on a config field are reported, and fail under `--strict-config`.
