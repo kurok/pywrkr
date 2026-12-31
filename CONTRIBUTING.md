@@ -41,6 +41,7 @@ pywrkr/
       config.py             data structures, defaults, scenario loading, TLS settings
       workers.py            worker coroutines and benchmark runners
       backends.py           HTTP/1.1 (aiohttp) and HTTP/2 (httpx) backends
+      h2_pool.py            HTTP/2 connection pool that respects stream limits
       websockets.py         WebSocket mode
       traffic_profiles.py   traffic profiles and rate limiter
       templating.py         scenario variables and extraction
