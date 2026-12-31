@@ -1747,9 +1747,9 @@ def generate_gatling_html_report(
     if websocket:
         error_table_html = _websocket_html_table(websocket) + error_table_html
 
-    mean_latency = "n/a" if all_failed else format_duration(latency.get("mean", 0))
-    p95_latency = "n/a" if all_failed else format_duration(percentiles.get("p95", 0))
-    p99_latency = "n/a" if all_failed else format_duration(percentiles.get("p99", 0))
+    def latency_card(value: float | None) -> str:
+        return "n/a" if all_failed or value is None else format_duration(value)
+
     if all_failed:
         p95_class = p99_class = ""
 
@@ -1768,10 +1768,10 @@ def generate_gatling_html_report(
         "rps_display": esc(f"{results.get('requests_per_sec', 0):,.1f}"),
         "errors_display": esc(f"{stats.errors:,} ({error_rate:.1f}%)"),
         "errors_class": errors_class,
-        "mean_latency": esc(mean_latency),
-        "p95_latency": esc(p95_latency),
+        "mean_latency": esc(latency_card(latency.get("mean"))),
+        "p95_latency": esc(latency_card(percentiles.get("p95"))),
         "p95_class": p95_class,
-        "p99_latency": esc(p99_latency),
+        "p99_latency": esc(latency_card(percentiles.get("p99"))),
         "p99_class": p99_class,
         "transfer_rate": esc(format_bytes(results.get("transfer_per_sec_bytes", 0))),
         "banner_html": _banner_html(

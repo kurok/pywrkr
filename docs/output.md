@@ -587,6 +587,8 @@ It contains:
 - Per-step, WebSocket and error tables, when they apply.
 
 If every request failed, the latency cards show `n/a` and the latency charts are empty.
+The mean, p95 and p99 cards also show `n/a` when no latency was measured.
+A measured zero still appears as `0.00us`.
 
 With `--url-file` and two or more endpoints, each endpoint writes `report-1.html`,
 `report-2.html`, and so on.
