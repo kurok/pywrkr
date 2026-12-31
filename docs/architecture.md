@@ -48,6 +48,7 @@ All paths are under `src/pywrkr/`.
 | Module | Purpose |
 |--------|---------|
 | `backends.py` | One interface over aiohttp (HTTP/1.1) and httpx (HTTP/2), TLS checks, latency tracing |
+| `h2_pool.py` | Connection pool for `--http2` that opens another connection when one has no free stream |
 | `redirects.py` | Removes custom headers when a redirect leaves the first origin |
 | `netguard.py` | Refuses private addresses when `PYWRKR_DENY_PRIVATE_TARGETS` is set |
 

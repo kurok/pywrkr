@@ -61,6 +61,10 @@ all responses used one protocol. Check the `HTTP Versions` line or `http_version
 connections is usually much lower than `-c`. Keep this in mind when you compare an HTTP/1.1 run with
 an HTTP/2 run.
 
+A connection carries as many streams as the server allows, and at most 100. When all are in use,
+pywrkr opens another connection. For example, `-c 40` against a server that allows 10 streams uses 4
+connections.
+
 Virtual users share a transport and keep separate cookies. When a run starts on `http://` with
 `--follow-redirects`, users share one transport per scheme. An HTTPS hop negotiates HTTP/2 or
 HTTP/1.1 over TLS. Both pools can keep idle connections open, but a shared semaphore enforces

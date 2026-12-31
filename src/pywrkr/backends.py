@@ -1241,22 +1241,37 @@ class HttpxBackend(Backend):
         # client meant -u 200 -c 10 opened up to 2000 connections and 200 TLS
         # handshakes -- the opposite of what h2 mode is for.
         verify = self._verify()
-        self._transport = self._httpx.AsyncHTTPTransport(
-            http2=True,
+        self._transport = self._new_transport(
             # Cleartext h2 has no ALPN handshake, so HTTP/1.1 has to be off for
             # the client to use HTTP/2 prior knowledge. Over TLS both stay on so
             # ALPN can legitimately fall back to h1.
             http1=not self._cleartext,
-            limits=self._limits,
             verify=verify,
         )
         # h2c prior knowledge forces h2 even if a TLS redirect negotiates
         # HTTP/1.1. Route HTTPS hops through a shared ALPN-capable pool.
         self._mounts = {}
         if self._cleartext and config.follow_redirects:
-            self._mounts["https://"] = self._httpx.AsyncHTTPTransport(
-                http2=True, http1=True, limits=self._limits, verify=verify
-            )
+            self._mounts["https://"] = self._new_transport(http1=True, verify=verify)
+
+    def _new_transport(self, http1: bool, verify: "ssl.SSLContext | bool"):
+        """An HTTP/2 transport that opens a connection when the others have no free stream."""
+        from pywrkr.h2_pool import StreamAwarePool
+
+        transport = self._httpx.AsyncHTTPTransport(
+            http2=True, http1=http1, limits=self._limits, verify=verify
+        )
+        # httpx has no option for the pool. The one it built has no connection yet.
+        built = transport._pool
+        transport._pool = StreamAwarePool(
+            ssl_context=built._ssl_context,
+            max_connections=built._max_connections,
+            max_keepalive_connections=built._max_keepalive_connections,
+            keepalive_expiry=built._keepalive_expiry,
+            http1=built._http1,
+            http2=built._http2,
+        )
+        return transport
 
     def _verify(self) -> "ssl.SSLContext | bool":
         """The same trust as the default backend. httpx alone reads only certifi's CAs."""
