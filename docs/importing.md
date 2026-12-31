@@ -209,7 +209,11 @@ Steps are named after `operationId`, or `METHOD /path`.
 
 A key without a value (null in YAML) counts as empty. If `parameters`, `tags`, `requestBody` or
 `components` has another type, or a YAML value does not fit its tag (`!!int abc`), the import stops
-with exit code 64. In YAML, a date and every key (`200`, `on`) stay the text that is written.
+with exit code 64. In YAML, a date and every key (`200`, `on`) stay
+the text that is written. So does a value that only YAML 1.1 reads as a boolean or a number, such as
+`NO`, `on`, `12:30`, `1_000`, `0x1F`, `007` or `+1555`. The fields `required`, `explode`, `nullable` and
+`allowReserved`, and the default or example of a `type: boolean` schema, still accept `yes`, `no`, `on`
+and `off`.
 
 ### The report
 

@@ -149,7 +149,7 @@ paths:
         ("components: {x: 5}\npaths: {/a: {$ref: '#/components/x'}}", "must be an object, got int"),
         ("paths: {/a: {get: {summary: !!int 'abc'}}}", "line 3, column 29: the value is not a"),
         ("paths: {/a: {get: {summary: !!bool 'abc'}}}", "the value is not a valid bool"),
-        ("paths: {/a: {get: {summary: 0x_}}}", "the value is not a valid int"),
+        ("paths: {/a: {get: {summary: !!int 0x_}}}", "the value is not a valid int"),
         (
             "paths: {/a: {get: {requestBody: {content: {application/json: {example: &a [*a]}}}}}}",
             "the generated scenario cannot be loaded",
