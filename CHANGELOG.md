@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` uses the `servers` of an operation or a path item, which were ignored without a note. Their path is in the step, and a URL file gets their host. A scenario has one host, so the report names the operations of another one. (#970)
 - `openapi-import` no longer reads unquoted YAML values such as `NO`, `on`, `12:30`, `1_000` and `007` as booleans and numbers, which sent `false`, `true`, `750`, `1000` and `7`. They stay the text that is written, as OpenAPI requires. **Behaviour change:** write an example number in plain decimal digits, because `1_000` and `0x1F` are text now. (#968)
 - `openapi-import` uses `default`, `example`, `examples`, `enum` and `const` next to a schema `$ref` in OpenAPI 3.1, as FastAPI writes them. The value of the referenced schema was used instead, or the parameter was reported as missing. In 3.0 they are still ignored, as that version requires. **Behaviour change:** a new import of the same 3.1 document can have other values. (#969)
+- `openapi-import` no longer writes a header parameter that has the name of the auth header, in any case. It replaced the `${...}` credential or added a second header next to it. (#971)
 
 ## [7.0.0] - 2026-12-23
 

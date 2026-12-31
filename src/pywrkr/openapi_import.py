@@ -1750,6 +1750,8 @@ def _render_parameters(
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
             continue  # nowhere to put it, so there is no value to ask for
+        if location == "header" and name.lower() in supplied_headers:
+            continue  # the credential, or the type of the body
         if location not in _DEFAULT_STYLES:
             if param.get("required"):
                 notes.append(
@@ -1763,8 +1765,6 @@ def _render_parameters(
         # a requirement to include the parameter.
         recover_null = required and location != "path" and exact and value is None
         if recover_null:
-            if location == "header" and name.lower() in supplied_headers:
-                continue
             value, exact = _parameter_value(param, spec, allow_null=False)
         missing = not exact or value is None
         if missing and not required:
