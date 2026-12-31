@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A step whose errors are not in the results file of a run with errors, as in files of old versions, has no `error_rate` instead of 0%. A `--threshold` on it is `not measured` (exit code 2) and a `--fail-on` rule is `UNKNOWN` (exit code 3), where both could pass. **Behaviour change:** record such baselines again. (#979)
 - pytest plugin: a test with a `pywrkr` marker that starts no benchmark itself, for example because `pywrkr_result` is not in its signature, now runs the one of its marker after the test body. It passed without sending a request. **Behaviour change:** such a test now puts load on the target and can fail. This includes every test in a marked class or module. (#980)
 - pytest plugin: when a plugin such as pytest-rerunfailures runs a test again, a breached threshold of the first attempt no longer fails a later attempt that passes. (#981)
+- Distributed runs with `--export-interval`: when a worker sent two reports between two snapshots of the master, the first one was dropped, so rates were too low and a latency spike could vanish. Both now count in the next snapshot. (#985)
 
 ## [7.0.0] - 2026-12-23
 
