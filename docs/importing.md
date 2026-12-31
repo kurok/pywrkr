@@ -245,6 +245,11 @@ writes a scenario with no steps, which cannot be run.
 - A relative `servers[].url`, such as `/api/v1`, also becomes part of each step. The host comes from
   `--base-url`, or from the URL that you imported the spec from. With neither, pass the URL when you
   run.
+- A spec without `servers` that you import from a URL gets the host of that URL.
+- `servers` of an operation, or else of its path item, replace the top-level list for its steps. A
+  scenario has one `base_url`, so the report lists the operations whose server is another host. Import
+  those on their own with `--include`. A URL file gets the right host on each line, so credentials
+  that you pass with `-H` or `-C` go to every host in it.
 - In a templated `servers[].url`, such as `https://{region}.example.com/v2`, the `default` of each
   variable is used. If one has none, the entry is ignored and listed under Skipped.
 - `--base-url` with a path replaces the server URL completely. Without a path it keeps the path of a
