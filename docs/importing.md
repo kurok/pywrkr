@@ -204,7 +204,8 @@ pywrkr does not invent data such as ids.
   public, so such a step (a login, for example) gets no auth header. If the spec has no `security`
   at all, every step gets all schemes. HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
-  the report. No credentials are written.
+  the report. No credentials are written. A header parameter with the name of such a header, in any
+  case, is left out, because the scheme already gives it.
 
 Steps are named after `operationId`, or `METHOD /path`.
 
