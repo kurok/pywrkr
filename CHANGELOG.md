@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - With `--ws-expect-reply`, a message that the server sent on its own and that has arrived when the next `--ws-message` is sent, such as a greeting on connect, is counted in `unexpected_replies` and no longer taken for the reply. Every round trip after it came out near zero, so a latency threshold could pass on a slow server. A close that has arrived by then ends the socket without a further message. **Behaviour change:** round-trip times against such a server are higher than in older baselines, and a server that closes after its reply gives fewer requests, so a higher `error_rate`. (#963)
 - With `--http2` and `-c` above the stream limit of one connection (the server's limit, at most 100), pywrkr opens more connections. The surplus requests waited inside the client, so the run never reached `-c` and the wait was reported as the target's latency. A server that announces no limit, such as Node.js, got one request at a time. A limit that the server lowers later is now kept too, where requests failed with `LocalProtocolError`. The `http2` extra needs httpcore 1.0.3 or later. **Behaviour change:** such runs send more load and report lower latencies than older baselines. (#964)
+- `openapi-import` of a spec without `servers` from a URL writes the host of that URL as `base_url`, as documented. It was missing, and `--format url-file` refused the spec. (#967)
+- `openapi-import` uses the `servers` of an operation or a path item, which were ignored without a note. Their path is in the step, and a URL file gets their host. A scenario has one host, so the report names the operations of another one. (#970)
 
 ## [7.0.0] - 2026-12-23
 

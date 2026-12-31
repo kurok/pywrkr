@@ -152,6 +152,9 @@ class Operation:
     success_status: "int | None" = None
     #: Names of the security schemes it needs; None: the spec's top-level list applies.
     security: "list[str] | None" = None
+    #: The ``servers`` of the operation and of its path item, the closest first.
+    #: Empty: the top-level list applies.
+    servers: "list[list]" = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -191,6 +194,8 @@ class ImportReport:
     output_format: str = "scenario"
     #: How many steps, or lines of a URL file, were written.
     step_count: int = 0
+    #: ``scheme://host`` for each step, for the output that can hold more than one.
+    step_hosts: "list[str]" = field(default_factory=list)
 
     def summary_lines(self) -> list[str]:
         """The end-of-run report: what still needs a human."""
@@ -654,7 +659,12 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
             if wanted_tags and not ({t.lower() for t in tags} & wanted_tags):
                 continue
             shared = _typed(path_item.get("parameters"), list, f"{path}: `parameters`")
-            operations.append(_build_operation(spec, method, path, raw, tags, shared, skipped))
+            operation = _build_operation(spec, method, path, raw, tags, shared, skipped)
+            lists = [holder.get("servers") for holder in (raw, path_item)]
+            operation.servers = [
+                entries for entries in lists if isinstance(entries, list) and entries
+            ]
+            operations.append(operation)
 
     if mutating_seen and not (wanted - set(SAFE_METHODS)):
         skipped.append(
@@ -976,15 +986,18 @@ def _fill_server_variables(entry: dict, url: str) -> "str | None":
     return None if "{" in url or "}" in url else url
 
 
+_ADD_PATH_ADVICE = " Add the path to --base-url if the target needs it."
+
+
 def _server(
-    spec: dict, base_url: "str | None", spec_url: "str | None", skipped: list[str]
-) -> tuple[str, str, "str | None"]:
-    """The ``scheme://host`` to request, the path in front of every step, and a note.
+    servers: Any, base_url: "str | None", spec_url: "str | None", skipped: list[str]
+) -> "tuple[str, str, str | None] | None":
+    """The ``scheme://host`` to request, the path in front of a step, and a note.
 
     An absolute server URL gives both. A relative one is resolved against
     *spec_url*, where the document came from. *base_url* replaces the scheme and
     host, and also the path when it has one or when the server URL is absolute.
-    The host is empty when nothing names one.
+    The host is empty when nothing names one. None: *servers* has no usable entry.
     """
     given = urlsplit(base_url) if base_url else None
     origin = f"{given.scheme}://{given.netloc}" if given else ""
@@ -992,7 +1005,6 @@ def _server(
         return origin, given.path.rstrip("/"), None
 
     relative: "tuple[str, str] | None" = None
-    servers = spec.get("servers")
     for entry in servers if isinstance(servers, list) else []:
         if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
             continue
@@ -1023,7 +1035,7 @@ def _server(
                 if path:
                     notes.append(
                         f"--base-url replaces the server URL of the spec, whose path `{path}` is "
-                        "not in the steps. Add the path to --base-url if the target needs it."
+                        f"not in the steps.{_ADD_PATH_ADVICE}"
                     )
                 return origin, "", " ".join(notes) or None
             if url != written and "{" in written:
@@ -1033,7 +1045,7 @@ def _server(
             return host, path, " ".join(notes) or None
         if path:
             notes.append(
-                f"The server URL of the spec is relative: every step path starts with `{path}`."
+                f"The server URL of the spec is relative, so the step paths start with `{path}`."
             )
         note = " ".join(notes)
         if given or spec_url:
@@ -1042,7 +1054,94 @@ def _server(
         relative = relative or (path, note)
     if relative:
         return "", relative[0], relative[1] or None
-    return origin, "", None
+    return None
+
+
+@dataclass
+class _Place:
+    """Where one step goes: ``scheme://host`` and the path in front of its own."""
+
+    host: str
+    prefix: str
+    #: What to say about a server that is not the one of the document.
+    notes: "tuple[str, ...]" = ()
+
+
+def _place_operations(
+    spec: dict, config: OpenApiImportConfig, operations: "list[Operation]", skipped: list[str]
+) -> "tuple[str, list[_Place], str | None]":
+    """The host for the whole file, the place of each operation, and a note.
+
+    The closest ``servers`` list with a usable entry applies: of the operation, its
+    path item or the document.
+    """
+    given = urlsplit(config.base_url) if config.base_url else None
+    # No servers at all means the one server "/", next to the document.
+    top_level = spec.get("servers") or ([{"url": "/"}] if config.spec_url else [])
+    default = _server(top_level, config.base_url, config.spec_url, skipped)
+    host, prefix, note = default or (f"{given.scheme}://{given.netloc}" if given else "", "", None)
+
+    # Operations of one path item share a list, so read it once.
+    known: "dict[tuple[int, ...], _Place]" = {}
+
+    def own_place(lists: "list[list]") -> _Place:
+        notes: list[str] = []
+        for servers in lists:
+            found = _server(servers, config.base_url, config.spec_url, notes)
+            if found:
+                own_host, own_prefix, own_note = found
+                if own_note:
+                    # Two different paths cannot both go into --base-url.
+                    notes.append(own_note.replace(_ADD_PATH_ADVICE, ""))
+                # A relative URL has no host of its own.
+                return _Place(own_host or host, own_prefix, tuple(notes))
+        return _Place(host, prefix, tuple(notes))
+
+    places = []
+    for operation in operations:
+        key = tuple(map(id, operation.servers))
+        if key not in known:
+            known[key] = own_place(operation.servers) if key else _Place(host, prefix)
+        places.append(known[key])
+
+    if len({_host_key(place.host) for place in places}) == 1 and places[0].host:
+        host = places[0].host  # also when it is not the one of the document
+    return host, places, note
+
+
+def _host_key(host: str) -> str:
+    """*host* in the form in which two spellings of the same one are equal."""
+    host = host.lower()
+    default_port = ":443" if host.startswith("https:") else ":80"
+    return host.removesuffix(default_port)
+
+
+def _place_notes(host: str, placed: "list[tuple[str, _Place]]", output_format: str) -> list[str]:
+    """Lines about steps with a server of their own, one for all with the same text.
+
+    A scenario has one ``base_url``, so there the steps of another host are named.
+    """
+    names: dict[str, list[str]] = {}
+    for name, place in placed:
+        lines = list(place.notes)
+        if output_format == "scenario" and _host_key(place.host) != _host_key(host):
+            lines.append(
+                f"the server in the spec is {place.host}{place.prefix}, but a scenario has one "
+                "host for all steps. Import these operations on their own with --include."
+            )
+        for line in lines:
+            names.setdefault(line, []).append(name)
+    result = []
+    for line, who in names.items():
+        more = f" and {len(who) - 3} more" if len(who) > 3 else ""
+        result.append(f"{', '.join(who[:3])}{more}: {line}")
+    hosts = {_host_key(place.host) for _, place in placed}
+    if output_format != "scenario" and len(hosts) > 1:
+        result.append(
+            f"The file has {len(hosts)} hosts. A credential that you pass with -H or -C goes to "
+            "all of them."
+        )
+    return result
 
 
 _NO_HEADERS = "a URL file has no headers."
@@ -1196,16 +1295,24 @@ def _build_report(
     auth_values = {value for headers in auth_headers for value in headers.values()}
     auth_variables = set(_find_placeholders(list(auth_values)))
 
+    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
+    # goes into the steps. The step names keep the path the spec declares.
+    server_notes: list[str] = []
+    host, places, note = _place_operations(spec, config, operations, server_notes)
+
     steps: list[dict] = []
+    placed: list[tuple[str, _Place]] = []
     placeholders: list[Placeholder] = []
     limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
     try:
-        for operation, headers in zip(operations, auth_headers, strict=True):
+        for operation, headers, place in zip(operations, auth_headers, places, strict=True):
             step = _build_step(
                 operation, spec, config, headers, auth_variables, placeholders, skipped
             )
             if step is not None:
+                step["path"] = f"{place.prefix}{step['path']}"
                 steps.append(step)
+                placed.append((str(operation.name), place))
     finally:
         _example_data_left.reset(limit)
 
@@ -1218,13 +1325,10 @@ def _build_report(
         "name": name or str(info.get("title") or "OpenAPI scenario"),
         "steps": steps,
     }
-    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
-    # goes into the steps. The step names keep the path the spec declares.
-    host, prefix, note = _server(spec, config.base_url, config.spec_url, skipped)
+    skipped.extend(server_notes)
+    skipped.extend(_place_notes(host, placed, output_format))
     if host:
         scenario["base_url"] = host
-    for step in steps:
-        step["path"] = f"{prefix}{step['path']}"
     if config.think_time is not None:
         scenario["think_time"] = config.think_time
 
@@ -1236,6 +1340,7 @@ def _build_report(
         server_note=note,
         output_format=output_format,
         step_count=len(steps),
+        step_hosts=[place.host for _, place in placed],
     )
 
 
@@ -1686,23 +1791,23 @@ def _find_placeholders(value: Any) -> list[str]:
 def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None) -> ImportReport:
     """Render the selection as a url-file instead of a scenario."""
     report = _build_report(spec, config, None, "url-file")
-    base = report.scenario.get("base_url", "")
+    hosts = report.step_hosts or [report.scenario.get("base_url", "")]
     # A url-file has nowhere to put a base URL, so a relative line is not a
     # smaller version of the right answer -- it is a file that load_url_file
     # accepts and the run then fails on with an opaque connection error, well
     # after the import looked like it had worked.
-    if not base:
+    if not all(hosts):
         raise SpecError(
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
     left_out = []
     bodies = headers = 0
-    for number, step in enumerate(report.scenario["steps"], start=1):
+    for number, (step, base) in enumerate(zip(report.scenario["steps"], hosts), start=1):
         if step["method"] not in HTTP_METHODS:
             left_out.append(step)
             continue
-        url = f"{base.rstrip('/')}{step['path']}"
+        url = f"{base}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
             raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
         # One line per operation, always: a CR, LF or space in a URL would be read
