@@ -64,8 +64,9 @@ Headers:
 - Without `--preserve-headers`, a step gets only `Content-Type`, and only when it has a body. This
   drops `Cookie` and `Authorization`.
 - With `--preserve-headers`, all headers are kept except the skip list: `accept-encoding`,
-  `connection`, `content-length`, `host`, `origin`, `referer`, `sec-ch-ua`, `sec-ch-ua-mobile`,
-  `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
+  `connection`, `content-length`, `host`, `keep-alive`, `origin`, `proxy-connection`, `referer`,
+  `sec-ch-ua`, `sec-ch-ua-mobile`, `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`,
+  `sec-fetch-site`, `sec-fetch-user`, `te`, `trailer`, `transfer-encoding`, `upgrade`,
   `upgrade-insecure-requests`, `user-agent`. Dropped names are listed in a warning.
 - Repeated `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `If-Match`, and
   `If-None-Match` fields are joined with a comma and space in recorded order. Repeated `Cookie`
