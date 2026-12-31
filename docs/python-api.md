@@ -258,8 +258,13 @@ def test_search_budget(pywrkr_bench):
 | `pywrkr_result` | The `Result` of the test's `pywrkr` marker |
 | `@pytest.mark.pywrkr(url, **options)` | Declares the benchmark. `url` may be positional or a keyword |
 
-A marked test fails when a threshold is breached, or when every request failed. The failure names
-the metric and the measured value:
+If a marked test passes without starting a benchmark through one of these fixtures, the benchmark of
+its marker runs after the test body. With a mark on a class, or `pytestmark` in a module, this holds
+for each test in it. A marker without a URL is only a label, for example for `-m pywrkr`.
+
+A marked test fails when a threshold is breached, or when every request failed. If another plugin
+runs a test again, only the last attempt counts. The failure names the metric and the measured
+value:
 
 ```text
 E       Failed: pywrkr threshold(s) breached for /health:
