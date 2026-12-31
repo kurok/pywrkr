@@ -57,6 +57,13 @@ _INI_OPTIONS = (
 #: phase that reports it.
 _BREACH_KEY: "pytest.StashKey[str]" = pytest.StashKey()
 
+#: Everything that can end a benchmark in the hook, which must not raise itself.
+#: pytest's fail and skip are no subclasses of Exception.
+_BENCHMARK_ENDS = (Exception, KeyboardInterrupt, pytest.fail.Exception, pytest.skip.Exception)
+
+#: Set once the test has started a benchmark.
+_MEASURED_KEY: "pytest.StashKey[bool]" = pytest.StashKey()
+
 _SKIP_REASON = "pywrkr benchmarks put real load on the target; pass --pywrkr-run to execute them"
 
 #: Characters that are legal in a pytest node id but not in a filename.
@@ -279,6 +286,28 @@ def pytest_configure(config: pytest.Config) -> None:
     config.pluginmanager.register(PywrkrPlugin(config), "pywrkr-plugin")
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Forget an earlier attempt: a plugin may run the same item again."""
+    if _BREACH_KEY in item.stash:
+        del item.stash[_BREACH_KEY]
+    if _MEASURED_KEY in item.stash:
+        del item.stash[_MEASURED_KEY]
+
+
+def _must_still_run(item: pytest.Item, outcome: Any) -> bool:
+    """Whether *item* declares a benchmark, passed so far, and has not run any."""
+    marker = item.get_closest_marker("pywrkr")
+    return (
+        marker is not None
+        and bool(marker.args or "url" in marker.kwargs)  # else it is only a label
+        and isinstance(item, pytest.Function)  # not a doctest
+        and outcome.excinfo is None
+        and not getattr(item, "_excinfo", None)  # where unittest keeps a failure or a skip
+        and _MEASURED_KEY not in item.stash
+    )
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item):
     """Turn a recorded threshold breach into a test failure.
@@ -293,6 +322,15 @@ def pytest_runtest_call(item: pytest.Item):
     the actual finding.
     """
     outcome = yield
+    if _must_still_run(item, outcome):
+        # The marker declares a benchmark. Without one the test would pass and
+        # nothing would have been measured. Only now is it known that the test
+        # has not run one, because it can ask for the fixtures dynamically.
+        try:
+            item._request.getfixturevalue("pywrkr_result")  # type: ignore[attr-defined]
+        except _BENCHMARK_ENDS as e:
+            outcome.force_exception(e)
+            return
     message = item.stash.get(_BREACH_KEY, None)
     if message is not None:
         outcome.force_exception(pytest.fail.Exception(message))
@@ -367,6 +405,7 @@ def pywrkr_bench(request: pytest.FixtureRequest, _pywrkr_defaults: _Defaults):
 
         target = resolve_target(url, _pywrkr_defaults.base_url)
         options = {**_pywrkr_defaults.options, **kwargs}
+        request.node.stash[_MEASURED_KEY] = True
         result = run(target, **options)
         plugin.record(request.node.nodeid, target, result)
         return result
