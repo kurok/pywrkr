@@ -179,7 +179,8 @@ pywrkr does not invent data such as ids.
 - A schema value comes from `example`, then `examples[0]`, `default`, the first `enum` value or
   `const`. A parameter's or request body's own `example` wins, then the first entry with a `value` in
   its `examples`. For `allOf`, `anyOf` and `oneOf`,
-  only the first option is read.
+  only the first option is read. In OpenAPI 3.1, such a value next to a schema's `$ref` comes before
+  those of the schema it refers to. In 3.0 it is ignored, as that version requires.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
 - An optional parameter with no such value is left out. Cookie parameters are not written;
   the report lists the required ones under Skipped.
