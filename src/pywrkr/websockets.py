@@ -62,7 +62,12 @@ from pywrkr.reporting import (
     ws_results_section,  # noqa: F401 -- re-exported, see __all__
 )
 from pywrkr.request_headers import build_request_headers
-from pywrkr.run_lifecycle import finish_run, report_crashes, run_with_own_interrupt
+from pywrkr.run_lifecycle import (
+    finish_cleanup,
+    finish_run,
+    report_crashes,
+    run_with_own_interrupt,
+)
 from pywrkr.status_keys import status_code_key, status_label
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -743,7 +748,6 @@ async def run_websocket_benchmark(
     quiet = config._quiet if quiet is None else quiet
 
     stop = asyncio.Event()
-    relay_task = asyncio.create_task(_relay_interrupt(interrupt, stop))
 
     count = max(config.connections, 1)
     all_stats = [WorkerStats() for _ in range(count)]
@@ -772,11 +776,13 @@ async def run_websocket_benchmark(
         for _ in range(count)
     ]
     stop_stamp: list[float] = []
-    forcer: "asyncio.Task[None] | None" = None
+    # Every task of this run. All have ended before the sessions are closed.
+    owned: "list[asyncio.Task[None]]" = []
     interrupted = False
     start_time = time.monotonic()
     started_at = started_at_now()
     try:
+        owned.append(asyncio.create_task(_relay_interrupt(interrupt, stop)))
         tasks = [
             asyncio.create_task(
                 _socket_worker(
@@ -795,27 +801,19 @@ async def run_websocket_benchmark(
             )
             for i in range(count)
         ]
-        timer = asyncio.create_task(_run_timer(config, stop))
-        stamper = asyncio.create_task(_stamp_when_stopped(stop, stop_stamp))
-        forcer = asyncio.create_task(_cancel_when_forced(interrupt, tasks))
+        owned += tasks
+        owned.append(asyncio.create_task(_run_timer(config, stop)))
+        owned.append(asyncio.create_task(_stamp_when_stopped(stop, stop_stamp)))
+        owned.append(asyncio.create_task(_cancel_when_forced(interrupt, tasks)))
         results = await asyncio.gather(*tasks, return_exceptions=True)
         end_time = time.monotonic()
         # Read before stop.set(): the run's timer sets it too, and reaching -d is
         # not an interrupt.
         interrupted = interrupt.interrupted.is_set()
-        stop.set()
-        for task in (timer, stamper, forcer, relay_task):
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                _ = await task  # type: ignore[func-returns-value]
     finally:
         stop.set()
-        relay_task.cancel()
-        if forcer is not None:
-            forcer.cancel()
-        for session in sessions:
-            await session.close()
-        await connector.close()
+        # Also when the caller cancels this run, and even if it does so again.
+        await finish_cleanup(_end_run(owned, sessions, connector), logger)
 
     crashed_workers = report_crashes(results, "Socket", logger)
 
@@ -864,6 +862,23 @@ async def run_websocket_benchmark(
     )
 
     return merged, exit_code
+
+
+async def _end_run(
+    owned: "list[asyncio.Task[None]]",
+    sessions: "list[aiohttp.ClientSession]",
+    connector: aiohttp.TCPConnector,
+) -> None:
+    """End every task of a run, then close what the tasks were using."""
+    for task in owned:
+        task.cancel()
+    # A socket's crash is reported from the run's own results, not from here.
+    await asyncio.gather(*owned, return_exceptions=True)
+    try:
+        for session in sessions:
+            await session.close()
+    finally:
+        await connector.close()
 
 
 async def _run_timer(config: BenchmarkConfig, stop: asyncio.Event) -> None:
