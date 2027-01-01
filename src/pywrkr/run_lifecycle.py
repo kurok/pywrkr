@@ -39,6 +39,7 @@ from pywrkr.reporting import (
     run_baseline_gate,
     run_observability_exports,
 )
+from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def log_run_settings(config: BenchmarkConfig, title: str, load: Sequence[str]) -
     if config.random_param:
         logger.info("  Cache-Buster: random _cb= parameter per request")
     if config.basic_auth:
-        logger.info("  Auth: Basic (user=%s)", config.basic_auth.split(":")[0])
+        logger.info("  Auth: Basic (user=%s)", safe_text(config.basic_auth.split(":")[0]))
     if config.cookies:
         logger.info("  Cookies: %d", len(config.cookies))
     logger.info("  Sessions: %s", describe_session_mode(config))

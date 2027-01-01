@@ -1879,12 +1879,13 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
 
     basic = os.environ.get("PYWRKR_BASIC_AUTH", "")
     if basic.strip() and args.basic_auth is None:
+        # First: check_basic_auth refuses these too, but its message names the flag.
+        if any(c in basic for c in "\r\n\0"):
+            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
         try:
             check_basic_auth(basic)
         except ValueError:
             parser.error("PYWRKR_BASIC_AUTH expects user:pass (no ':' found)")
-        if any(c in basic for c in "\r\n\0"):
-            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
         args.basic_auth = basic
         sources.append("PYWRKR_BASIC_AUTH")
 
