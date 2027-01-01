@@ -136,15 +136,37 @@ def refused(capsys, path, *args):
 # --- ports --------------------------------------------------------------------
 
 
+_closed_ports: list[socket.socket] = []
+
+
 def free_port() -> int:
-    """A loopback port that nothing listens on."""
+    """A loopback port for a server that the test starts next.
+
+    Nothing reserves it, so another process can take it first. For a port that
+    must refuse connections use :func:`closed_port`.
+    """
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
+def closed_port() -> int:
+    """A loopback port that refuses connections for the rest of the test process.
+
+    A connected socket holds the port. So the system does not give it to a server of
+    another test that runs at the same time. A socket that is only bound would do on
+    Linux, but macOS lets a connection to it time out instead of refusing it.
+    """
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        client = socket.socket()
+        client.bind(("127.0.0.1", 0))
+        client.connect(server.getsockname())
+        _closed_ports.extend((client, server.accept()[0]))
+    return client.getsockname()[1]
+
+
 def closed_port_url() -> str:
-    return f"http://127.0.0.1:{free_port()}/"
+    return f"http://127.0.0.1:{closed_port()}/"
 
 
 # --- servers ------------------------------------------------------------------

@@ -23,6 +23,7 @@ from pytest_pywrkr import (
 )
 from pywrkr.api import Percentiles, Result, ThresholdVerdict
 from pywrkr.config import WorkerStats
+from tests.helpers import closed_port_url
 
 pytest_plugins = ["pytester"]
 
@@ -579,15 +580,9 @@ class TestTerminalSummary:
 
     def test_a_bare_bench_against_a_closed_port_passes_but_the_table_says_fail(self, perf_project):
         perf_project.makepyfile(
-            """
-            import socket
-
+            f"""
             def test_down(pywrkr_bench):
-                s = socket.socket()
-                s.bind(("127.0.0.1", 0))
-                port = s.getsockname()[1]
-                s.close()
-                pywrkr_bench(f"http://127.0.0.1:{port}/", connections=2, duration=1)
+                pywrkr_bench("{closed_port_url()}", connections=2, duration=1)
             """
         )
         result = perf_project.runpytest("--pywrkr-run")
@@ -596,16 +591,10 @@ class TestTerminalSummary:
 
     def test_a_marked_test_against_a_closed_port_fails_and_the_table_says_fail(self, perf_project):
         perf_project.makepyfile(
-            """
-            import socket
+            f"""
             import pytest
 
-            s = socket.socket()
-            s.bind(("127.0.0.1", 0))
-            PORT = s.getsockname()[1]
-            s.close()
-
-            @pytest.mark.pywrkr(url=f"http://127.0.0.1:{PORT}/", connections=2, duration=1)
+            @pytest.mark.pywrkr(url="{closed_port_url()}", connections=2, duration=1)
             def test_down(pywrkr_result):
                 pass
             """

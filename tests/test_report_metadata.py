@@ -17,7 +17,7 @@ from pywrkr.compare import config_differences
 from pywrkr.config import BenchmarkConfig, WorkerStats
 from pywrkr.reporting import _print_console_results, build_results_dict
 from tests.collector_fixture import CollectorReceiver
-from tests.helpers import free_port
+from tests.helpers import closed_port
 
 SECRET_URL = "http://u:p@h.example/x?token=SECRET"
 
@@ -159,7 +159,7 @@ class TestJson:
 class TestRealRuns:
     def test_all_failed_run_has_zero_successful_rate(self):
         result = pywrkr.run(
-            f"http://127.0.0.1:{free_port()}/", connections=1, num_requests=3, timeout_sec=1.0
+            f"http://127.0.0.1:{closed_port()}/", connections=1, num_requests=3, timeout_sec=1.0
         )
         data = result.to_dict()
         assert data["requests_per_sec"] > 0

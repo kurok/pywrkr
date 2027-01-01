@@ -30,7 +30,7 @@ from pywrkr.reporting import parse_threshold
 from pywrkr.streaming import PushFailureLog, StreamingExporter
 from pywrkr.workers import run_benchmark
 from tests.collector_fixture import CollectorReceiver
-from tests.helpers import free_port
+from tests.helpers import closed_port, free_port
 
 SECRET = "hunter2"
 PUSH_FAILURES = re.compile(r"^\d+ of \d+ streaming pushes failed \(last: .+\)$")
@@ -38,7 +38,7 @@ PUSH_FAILURES = re.compile(r"^\d+ of \d+ streaming pushes failed \(last: .+\)$")
 
 def dead_collector() -> str:
     """A Pushgateway URL that refuses connections, with a secret in its query."""
-    return f"http://127.0.0.1:{free_port()}/gw?token={SECRET}"
+    return f"http://127.0.0.1:{closed_port()}/gw?token={SECRET}"
 
 
 def phases(errors: list[dict]) -> list[str]:
@@ -292,7 +292,7 @@ class TestDistributed(_Base):
     async def test_dead_otel_collector_without_an_interval_is_recorded(self):
         if not reporting.OTEL_AVAILABLE:
             self.skipTest("otel extra not installed")
-        endpoint = f"http://127.0.0.1:{free_port()}/v1/metrics?token={SECRET}"
+        endpoint = f"http://127.0.0.1:{closed_port()}/v1/metrics?token={SECRET}"
         cfg = self.master_config(otel_endpoint=endpoint, duration=1.5)
         out = tempfile.TemporaryDirectory()
         self.addCleanup(out.cleanup)
