@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Jenkins HTML report writes a transfer rate below 1 KB/s with two decimals, like the others. It had up to 15. (#984)
 - `-b` and `-A` send bytes that are not UTF-8, such as a Latin-1 `é`, as they were given. `-b` ended in a traceback, and `-A` stopped every worker. (#965)
 - pytest plugin: Ctrl-C or `pytest.exit()` in a test body ends the session also after a breached threshold. It was replaced by the breach, and the next test started. The breach itself is then not reported. (#982)
+- Distributed runs of a `ScenarioStep` built in Python with a `StepAssertions` object: the workers check its `status` and `body_contains`, and apply the flags of its regular expressions, such as `re.IGNORECASE`. They skipped these, so a failing run could pass. (#986)
 
 ## [7.0.0] - 2026-12-23
 
