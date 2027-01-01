@@ -86,7 +86,14 @@ def _reject_if_internal(address: str, host: str) -> None:
 
 def validate(url: str) -> None:
     """Raise :class:`Rejected` if *url* must not be benchmarked."""
-    parts = urlsplit(url)
+    # urlsplit raises ValueError on a malformed bracketed IPv6 literal such as
+    # http://[::1:bad/, and .hostname can raise it while taking the host apart.
+    # Report those URLs as refused instead of leaking a traceback.
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError as exc:
+        raise Rejected(f"TARGET_URL {url!r} is not a valid URL: {exc}") from None
 
     if parts.scheme not in ALLOWED_SCHEMES:
         raise Rejected(f"TARGET_URL must start with http:// or https://. Got: {url!r}")
@@ -100,7 +107,6 @@ def validate(url: str) -> None:
             "the real destination from a reader and from a simple check."
         )
 
-    host = parts.hostname
     if not host:
         raise Rejected(f"TARGET_URL {url!r} has no host")
 
