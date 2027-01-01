@@ -92,7 +92,8 @@ def generate_html(data: dict) -> str:
             return f"{b / 1_048_576:.2f} MB"
         if b >= 1024:
             return f"{b / 1024:.2f} KB"
-        return f"{b} B"
+        # A rate is a float, a total is a whole number of bytes.
+        return f"{b:.2f} B" if isinstance(b, float) else f"{b} B"
 
     def fmt_ms(sec):
         if sec is None:
