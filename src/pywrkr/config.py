@@ -232,10 +232,13 @@ def check_basic_auth(value: object) -> None:
     a password.
 
     Raises:
-        ValueError: *value* is not a string, has no ``:`` or cannot be encoded.
+        ValueError: *value* is not a string, has no ``:``, holds CR, LF or NUL, or
+            cannot be encoded.
     """
     if not isinstance(value, str) or ":" not in value:
         raise ValueError("--basic-auth (-A) expects user:pass (no ':' found)")
+    if any(c in value for c in "\r\n\0"):
+        raise ValueError("--basic-auth (-A) may not contain CR, LF or NUL")
     try:
         value.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:
