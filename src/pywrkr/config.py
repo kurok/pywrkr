@@ -1436,6 +1436,9 @@ class WorkerStats:
     #: to the last slot plus one interval); None when not measured, as on a
     #: node too old to report it. ``-n`` rate runs are judged over it.
     rate_span: "float | None" = None
+    # How often the limiter of this process made a request wait. None without a
+    # limiter, and in the merged stats of a distributed run.
+    rate_limit_waits: "int | None" = None
     # A LatencySampler per step, so that neither a long run nor its distributed
     # result grows with the number of steps (#696).
     step_latencies: dict[str, list[float]] = field(
