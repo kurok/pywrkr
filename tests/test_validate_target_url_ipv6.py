@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 import subprocess
 import sys
 
+import pytest
+
 SCRIPT = (
     pathlib.Path(__file__).resolve().parents[1] / "infra" / "jenkins" / "validate_target_url.py"
 )
+_spec = importlib.util.spec_from_file_location("validate_target_url", SCRIPT)
+assert _spec and _spec.loader
+validate_target_url = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(validate_target_url)
+
+
+def test_malformed_ipv6_urls_raise_rejected() -> None:
+    for url in ("http://[::1:bad/", "http://[::1/", "http://::1]/"):
+        with pytest.raises(validate_target_url.Rejected, match="is not a valid URL"):
+            validate_target_url.validate(url)
 
 
 def test_malformed_ipv6_url_is_rejected_cleanly_without_traceback() -> None:
