@@ -1522,17 +1522,25 @@ def _body_text(value: Any, operation: Operation, spec: dict) -> Any:
     """
     if isinstance(value, (dict, list)):
         return value
-    if isinstance(value, str):
-        media_type = (operation.body_content_type or "").partition(";")[0].strip().lower()
-        if media_type != "application/json" and not media_type.endswith("+json"):
+    if isinstance(value, str) and not _is_json_type(operation.body_content_type or ""):
+        return value
+    schema = operation.body.get("schema") if isinstance(operation.body, dict) else None
+    return _json_text(value, schema, spec)
+
+
+def _is_json_type(content_type: str) -> bool:
+    media_type = content_type.partition(";")[0].strip().lower()
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+def _json_text(value: Any, schema: Any, spec: dict) -> str:
+    """*value* as JSON, unless it is JSON text already and *schema* wants no string."""
+    if isinstance(value, str) and not _schema_allows(schema, "string", spec):
+        try:
+            json.loads(value)
             return value
-        schema = operation.body.get("schema") if isinstance(operation.body, dict) else None
-        if not _schema_allows(schema, "string", spec):
-            try:
-                json.loads(value)
-                return value
-            except (ValueError, RecursionError):
-                pass
+        except (ValueError, RecursionError):
+            pass
     return json.dumps(value)
 
 
@@ -1728,11 +1736,55 @@ def _serialize_parameter(
     return first + separator.join(key + part for part in parts), problem
 
 
+def _parameter_content(param: dict) -> "tuple[str, dict] | None":
+    """The media type and its object, for a parameter that has ``content``, not a style."""
+    content = param.get("content")
+    if "schema" in param or not isinstance(content, dict):
+        return None
+    for media_type, media in content.items():  # there is exactly one
+        if isinstance(media_type, str) and isinstance(media, dict):
+            return media_type, media
+    return None
+
+
+def _serialize_content(
+    content: "tuple[str, dict]", location: str, name: str, value: Any, spec: dict
+) -> "tuple[str, str | None]":
+    """Like :func:`_serialize_parameter`, for a value in the media type of ``content``."""
+    media_type, media = content
+    problem = None
+    if _is_json_type(media_type):
+        text = _json_text(value, media.get("schema"), spec)
+    else:
+        text = _stringify(value)
+        if isinstance(value, (dict, list)):
+            problem = (
+                f"{media_type} is not a JSON type; the value is written as JSON, so check the step"
+            )
+    if location == "header":  # not part of the URL
+        return text, problem
+    text = _encode_value(text)
+    return (f"{_encode_value(name)}={text}" if location == "query" else text), problem
+
+
 def _parameter_value(param: dict, spec: dict, *, allow_null: bool = True) -> tuple[Any, bool]:
-    if "example" in param and (allow_null or param["example"] is not None):
-        return param["example"], True
-    schema = param.get("schema", param)
-    value, exact = _named_example(param, schema, spec, allow_null=allow_null)
+    content = _parameter_content(param)
+    if content:
+        media = content[1]
+        value, exact = _given_value(media, media.get("schema"), spec, allow_null)
+        if exact and value is not None:
+            return value, True
+        # Not valid beside `content`, but a value all the same.
+        found = _given_value(param, param, spec, allow_null)
+        return found if found[1] else (value, exact)
+    return _given_value(param, param.get("schema", param), spec, allow_null)
+
+
+def _given_value(holder: dict, schema: Any, spec: dict, allow_null: bool) -> tuple[Any, bool]:
+    """The value of a parameter or of its media type: its own example, then the schema's."""
+    if "example" in holder and (allow_null or holder["example"] is not None):
+        return holder["example"], True
+    value, exact = _named_example(holder, schema, spec, allow_null=allow_null)
     if exact:
         return value, True
     return _example_from_schema(schema, spec, allow_null=allow_null)
@@ -1783,9 +1835,13 @@ def _render_parameters(
             continue
         # Spec values are encoded before going into a URL. The serializer
         # leaves the importer's own placeholders alone for later substitution.
-        text, problem = (
-            ("", None) if missing else _serialize_parameter(param, location, name, value)
-        )
+        content = _parameter_content(param)
+        text: str = ""
+        problem: "str | None" = None
+        if content and value is not None and not missing:
+            text, problem = _serialize_content(content, location, name, value, spec)
+        elif not missing:
+            text, problem = _serialize_parameter(param, location, name, value)
         if recover_null and location == "query" and not text:
             missing = True
         values.append((name, location, param, missing, text, problem))

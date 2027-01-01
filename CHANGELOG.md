@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `har-import` keeps a recorded JSON body as text when an object would change it: decimals with more digits than a float holds, numbers such as `1e400`, and repeated keys. They were rounded, written as `Infinity` or dropped. (#978)
 - `openapi-import` follows a `$ref` in `components.securitySchemes`. Such a scheme gave no auth header and was reported as `unknown`. (#977)
 - A second Ctrl-C or `SIGTERM` while an interrupted run is ending no longer kills the process by the signal, sometimes with a traceback. The exit code is 130, as documented. (#966)
+- `openapi-import` uses the example of a parameter that is described by `content`, and writes it as JSON for a JSON media type. A required one became a placeholder, and an optional one was left out. (#973)
 
 ## [7.0.0] - 2026-12-23
 

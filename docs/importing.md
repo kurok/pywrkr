@@ -189,6 +189,8 @@ pywrkr does not invent data such as ids.
 - Arrays and objects follow the parameter's `style` and `explode`. By default a query array repeats the
   name (`?tag=red&tag=blue`), and a path or header array is comma-separated. The report names a value
   that its style cannot hold, such as a nested array.
+- A parameter with `content` in place of `schema` gets its value from there, in the same order. For a
+  JSON media type it is written as JSON (`?filter=%7B%22a%22%3A%201%7D`).
 - A request body is generated only for JSON content types. Every property is filled, required or
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
