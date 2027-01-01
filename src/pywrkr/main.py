@@ -226,6 +226,13 @@ def _read_credential_lines(path: str, flag: str) -> list[tuple[int, str]]:
     return lines
 
 
+def _non_empty_arg(s: str) -> str:
+    """Converter for a file or an endpoint: an empty one is an unset variable, not "none"."""
+    if not s:
+        raise argparse.ArgumentTypeError("must not be empty")
+    return s
+
+
 def _basic_auth_arg(s: str) -> str:
     """``-A`` converter: ``user:pass``, or ``@FILE`` holding one such line."""
     if not s.startswith("@") or ":" in s:
@@ -364,7 +371,11 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("-b", "--body", default=None, help="Request body string")
     parser.add_argument(
-        "-p", "--post-file", default=None, help="File containing POST body data (ab-style)"
+        "-p",
+        "--post-file",
+        type=_non_empty_arg,
+        default=None,
+        help="File containing POST body data (ab-style)",
     )
     parser.add_argument(
         "-A",
@@ -510,6 +521,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-e",
         "--csv",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Write CSV percentile table to FILE (ab-style)",
@@ -521,9 +533,16 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
         default=False,
         help="Print results as HTML table (ab-style)",
     )
-    parser.add_argument("--json", default=None, metavar="FILE", help="Write JSON results to FILE")
+    parser.add_argument(
+        "--json",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE",
+        help="Write JSON results to FILE",
+    )
     parser.add_argument(
         "--html-report",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Generate interactive Gatling-style HTML report to FILE",
@@ -550,6 +569,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--otel-endpoint",
+        type=_non_empty_arg,
         default=None,
         metavar="URL",
         help=(
@@ -560,12 +580,14 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--prom-remote-write",
+        type=_non_empty_arg,
         default=None,
         metavar="URL",
         help="Push metrics to a Prometheus Pushgateway-compatible endpoint",
     )
     parser.add_argument(
         "--baseline",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE_OR_GLOB",
         help="Compare this run against previous --json results and apply --fail-on "
@@ -574,6 +596,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--save-baseline",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Write this run's results to FILE for a later --baseline comparison. FILE is "
@@ -690,6 +713,7 @@ def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--scenario",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Path to a JSON/YAML scenario file for scripted multi-step requests",
@@ -867,6 +891,7 @@ Examples:
     parser.add_argument(
         "-o",
         "--output",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Output file path (default: print to stdout)",
@@ -1085,7 +1110,11 @@ Exit codes: 0 = all checks passed, 2 = a threshold was breached,
         help="Threshold to re-check against the results (repeatable)",
     )
     parser.add_argument(
-        "--baseline", default=None, metavar="FILE_OR_GLOB", help="Baseline to compare against"
+        "--baseline",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE_OR_GLOB",
+        help="Baseline to compare against",
     )
     parser.add_argument(
         "--fail-on",
@@ -1103,9 +1132,12 @@ Exit codes: 0 = all checks passed, 2 = a threshold was breached,
         default=False,
         help="Prepend the hidden marker the GitHub Action uses to edit its own comment",
     )
-    parser.add_argument("-o", "--output", default=None, metavar="FILE", help="Write here")
+    parser.add_argument(
+        "-o", "--output", type=_non_empty_arg, default=None, metavar="FILE", help="Write here"
+    )
     parser.add_argument(
         "--github-output",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Append key=value action outputs to this file (usually $GITHUB_OUTPUT)",
@@ -1338,7 +1370,12 @@ invented.
     )
     parser.add_argument("spec", help="Path or http(s) URL of the OpenAPI document")
     parser.add_argument(
-        "-o", "--output", default=None, metavar="FILE", help="Write here instead of stdout"
+        "-o",
+        "--output",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE",
+        help="Write here instead of stdout",
     )
     parser.add_argument(
         "--format",
