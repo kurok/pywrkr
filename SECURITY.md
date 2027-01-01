@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 7.0.x   | Yes       |
-| < 7.0   | No        |
+| 8.0.x   | Yes       |
+| < 8.0   | No        |
 
 ## Reporting a Vulnerability
 
