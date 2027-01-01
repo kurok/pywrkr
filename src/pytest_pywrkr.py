@@ -85,13 +85,33 @@ class BenchRecord:
 
     @property
     def verdict(self) -> str:
-        # Based on the test's outcome (thresholds, or nothing succeeded), not on
-        # exit_code: an export-only failure (exit 4) does not fail a test.
-        return "FAIL" if not self.result.passed or self.result.all_failed else "PASS"
+        # Not exit_code: an export-only failure (exit 4) does not fail a test.
+        failed = not self.result.passed or self.result.all_failed or _run_problems(self.result)
+        return "FAIL" if failed else "PASS"
 
     @property
     def breaches(self) -> list:
         return [v for v in self.result.thresholds if not v.passed]
+
+
+def _run_problems(result: "Result") -> list[str]:
+    """Why the run itself failed, apart from thresholds and failed requests.
+
+    Together with those two, this is all that makes ``Result.exit_code`` 1 or 2.
+    """
+    problems = []
+    if result.crashed_workers:
+        problems.append(f"{result.crashed_workers} connection(s) or virtual user(s) crashed")
+    rate = result.to_dict().get("rate_verdict") or {}
+    if rate.get("floor_failed"):
+        text = "the request rate is below the fail_on_rate floor"
+        if {"achieved_rps", "target_rps", "fail_on_rate"} <= rate.keys():
+            text += (
+                f" ({rate['achieved_rps']:g} of {rate['target_rps']:g} req/s, "
+                f"floor {rate['fail_on_rate']:g}%)"
+            )
+        problems.append(text)
+    return problems
 
 
 def resolve_target(url: str, base_url: "str | None") -> str:
@@ -154,6 +174,8 @@ def format_summary(records: "list[BenchRecord]") -> list[str]:
             lines.append(f"{'':<{name_width}}    breached: {verdict.expression}")
         if result.all_failed:
             lines.append(f"{'':<{name_width}}    every request failed")
+        for problem in _run_problems(result):
+            lines.append(f"{'':<{name_width}}    {problem}")
     return lines
 
 
@@ -410,6 +432,9 @@ def pywrkr_bench(request: pytest.FixtureRequest, _pywrkr_defaults: _Defaults):
 
         target = resolve_target(url, _pywrkr_defaults.base_url)
         options = {**_pywrkr_defaults.options, **kwargs}
+        if kwargs.get("num_requests") is not None and "duration" not in kwargs:
+            # Like run(): a count-only benchmark has no time limit unless it asks for one.
+            options.pop("duration", None)
         request.node.stash[_MEASURED_KEY] = True
         result = run(target, **options)
         plugin.record(request.node.nodeid, target, result)
@@ -423,7 +448,8 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
     """The result of the benchmark declared by ``@pytest.mark.pywrkr``.
 
     A breached threshold fails the test here, naming the metric, the bound and
-    what was actually measured -- so a declarative SLO needs no assert of its
+    what was actually measured. So does a run where every request failed, a worker
+    crashed or the rate was below ``fail_on_rate`` -- so a declarative SLO needs no assert of its
     own, and a failure reads as a performance failure rather than as an
     assertion on an opaque number.
     """
@@ -445,6 +471,9 @@ def pywrkr_result(request: pytest.FixtureRequest, pywrkr_bench) -> "Result":
 
     shown_url = loggable_url(str(url), keep_query_names=True)
     result = pywrkr_bench(url, **options)
+    problems = _run_problems(result)
+    if problems:
+        request.node.stash[_BREACH_KEY] = f"pywrkr: {'; '.join(problems)} for {shown_url}"
     if result.passed and result.all_failed:
         top = ", ".join(
             f"{name} x{count}"
