@@ -9,6 +9,7 @@ for the field, so the CLI can show its flags.
 from __future__ import annotations
 
 import math
+from numbers import Integral, Real
 from typing import Mapping
 from urllib.parse import urlparse
 
@@ -29,6 +30,18 @@ from pywrkr.streaming import MIN_EXPORT_INTERVAL
 _FIELD_NAMES: Mapping[str, str] = {}
 
 
+def _check_number(value: object, name: str, *, whole: bool = False) -> None:
+    """Refuse a value that is not a number. ``True`` counts as 1 in Python, but not here.
+
+    Raises:
+        ValueError: *value* is a bool or no number, or with *whole* no integer.
+    """
+    kind = Integral if whole else Real
+    if isinstance(value, bool) or not isinstance(value, kind):
+        noun = "a whole number" if whole else "a number"
+        raise ValueError(f"{name} must be {noun}, got {value!r}")
+
+
 def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIELD_NAMES) -> None:
     """Refuse load settings that cannot work, alone or together.
 
@@ -37,7 +50,7 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
     users.
 
     Raises:
-        ValueError: A value is out of range, or two options do not fit.
+        ValueError: A value has the wrong type or is out of range, or two options do not fit.
     """
 
     def name(field: str) -> str:
@@ -49,18 +62,26 @@ def check_load_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
         value = getattr(config, field)
         if value is None and field in optional:
             continue
+        if value is not None:
+            _check_number(value, name(field), whole=True)
         if value is None or not 1 <= value < math.inf:
             raise ValueError(f"{name(field)} must be finite and at least 1, got {value}")
     for field in ("duration", "timeout_sec"):
         value = getattr(config, field)
         if value is None and field in optional:
             continue
+        if value is not None:
+            _check_number(value, name(field))
         if value is None or not 0 < value < math.inf:
             raise ValueError(f"{name(field)} must be finite and greater than 0, got {value}")
     for field in ("ramp_up", "think_time"):
         value = getattr(config, field)
+        if value is not None:
+            _check_number(value, name(field))
         if value is None or not 0 <= value < math.inf:
             raise ValueError(f"{name(field)} must be finite and >= 0, got {value}")
+    if config.think_time_jitter is not None:
+        _check_number(config.think_time_jitter, name("think_time_jitter"))
     if config.think_time_jitter is None or not 0.0 <= config.think_time_jitter <= 1.0:
         raise ValueError(
             f"{name('think_time_jitter')} must be between 0 and 1, got {config.think_time_jitter}"
@@ -115,7 +136,8 @@ def check_rate_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
     """Refuse a rate, ramp, floor or traffic profile that cannot take effect.
 
     Raises:
-        ValueError: A value is out of range, or an option that it needs is missing.
+        ValueError: A value has the wrong type or is out of range, or an option that it
+            needs is missing.
     """
 
     def name(field: str) -> str:
@@ -123,7 +145,10 @@ def check_rate_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
 
     for field in ("rate", "rate_ramp"):
         value = getattr(config, field)
-        if value is not None and not 0 < value < math.inf:
+        if value is None:
+            continue
+        _check_number(value, name(field))
+        if not 0 < value < math.inf:
             raise ValueError(f"{name(field)} must be finite and greater than 0, got {value}")
     for field, needed in (
         ("fail_on_rate", ("rate",)),
@@ -135,10 +160,12 @@ def check_rate_options(config: BenchmarkConfig, names: Mapping[str, str] = _FIEL
         for other in needed:
             if getattr(config, other) is None:
                 raise ValueError(f"{name(field)} requires {name(other)}")
+    if config.fail_on_rate is not None:
+        _check_number(config.fail_on_rate, name("fail_on_rate"))
     if config.fail_on_rate is not None and not 0 < config.fail_on_rate <= 100:
         raise ValueError(
             f"{name('fail_on_rate')} must be a percentage of {name('rate')} above 0 and up to "
-            f"100, got {config.fail_on_rate:g}"
+            f"100, got {float(config.fail_on_rate):g}"
         )
     if config.traffic_profile is not None and config.rate_ramp is not None:
         raise ValueError(f"{name('traffic_profile')} cannot be combined with {name('rate_ramp')}")
@@ -171,10 +198,11 @@ def check_export_options(config: BenchmarkConfig, names: Mapping[str, str] = _FI
                 f"{name('export_interval')} needs somewhere to export to; add "
                 f"{name('otel_endpoint')} and/or {name('prom_remote_write')}"
             )
+        _check_number(interval, name("export_interval"))
         if not MIN_EXPORT_INTERVAL <= interval < math.inf:
             raise ValueError(
                 f"{name('export_interval')} must be finite and at least "
-                f"{MIN_EXPORT_INTERVAL:g}s, got {interval:g}s"
+                f"{MIN_EXPORT_INTERVAL:g}s, got {float(interval):g}s"
             )
 
     for field in ("otel_endpoint", "prom_remote_write"):
@@ -188,7 +216,7 @@ def check_export_options(config: BenchmarkConfig, names: Mapping[str, str] = _FI
         parts = urlparse(value)
         has_host = bool(parts.hostname)
         try:
-            port_ok = parts.port is None or parts.port >= 0
+            port_ok = parts.port is None or parts.port >= 1
         except ValueError:  # not a number, or outside 0-65535
             port_ok = False
         if not port_ok:
