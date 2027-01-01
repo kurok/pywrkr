@@ -90,7 +90,8 @@ For the others, a warning names the steps and the place (path, header or body):
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
 - A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
-  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+  headers. JSON object and array bodies are written as JSON, or as the recorded text when JSON would
+  change a value: a repeated key, `-0`, or a number that a float cannot hold. Steps are named `Step N: METHOD /path`.
 - A URL-encoded form that the recording lists as parameters (`postData.params`) becomes the body, with
   the order and repeated names kept. The recorded text wins if there is one. For a multipart form or a
   file listed this way, the step has no body and pywrkr warns.
