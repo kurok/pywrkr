@@ -31,7 +31,7 @@ def _replay(tmp_path, headers):
                         data += chunk
                     data += conn.recv(65536)  # the last chunk, if there is one
                 except TimeoutError:
-                    pass
+                    pass  # nothing more is coming, so the request is complete
                 raw.append(data)
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
