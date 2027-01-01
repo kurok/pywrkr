@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The HTML report now shows `n/a` for mean, p95 and p99 latency when a run recorded no latency samples. It previously showed `0.00us`, the same as a measured zero. (#983)
 - With `--http2`, an answer that had arrived could wait for the next data on its
   connection when other requests were in progress. Latencies were then too high, and
   a run did not keep `-c` requests in progress. A request body of more than 64 KB
