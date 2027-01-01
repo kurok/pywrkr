@@ -7,13 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.0] - 2027-01-01
+
+A correctness release: WebSocket and HTTP/2 runs measure the target and no longer the client, gates and the pytest plugin fail where they passed by mistake, and `openapi-import` and `har-import` write requests that match their source much more closely.
+
+Check before upgrading: several entries are marked **Behaviour change**. The ones most likely to need an edit:
+
+- A response body above 16 MiB is now an error. Raise the limit with `--max-response-bytes` (in Python `max_response_bytes`) if your target sends larger ones.
+- Record baselines again for runs with `--ws-expect-reply` or `--http2`, and baselines with step errors from old versions. Their numbers can differ.
+- pytest plugin: every test with a `pywrkr` marker now runs its benchmark, also when it does not ask for `pywrkr_result`. Marked tests also fail on a missed `fail_on_rate` and on a crashed connection.
+- An empty value for a file or endpoint option, such as `--baseline "$FILE"` with an unset variable, is a usage error (exit code 64).
+- In Python, `pywrkr.run()` refuses numbers of the wrong type (`num_requests=10.0`), and a run with a URL and only `num_requests` no longer stops after 10 seconds.
+- Distributed runs: install the same version on all nodes. A worker refuses to send credentials over TLS that is not verified, as a single run does.
+- A new `openapi-import` of the same document can have other values. Compare the files before you replace them.
+- Jenkins with the Terraform stacks: apply the new task definitions before you use the new pipeline scripts. Older logs, where a marker is not on a line of its own, are refused.
+
+### Added
+
+- `--max-response-bytes` and `max_response_bytes` limit the decoded body of each HTTP response, 16 MiB by default. A larger one counts once as `ResponseTooLargeError`. A body had no limit, so one large or compressed response could use up the memory. **Behaviour change:** responses above 16 MiB were a success. (#884)
+
 ### Fixed
 
 - The HTML report now shows `n/a` for mean, p95 and p99 latency when a run recorded no latency samples. It previously showed `0.00us`, the same as a measured zero. (#983)
-- With `--http2`, an answer that had arrived could wait for the next data on its
-  connection when other requests were in progress. Latencies were then too high, and
-  a run did not keep `-c` requests in progress. A request body of more than 64 KB
-  could stop in the same way until another request was answered.
+- With `--http2`, an answer that had arrived could wait for the next data on its connection when other requests were in progress. Latencies were then too high, and a run did not keep `-c` requests in progress. A request body of more than 64 KB could stop in the same way until another request was answered. **Behaviour change:** latencies with `--http2` can be lower than in older baselines. (#1038)
 - A scenario's `ws` step with an `https://` URL uses the TLS settings of the run (`--ssl-verify`, `--ca-bundle`) also when the base URL is `http://`, as a `wss://` step does. It always verified against the system's certificates. (#995)
 - Cancelling `run_websocket_benchmark()` ends all tasks of the run before its sessions are closed. Four helper tasks were still running then. (#990)
 - pytest plugin: a marked test fails, and the summary shows `FAIL`, also when the rate is below `fail_on_rate` or a connection or virtual user crashed. Both passed, although `exit_code` was 1. (#989)
@@ -49,6 +65,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` adds an object's own `properties` when its schema also has `allOf`, `anyOf` or `oneOf`. Only those of the first option were written, without a note. (#974)
 - `openapi-import` fills nested optional models (`anyOf: [model, null]`) as deep as others. From the fifth model on, values were missing. (#975)
 - `openapi-import` reports a required JSON request body for which the spec gives neither a value nor a type. The step had no body and the report was silent. (#976)
+- `pywrkr.run()` and `pywrkr.arun()` with a URL and only `num_requests` send all requests, as the command line does. They stopped after the default duration of 10 seconds. (#889)
+- `pywrkr.run(cfg, thresholds=[])` and `pywrkr.arun(cfg, thresholds=[])` run without the thresholds of the `Config`, as documented. They were still judged. (#993)
+- An explicit `ssl_config`, such as `SSLConfig(verify=False)`, takes precedence over `PYWRKR_SSL_VERIFY` and `PYWRKR_CA_BUNDLE`. (#901)
+- A baseline is not saved when the run misses its `--fail-on-rate` floor, so a good baseline is not replaced. This applies to each endpoint of a `--url-file` too. (#890)
+- Durations and transfer rates are compared and saved with full precision. A run of 2.0004 seconds passed a limit of two seconds. (#951)
+- `pywrkr compare --fail-on` refuses an unknown field of a step and a limit that is too large for a number. A baseline without a measurement no longer hides the numbers of the other baselines in a glob. (#902)
+- Baselines of old versions: a file with requests but without an error count makes the error rate unknown, and an idle one counts as no errors. The pooled rate was wrong, so a gate could pass. (#950)
+- The totals of a `--url-file` result in CI leave out a count or rate that an endpoint did not measure. Unknown errors were taken for none. (#960)
+- `pywrkr summary` refuses malformed `config`, `config.duration` and `export_errors` fields and names them. (#903)
+- A `--url-file` run that is interrupted while an endpoint is reported ends with exit code 130. (#891)
+- The requests of the last second before an interruption are in the throughput timeline, and the dashboard shows the duration of a `-u` run that sets none. (#907)
+- The send span of a rate-limited run leaves out requests that were never sent, so the rate is no longer too low. (#886)
+- A traffic profile of your own that falls to 0 within a time step sends the right number of requests there. (#899)
+- Traffic profiles: blank lines in front of the CSV header are skipped, and a broken record is refused with its line number. (#898)
+- Cancelling `pywrkr.arun()` stops all tasks of the run before its connections are closed. (#885)
+- Starting or closing the live metrics exporter twice no longer sends the last snapshot twice. (#897)
+- Prometheus: a tag whose name ends in a line break is left out. It split each metric into two lines. (#883)
+- HTML report: a slice of almost 100% stays visible in a donut chart, and small values on an axis have different labels. (#893)
+- Negative durations, as in a comparison, have a fitting unit. (#910)
+- `--follow-redirects` with `--http2` from `http://` to `https://` also works when the HTTPS server has only HTTP/1.1. (#896)
+- WebSockets: a broken pipe or another send error counts as a dropped connection or failed step. It could end the worker. (#888)
+- WebSockets: a send that fails while the reader fails too is counted, once. (#908)
+- WebSockets: a socket that is connected at the moment the run stops is closed. (#887)
+- Scenario `ws:` steps: each failure is counted once, under its real cause, and a read error while the step holds the socket no longer ends the worker. (#895, #948)
+- Scenario `ws:` steps: the reader of a socket ends also when closing the socket is cancelled. (#894)
+- Scenarios: a header name that is not valid after its variables are filled in makes the step fail. It ended the worker. (#882)
+- Scenarios: `body_contains` with an empty text is checked and not ignored. (#909)
+- Scenarios: numbers extracted from a JSON response keep their spelling in the next request. `9007199254740993.0` was rounded and `1e400` became `inf`. (#956)
+- Scenarios with `--url-file` need no further URL. TLS options are checked against the entries of the file, not against a `base_url` or URL that the run does not use. (#961, #962)
+- Data files: a CSV row with only empty fields is kept, and blank lines in front of the header are skipped. (#874, #953)
+- Data files: JSON numbers keep their spelling, for example large IDs and decimal amounts. (#952)
+- Data files: a row is used only when an iteration can start with it. Rows were lost at the end of a run and when another data set was empty. (#900)
+- pytest plugin: a relative target that contains a URL, as in `/login?next=https://example.com`, is joined to the base URL. (#904)
+- `openapi-import` follows references to array entries and references with percent-encoded characters. (#871, #911)
+- `openapi-import` uses `const` values that are arrays or objects. (#955)
+- `openapi-import` keeps a required query or header parameter whose example is `null`. It uses the next usable value, or a placeholder that the report names. (#905)
+- `openapi-import` no longer takes a media type such as `multipart/form-data; boundary=json` for JSON. (#954)
+- `openapi-import` no longer needs very long for schemas that share many parts. (#880)
+- `har-import` joins repeated headers that hold a list, such as `If-None-Match`. Only the last one was kept. (#958)
+- `har-import` counts the pause between two requests correctly when a request between them is left out. (#957)
+- Distributed runs: malformed settings are refused by the worker before it starts, and a worker cannot report a send span longer than the run. (#892)
+- Distributed runs: the master limits the size of the statistics that it accepts from a worker. (#879)
+- GitHub Action: the check of output paths reads combined short options such as `-e=out.csv` as the command line does. (#906)
+- Jenkins: the run markers count only on a line of their own, both while waiting for a run and when reading its results. **Behaviour change:** apply the new Terraform task definitions first. (#906, #949)
+- Jenkins: a `TARGET_URL` with a malformed IPv6 address is refused with a message and not with a traceback. (#1001)
+
+### Security
+
+- Credentials are also found when a URL has only a password, and in the `ws:` steps of a scenario. Such a run now needs verified TLS, or `--allow-insecure-credentials`. (#875)
+- Distributed runs: a worker checks this too, before it sends anything. The master no longer sends the URLs of the metrics exporters, which can hold credentials, to the workers. (#878)
+- An empty `--ca-bundle` is a usage error. Verification could stay off without a message. (#876)
+- `openapi-import` leaves out a user name and password in a server URL, and refuses header values that are not valid. (#881)
+- Cookies from Python and from a distributed master are checked as on the command line, so a malformed one cannot change the header. (#877)
 
 ## [7.0.0] - 2026-12-23
 
