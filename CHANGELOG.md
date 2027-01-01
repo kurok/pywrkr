@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi-import` follows a `$ref` in `components.securitySchemes`. Such a scheme gave no auth header and was reported as `unknown`. (#977)
 - A second Ctrl-C or `SIGTERM` while an interrupted run is ending no longer kills the process by the signal, sometimes with a traceback. The exit code is 130, as documented. (#966)
 - `openapi-import` uses the example of a parameter that is described by `content`, and writes it as JSON for a JSON media type. A required one became a placeholder, and an optional one was left out. (#973)
+- `openapi-import` adds an object's own `properties` when its schema also has `allOf`, `anyOf` or `oneOf`. Only those of the first option were written, without a note. (#974)
+- `openapi-import` fills nested optional models (`anyOf: [model, null]`) as deep as others. From the fifth model on, values were missing. (#975)
+- `openapi-import` reports a required JSON request body for which the spec gives neither a value nor a type. The step had no body and the report was silent. (#976)
 
 ## [7.0.0] - 2026-12-23
 

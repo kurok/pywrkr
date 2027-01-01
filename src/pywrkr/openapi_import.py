@@ -150,6 +150,7 @@ class Operation:
     parameters: list[dict] = field(default_factory=list)
     body: Any = None
     body_content_type: "str | None" = None
+    body_required: bool = False
     success_status: "int | None" = None
     #: Names of the security schemes it needs; None: the spec's top-level list applies.
     security: "list[str] | None" = None
@@ -785,7 +786,7 @@ def _build_operation(
             key = (str(resolved["name"]), str(resolved.get("in", "query")).lower())
             parameters[key] = resolved
 
-    body, content_type = _select_body(spec, raw, f"{method} {path}", skipped)
+    body, content_type, body_required = _select_body(spec, raw, f"{method} {path}", skipped)
     return Operation(
         method=method,
         path=path,
@@ -795,24 +796,29 @@ def _build_operation(
         parameters=list(parameters.values()),
         body=body,
         body_content_type=content_type,
+        body_required=body_required,
         success_status=_success_status(raw),
         security=_security_schemes(raw.get("security")),
     )
 
 
 def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
-    """Pick the JSON request body schema, if the operation has one."""
+    """The JSON request body, its content type, and whether the spec requires it."""
     request_body = raw.get("requestBody")
     if not request_body:
-        return None, None
+        return None, None, False
     try:
         request_body = _resolve(request_body, spec)
     except SpecError as e:
         skipped.append(f"{where}: request body skipped ({e})")
-        return None, None
+        return None, None, False
     content = _typed(request_body, dict, f"{where}: `requestBody`").get("content")
     if not isinstance(content, dict):
-        return None, None
+        if request_body.get("required") is True:
+            skipped.append(
+                f"{where}: request body is required, but the spec has no `content` for it"
+            )
+        return None, None, False
     valid_types = []
     for media_type, media in content.items():
         if not isinstance(media_type, str):
@@ -834,11 +840,12 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
         if not isinstance(media, dict):
             continue
         # A range such as application/*+json is not a content type to send.
-        return media, "application/json" if "*" in media_kind else media_type
+        content_type = "application/json" if "*" in media_kind else media_type
+        return media, content_type, request_body.get("required") is True
     if valid_types or not content:
         types = ", ".join(sorted(valid_types)) or "none"
         skipped.append(f"{where}: request body is {types}, and only JSON bodies are generated")
-    return None, None
+    return None, None, False
 
 
 def _success_status(raw: dict) -> "int | None":
@@ -870,7 +877,8 @@ _MAX_EXAMPLE_DATA = 32 * 1024 * 1024
 #: the indented JSON.
 _BUILT_VALUE_SIZE = 16
 
-#: What is left of the limit for the import that runs; None outside of one.
+#: What is left of the limit for the import that runs, and of ``_MAX_FULL_BODIES``;
+#: None outside of an import.
 _example_data_left: "contextvars.ContextVar[list[int] | None]" = contextvars.ContextVar(
     "example_data_left", default=None
 )
@@ -917,16 +925,33 @@ def _written_size(value: Any) -> int:
     return size_of(value)
 
 
+#: How large one body may get, in the same unit, when it is filled completely, and
+#: all of them in one import. Models that refer to each other grow by a factor per
+#: level. Beyond this a body is filled less deep, which is not an error.
+_MAX_FULL_BODY = 128 * 1024
+_MAX_FULL_BODIES = 16 * 1024 * 1024
+
+#: How many levels of properties and array items a value may have.
+_MAX_VALUE_DEPTH = 8
+
+
 def _example_from_schema(
-    schema: Any, spec: dict, depth: int = 0, *, allow_null: bool = True
+    schema: Any,
+    spec: dict,
+    depth: int = 0,
+    *,
+    allow_null: bool = True,
+    parents: "tuple[int, ...] | None" = None,
 ) -> tuple[Any, bool]:
     """Best value the schema itself offers, and whether one was found.
 
     Examples take precedence over defaults and enum values. A type stub is a
     guess, so it is returned with a false flag. When the caller cannot use null,
-    skip null examples, defaults, enum values and constants.
+    skip null examples, defaults, enum values and constants. *parents* asks for
+    a complete value, see :func:`_full_body`: it has the ``id`` of each schema that
+    this one is nested in.
     """
-    if depth > 8 or schema is None:
+    if depth > _MAX_VALUE_DEPTH or schema is None:
         return None, False
     _count_example_data(_BUILT_VALUE_SIZE)
     try:
@@ -952,21 +977,36 @@ def _example_from_schema(
             ):
                 return value, True
 
+    if parents is not None:
+        parents += (id(sources[-1]),)
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
         if isinstance(options, list) and options:
-            return _example_from_schema(options[0], spec, depth + 1, allow_null=allow_null)
+            value, exact = _example_from_schema(
+                options[0],
+                spec,
+                depth + _option_depth(options[0], spec, parents),
+                allow_null=allow_null,
+                parents=parents,
+            )
+            # The object's own properties apply next to those of the option.
+            if parents is not None and isinstance(schema.get("properties"), dict):
+                if isinstance(value, dict):
+                    return _object_stub(schema, spec, depth, parents, value), exact
+                if value is None and not exact:
+                    return _object_stub(schema, spec, depth, parents), False
+            return value, exact
 
     declared = schema.get("type")
     if isinstance(declared, list):  # OpenAPI 3.1 allows a type array
         declared = next((t for t in declared if t != "null"), None)
 
     if declared == "object" or "properties" in schema:
-        return _object_stub(schema, spec, depth), False
+        return _object_stub(schema, spec, depth, parents), False
     if schema.get("type") in ("null", ["null"]):
         return None, allow_null  # the only value there is
     if declared == "array":
-        item, exact = _schema_value(schema.get("items"), spec, depth + 1)
+        item, exact = _schema_value(schema.get("items"), spec, depth + 1, parents)
         return ([item] if item is not None or exact else []), False
     fmt = schema.get("format")
     if isinstance(fmt, str) and fmt in _FORMAT_STUBS:
@@ -976,22 +1016,72 @@ def _example_from_schema(
     return None, False
 
 
-def _schema_value(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+def _option_depth(option: Any, spec: dict, parents: "tuple[int, ...] | None") -> int:
+    """How many levels a step into an ``allOf``, ``anyOf`` or ``oneOf`` counts.
+
+    One in a plain value. None in a complete value, which is no deeper for the step,
+    so ``Model | None`` nests as far as ``Model``; but one there too for a schema
+    inside itself, where only the limit ends the nesting, and in a long row of steps.
+    """
+    if parents is None or len(parents) > 2 * _MAX_VALUE_DEPTH:
+        return 1
+    with suppress(SpecError):
+        return int(id(_resolve(option, spec)) in parents)
+    return 1
+
+
+def _schema_value(
+    schema: Any, spec: dict, depth: int = 0, parents: "tuple[int, ...] | None" = None
+) -> tuple[Any, bool]:
     """Like :func:`_example_from_schema`, but null counts only where the schema allows it.
 
     ``(None, True)`` means that the spec gives null as the value. An empty
     ``example:`` or a null default that the schema does not allow counts as not
     given, so the next source is used.
     """
-    value, exact = _example_from_schema(schema, spec, depth)
+    value, exact = _example_from_schema(schema, spec, depth, parents=parents)
     if value is not None or not exact or _schema_allows(schema, "null", spec):
         return value, exact
-    value, exact = _example_from_schema(schema, spec, depth, allow_null=False)
+    value, exact = _example_from_schema(schema, spec, depth, allow_null=False, parents=parents)
     return value, exact and value is not None
 
 
-def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
-    """Build an object from its properties, required fields first."""
+def _is_stand_in(value: Any) -> bool:
+    """Whether *value* says nothing that the spec gave. Also true for an equal example."""
+    if isinstance(value, dict):
+        return not value
+    if isinstance(value, list):
+        return all(map(_is_stand_in, value))
+    return (
+        value is None
+        or isinstance(value, _Generated)
+        or value in _TYPE_STUBS.values()
+        or value in _FORMAT_STUBS.values()
+    )
+
+
+def _merge_stand_ins(base: Any, own: Any) -> Any:
+    """One value from two for the same property, where *own* was built from a schema."""
+    if isinstance(base, dict) and isinstance(own, dict):
+        _count_example_data(_BUILT_VALUE_SIZE * (len(base) + len(own)))
+        both = {key: _merge_stand_ins(base[key], own[key]) for key in base.keys() & own.keys()}
+        return {**base, **own, **both}
+    if own is None or (own in ([], {}) and isinstance(base, (list, dict))):
+        return base
+    return own if _is_stand_in(base) else base
+
+
+def _object_stub(
+    schema: dict,
+    spec: dict,
+    depth: int,
+    parents: "tuple[int, ...] | None" = None,
+    base: "dict | None" = None,
+) -> dict:
+    """Build an object from its properties, and those of *base*.
+
+    A value that the spec gives replaces the one in *base*. Others are merged.
+    """
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return {}
@@ -999,8 +1089,13 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
     if not isinstance(required, list):
         required = []
     out: dict[str, Any] = {}
+    if base:
+        _count_example_data(_BUILT_VALUE_SIZE * len(base))
+        out.update(base)
     for name, subschema in properties.items():
-        value, exact = _schema_value(subschema, spec, depth + 1)
+        value, exact = _schema_value(subschema, spec, depth + 1, parents)
+        if base and base.get(name) is not None and not exact:
+            value = _merge_stand_ins(base[name], value)
         if value is not None or exact:
             out[name] = value
         elif name in required:
@@ -1394,7 +1489,7 @@ def _build_report(
     steps: list[dict] = []
     placed: list[tuple[str, _Place]] = []
     placeholders: list[Placeholder] = []
-    limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
+    limit = _example_data_left.set([_MAX_EXAMPLE_DATA, _MAX_FULL_BODIES])
     try:
         for operation, headers, place in zip(operations, auth_headers, places, strict=True):
             step = _build_step(
@@ -1458,17 +1553,48 @@ def _named_example(
     return None, False
 
 
-def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
-    """The body example to send, and whether the spec gave it exactly."""
+def _full_body(schema: Any, spec: dict) -> "tuple[Any, bool, bool]":
+    """The value of a body schema, whether the spec gave it, and whether it is complete.
+
+    A complete value has an object's own properties next to those of its ``allOf``,
+    and optional models nested as deep as others. That can be very much larger, so
+    it has limits of its own. Over them, fewer levels are tried and added to the
+    plain value.
+    """
+    left = _example_data_left.get() or [_MAX_EXAMPLE_DATA, _MAX_FULL_BODIES]
+    for levels in (_MAX_VALUE_DEPTH, 4, 2):
+        allowance = min(_MAX_FULL_BODY, left[1])
+        budget = [allowance, 0]
+        token = _example_data_left.set(budget)
+        try:
+            full, given = _schema_value(schema, spec, _MAX_VALUE_DEPTH - levels, parents=())
+            fits = _written_size(full) <= _MAX_FULL_BODY
+        except SpecError:  # over the limit
+            fits = False
+        finally:
+            _example_data_left.reset(token)
+            left[1] -= allowance - max(budget[0], 0)
+        if fits and levels == _MAX_VALUE_DEPTH:
+            return full, given, True
+        if fits:
+            value, exact = _schema_value(schema, spec)
+            return (value, True, False) if exact else (_merge_stand_ins(value, full), given, False)
+    value, exact = _schema_value(schema, spec)
+    # A large example in the spec is complete all the same.
+    return value, exact, exact
+
+
+def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool, bool]":
+    """The body to send, whether the spec gave it exactly, and whether it is complete."""
     if not isinstance(operation.body, dict):
-        return None, False
+        return None, False, True
     schema = operation.body.get("schema")
     nullable = _schema_allows(schema, "null", spec)
     example = operation.body.get("example")
     if example is not None or ("example" in operation.body and nullable):
-        return example, True
+        return example, True, True
     value, given = _named_example(operation.body, schema, spec)
-    return (value, True) if given else _schema_value(schema, spec)
+    return (value, True, True) if given else _full_body(schema, spec)
 
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
@@ -1590,9 +1716,19 @@ def _build_step(
     """One step, or None (with a reason in *skipped*) when the spec holds a template."""
     mark = len(placeholders)
     notes: list[str] = []
-    value, exact = _body_value(operation, spec)
+    value, exact, complete = _body_value(operation, spec)
+    if not complete:
+        notes.append(
+            f"{operation.name}: the schema of the request body is very large, so nested values may "
+            "be missing. Check the body, or give it an example in the spec."
+        )
     _count_example_data(_written_size(value))
     has_body = value is not None or exact
+    if operation.body_required and not has_body:
+        notes.append(
+            f"{operation.name}: the request body is required, but the spec gives no usable "
+            "value or type for it. Add it by hand."
+        )
     content_type = operation.body_content_type if has_body else None
     location = "path" if "${" in operation.path else None
     path = query = ""
