@@ -2215,7 +2215,12 @@ def _resolve_body(
         except (OSError, ValueError) as e:
             parser.error(str(e))
     elif args.body:
-        return args.body.encode()
+        try:
+            # Python keeps an argument byte that is not UTF-8 as a surrogate
+            # escape. This gives the byte back.
+            return args.body.encode("utf-8", "surrogateescape")
+        except UnicodeEncodeError:
+            parser.error("--body (-b) has a character that cannot be sent; use --post-file (-p)")
     return None
 
 
