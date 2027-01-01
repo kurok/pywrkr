@@ -124,6 +124,7 @@ from pywrkr.run_checks import (
     check_request_options,
     check_step_thresholds,
 )
+from pywrkr.run_lifecycle import run_then_exit
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
@@ -1963,7 +1964,7 @@ def _validate_url_and_mode(
             # Every give-up path returns 1: an orchestrator cannot otherwise
             # tell a completed benchmark from a five-minute wait for a master
             # that never appeared.
-            sys.exit(asyncio.run(run_worker_node(host, w_port, worker_secret=worker_secret)))
+            sys.exit(run_then_exit(run_worker_node(host, w_port, worker_secret=worker_secret)))
         except KeyboardInterrupt:
             # 130 is the shell's convention for SIGINT, and beats printing a
             # KeyboardInterrupt traceback at whoever pressed Ctrl-C.
@@ -2684,10 +2685,7 @@ async def _run_master_with_signals(
     ``run_master``). A second one exits at once: no report, no traceback.
     """
     interrupt = Interrupt()
-    # The uninstall callback is dropped on purpose: this process exits right after
-    # the master returns, and putting the default SIGINT handler back would let a
-    # late second Ctrl-C kill it with a traceback (exit -2) instead of 130.
-    interrupt.install()
+    uninstall = interrupt.install()
 
     async def _exit_on_second_signal() -> None:
         await interrupt.force.wait()
@@ -2710,12 +2708,13 @@ async def _run_master_with_signals(
         )
     finally:
         watcher.cancel()
+        uninstall()
 
 
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
     """Run the selected mode and exit with its code."""
     if config.websocket is not None:
-        _, exit_code = asyncio.run(run_websocket_benchmark(config))
+        _, exit_code = run_then_exit(run_websocket_benchmark(config))
         sys.exit(exit_code)
     elif args.url_file is not None:
         # Reuse the entries parsed during validation (see _validate_url_and_mode)
@@ -2724,12 +2723,12 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
         url_entries = getattr(args, "url_entries", None)
         if url_entries is None:
             url_entries = load_url_file(args.url_file)
-        results = asyncio.run(run_multi_url(url_entries, config))
+        results = run_then_exit(run_multi_url(url_entries, config))
         exit_code = combine_exit_codes(*(r.exit_code for r in results))
         sys.exit(exit_code)
     elif args.master:
         worker_secret = _resolve_worker_secret(args)
-        result = asyncio.run(
+        result = run_then_exit(
             _run_master_with_signals(
                 config,
                 args,
@@ -2770,16 +2769,16 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
             prom_remote_write=config.prom_remote_write,
             export_interval=config.export_interval,
         )
-        steps = asyncio.run(run_autofind(af_config))
+        steps = run_then_exit(run_autofind(af_config))
         # Autofind must be usable as a CI gate: 1 when every step failed, 2 when
         # no step passed the --max-p95/--max-error-rate gate, 4 for an export-only
         # failure, 0 otherwise.
         sys.exit(autofind_exit_code(steps))
     elif config.users is not None:
-        _, exit_code = asyncio.run(run_user_simulation(config))
+        _, exit_code = run_then_exit(run_user_simulation(config))
         sys.exit(exit_code)
     else:
-        _, exit_code = asyncio.run(run_benchmark(config))
+        _, exit_code = run_then_exit(run_benchmark(config))
         sys.exit(exit_code)
 
 

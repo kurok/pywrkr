@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, NamedTuple, Self
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions, warn_without_time_unit
@@ -2291,12 +2291,17 @@ class Interrupt:
     sub-runs, and a handler per sub-run used to end only the current one.
     """
 
+    #: Whether a signal has interrupted any run of this process. The command line
+    #: asks this when its runs are over; see ``run_lifecycle.run_then_exit``.
+    seen: ClassVar[bool] = False
+
     def __init__(self) -> None:
         self.interrupted = asyncio.Event()
         self.force = asyncio.Event()
 
     def handle_signal(self) -> None:
         """The signal handler: the first signal interrupts, a later one forces."""
+        Interrupt.seen = True
         if self.interrupted.is_set():
             self.force.set()
         else:
