@@ -71,6 +71,67 @@ class _StreamSlots:
                 waiter.set_exception(error())
 
 
+class _SharedReads:
+    """Takes the place of the lock that httpcore holds while it reads from a connection.
+
+    httpcore gives the lock to the waiting requests in turn. One whose answer is not
+    there yet then waits for the network with the lock, and the requests behind it
+    cannot take the answers that have already arrived. Here one request reads, and
+    after each read every request that has something to do goes on at once.
+    """
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+        self._receive = connection._receive_events
+        self._reading = False
+        # In order of arrival. The stream is None for one that waits to send its body.
+        self._waiting: "dict[asyncio.Future[None], int | None]" = {}
+
+    async def receive_events(self, request: Any, stream_id: "int | None" = None) -> None:
+        """Read once, or wait until another request has read. httpcore calls this in a loop."""
+        if not self._reading:
+            await self._receive(request, stream_id)  # enters this object as its lock
+            return
+        turn = asyncio.get_running_loop().create_future()
+        self._waiting[turn] = stream_id
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if turn.done() and not turn.cancelled() and not self._reading:
+                self._wake_others()  # it may have been the one to read next
+            raise
+        finally:
+            self._waiting.pop(turn, None)
+
+    async def __aenter__(self) -> None:
+        self._reading = True
+
+    async def __aexit__(self, *exc_info: Any) -> None:
+        self._reading = False
+        self._wake_others(everyone=exc_info[0] is not None)
+
+    def _wake_others(self, everyone: bool = False) -> None:
+        """Wake the requests that can go on, and one more to read next."""
+        everyone = everyone or self._connection._connection_terminated is not None
+        reader_found = False
+        for turn, stream_id in list(self._waiting.items()):
+            ready = everyone or stream_id is None or self._connection._events.get(stream_id)
+            if not ready:
+                if reader_found:
+                    continue
+                reader_found = True
+            del self._waiting[turn]
+            if not turn.done():
+                turn.set_result(None)
+            elif not ready:
+                reader_found = False  # cancelled, so it will not read
+
+
+def _share_reads(connection: Any) -> None:
+    connection._read_lock = reads = _SharedReads(connection)
+    connection._receive_events = reads.receive_events
+
+
 class StreamAwareConnection(httpcore.AsyncHTTPConnection):
     """A connection that is available only while it has a free stream."""
 
@@ -103,6 +164,7 @@ class StreamAwareConnection(httpcore.AsyncHTTPConnection):
         self._inner = inner
         if isinstance(inner, httpcore.AsyncHTTP2Connection):
             self._watch_settings(inner)
+            _share_reads(inner)
         elif inner is not None:
             self._set_limit(1)  # HTTP/1.1
 
