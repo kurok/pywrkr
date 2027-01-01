@@ -20,27 +20,47 @@ import h2.events  # noqa: E402
 import h2.settings  # noqa: E402
 from hypercorn.config import Config as ServerConfig  # noqa: E402
 
-from pywrkr.h2_pool import StreamAwarePool  # noqa: E402
+from pywrkr.h2_pool import StreamAwarePool, _SharedReads  # noqa: E402
 
-# Long, so that a slow machine does not look like a request that had to wait.
+# Long, so that on a slow machine too all requests are in before the first answer.
 SERVICE_TIME = 1.0
+# Only for a failing test: how long a server waits for a round of requests to be complete.
+ROUND_TIMEOUT = 20
 _MAX_STREAMS = h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS
 
 
 async def _measure(tmp_path, connections, server_limit):
-    """Run -n 2*c requests; return (peak requests in the server, median latency, connections)."""
-    active = peak = 0
+    """Run -n 2*c requests; return (requests in the server at each answer, connections).
+
+    The server answers only when *connections* requests are in, however long that
+    takes. A request that the client holds back keeps its round from being complete.
+    """
+    waiting = []
+    rounds = []
+    late = False
     clients = set()
 
+    def answer_all():
+        rounds.append(len(waiting))
+        for request in waiting:
+            request.set()
+        waiting.clear()
+
     async def app(scope, receive, send):
-        nonlocal active, peak
+        nonlocal late
         if scope["type"] != "http":
             return
         clients.add(scope["client"])
-        active += 1
-        peak = max(peak, active)
-        await asyncio.sleep(SERVICE_TIME)
-        active -= 1
+        answered = asyncio.Event()
+        waiting.append(answered)
+        if late or len(waiting) == connections:
+            answer_all()
+        try:
+            await asyncio.wait_for(answered.wait(), ROUND_TIMEOUT)
+        except TimeoutError:
+            late = True  # the test has failed; do not wait for the rest
+            if answered in waiting:
+                answer_all()
         await send(
             {"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]}
         )
@@ -78,7 +98,7 @@ async def _measure(tmp_path, connections, server_limit):
         await server
     document = json.loads(result.read_text())
     assert document["http_versions"] == {"2": 2 * connections}
-    return peak, document["latency"]["median"], len(clients)
+    return rounds, len(clients)
 
 
 @pytest.mark.parametrize(
@@ -90,8 +110,8 @@ async def _measure(tmp_path, connections, server_limit):
     ],
 )
 def test_concurrency_reaches_c(tmp_path, connections, server_limit, sockets):
-    peak, median, used = asyncio.run(_measure(tmp_path, connections, server_limit))
-    assert (peak, median < 1.5 * SERVICE_TIME) == (connections, True), (peak, median)
+    rounds, used = asyncio.run(_measure(tmp_path, connections, server_limit))
+    assert rounds == [connections, connections]
     # As few connections as the limit allows.
     assert used == sockets
 
@@ -306,3 +326,129 @@ def test_without_keepalive_no_connection_closes_under_a_request():
                 await backend.aclose()
 
     assert asyncio.run(asyncio.wait_for(run(), 20)) == [[200] * 15] * 40
+
+
+async def _with_scripted_server(handle, requests):
+    """Run *requests(send)* against an h2c server that calls handle(event, answer)."""
+
+    async def serve(reader, writer):
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
+        conn.initiate_connection()
+        writer.write(conn.data_to_send())
+        unconfirmed = 0
+
+        def answer(*streams):  # in one packet
+            for stream in streams:
+                conn.send_headers(stream, [(":status", "200")], end_stream=True)
+            writer.write(conn.data_to_send())
+
+        while data := await reader.read(65536):
+            for event in conn.receive_data(data):
+                if isinstance(event, h2.events.DataReceived):
+                    unconfirmed += event.flow_controlled_length
+                    if unconfirmed == 65535:  # all that the client may send; say so once
+                        conn.acknowledge_received_data(unconfirmed, event.stream_id)
+                        unconfirmed = 0
+                handle(event, answer)
+            writer.write(conn.data_to_send())
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+    backend = create_backend(BenchmarkConfig(url=url, http2=True), 10)
+    try:
+        async with backend.create_session(WorkerStats()) as session:
+            return await requests(
+                lambda method="GET", body=None: asyncio.create_task(
+                    session.send(method, url, {}, body, 10)
+                )
+            )
+    finally:
+        await backend.aclose()
+        server.close()
+
+
+def test_an_answer_does_not_wait_for_that_of_another_request():
+    """The second request has no answer, and waits in front of the third."""
+    answers = []
+    arrived = asyncio.Event()
+
+    def handle(event, answer):
+        if isinstance(event, h2.events.RequestReceived):
+            answers.append((event.stream_id, answer))
+            arrived.set()
+
+    async def requests(send):
+        tasks = []
+        for _ in range(3):
+            tasks.append(send())
+            await arrived.wait()
+            arrived.clear()
+        (first, answer), (second, _), (third, _) = answers
+        answer(first, third)
+        done, _ = await asyncio.wait({tasks[0], tasks[2]}, timeout=5)
+        answer(second)
+        await asyncio.gather(*tasks)
+        return len(done)
+
+    assert asyncio.run(asyncio.wait_for(_with_scripted_server(handle, requests), 20)) == 2
+
+
+def test_a_large_body_does_not_wait_for_the_answer_of_another_request():
+    """The other request reads that the server has room for more of the body."""
+    arrived = asyncio.Event()
+    streams = []
+
+    def handle(event, answer):
+        if isinstance(event, h2.events.RequestReceived):
+            streams.append((event.stream_id, answer))
+            arrived.set()
+        elif isinstance(event, h2.events.StreamEnded) and event.stream_id != streams[0][0]:
+            answer(event.stream_id)
+
+    async def requests(send):
+        slow = send()
+        await arrived.wait()
+        upload = send("POST", b"x" * 100_000)
+        done, _ = await asyncio.wait({upload}, timeout=5)
+        stream, answer = streams[0]
+        answer(stream)
+        await asyncio.gather(slow, upload)
+        return len(done)
+
+    assert asyncio.run(asyncio.wait_for(_with_scripted_server(handle, requests), 20)) == 1
+
+
+def test_a_cancelled_request_hands_over_its_turn_to_read():
+    """The others still get their answers."""
+    answers = []
+    arrived = asyncio.Event()
+
+    def handle(event, answer):
+        if isinstance(event, h2.events.RequestReceived):
+            answers.append((event.stream_id, answer))
+            arrived.set()
+
+    async def requests(send):
+        tasks = []
+        for _ in range(4):
+            tasks.append(send())
+            await arrived.wait()
+            arrived.clear()
+        # The first reads, and is done. The second is to read next, but goes before it does.
+        wake = _SharedReads._wake_others
+
+        def wake_and_cancel(self, *args, **kwargs):
+            wake(self, *args, **kwargs)
+            tasks[1].cancel()
+
+        with patch.object(_SharedReads, "_wake_others", wake_and_cancel):
+            stream, answer = answers[0]
+            answer(stream)
+            await asyncio.wait(tasks[:2])
+        assert [task.cancelled() for task in tasks[:2]] == [False, True]
+        for stream, answer in answers[2:]:
+            answer(stream)
+        return [r.status for r in await asyncio.gather(*tasks[2:])]
+
+    assert asyncio.run(asyncio.wait_for(_with_scripted_server(handle, requests), 20)) == [200, 200]

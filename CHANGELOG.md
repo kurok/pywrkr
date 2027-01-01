@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `--http2`, an answer that had arrived could wait for the next data on its
+  connection when other requests were in progress. Latencies were then too high, and
+  a run did not keep `-c` requests in progress. A request body of more than 64 KB
+  could stop in the same way until another request was answered.
 - A scenario's `ws` step with an `https://` URL uses the TLS settings of the run (`--ssl-verify`, `--ca-bundle`) also when the base URL is `http://`, as a `wss://` step does. It always verified against the system's certificates. (#995)
 - Cancelling `run_websocket_benchmark()` ends all tasks of the run before its sessions are closed. Four helper tasks were still running then. (#990)
 - pytest plugin: a marked test fails, and the summary shows `FAIL`, also when the rate is below `fail_on_rate` or a connection or virtual user crashed. Both passed, although `exit_code` was 1. (#989)
