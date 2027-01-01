@@ -16,7 +16,7 @@ import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Coroutine, Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import aiohttp
@@ -66,7 +66,9 @@ from pywrkr.reporting import (
 )
 from pywrkr.request_headers import build_request_headers as _build_request_headers
 from pywrkr.run_lifecycle import (
+    finish_cleanup,
     finish_run,
+    join_cleanup,
     log_run_settings,
     report_crashes,
     run_with_own_interrupt,
@@ -839,25 +841,12 @@ async def _stop_at_deadline(deadline: float, stop_event: asyncio.Event) -> None:
     stop_event.set()
 
 
-async def _join_cleanup(tasks: list[asyncio.Task]) -> asyncio.CancelledError | None:
-    """Wait for all children and return the first cancellation of the caller."""
-    cancelled = None
-    while any(not task.done() for task in tasks):
-        try:
-            # Unlike awaiting a child directly, wait() neither propagates its
-            # cancellation to us nor forwards our cancellation to its siblings.
-            await asyncio.wait(tasks)
-        except asyncio.CancelledError as exc:
-            cancelled = cancelled or exc
-    return cancelled
-
-
 async def _cancel_tasks(*tasks: asyncio.Task | None) -> None:
     """Cancel siblings together, ignoring only the children's own cancellations."""
     owned = [task for task in tasks if task is not None]
     for task in owned:
         task.cancel()
-    cancelled = await _join_cleanup(owned)
+    cancelled = await join_cleanup(owned)
     errors = [task.exception() for task in owned if not task.cancelled()]
     if cancelled is not None:
         raise cancelled
@@ -1811,7 +1800,7 @@ async def _wait_for_tail(pending: set[asyncio.Task], tail: StepTail, interrupt: 
             {answered, signalled}, timeout=tail.grace, return_when=asyncio.FIRST_COMPLETED
         )
     except BaseException:
-        await _finish_cleanup(_cancel_tasks(answered, signalled), rollback=True)
+        await finish_cleanup(_cancel_tasks(answered, signalled), logger, rollback=True)
         raise
     await _cancel_tasks(answered, signalled)
     tail.over = not interrupt.interrupted.is_set()
@@ -1877,28 +1866,11 @@ async def _await_workers(
                 await asyncio.wait(pending)
     except BaseException:
         # A second cancellation during the join must not replace the first.
-        await _finish_cleanup(_cancel_tasks(*waiters), rollback=True)
+        await finish_cleanup(_cancel_tasks(*waiters), logger, rollback=True)
         raise
     await _cancel_tasks(*waiters)
 
     return [_task_outcome(task) for task in tasks]
-
-
-async def _finish_cleanup(
-    cleanup: Coroutine[object, object, None], *, rollback: bool = False
-) -> None:
-    """Finish cleanup despite repeated cancellations, preserving the first failure."""
-    task = asyncio.create_task(cleanup)
-    cancelled = await _join_cleanup([task])
-    try:
-        task.result()
-    except (Exception, asyncio.CancelledError) as exc:
-        if not rollback and cancelled is None:
-            raise
-        # A transport exception can contain private connection details.
-        logger.warning("Run cleanup failed (%s)", type(exc).__name__)
-    if not rollback and cancelled is not None:
-        raise cancelled
 
 
 async def _abort_run(
@@ -1928,7 +1900,7 @@ async def _abort_run(
         finally:
             await backend.aclose()
 
-    await _finish_cleanup(reap(), rollback=True)
+    await finish_cleanup(reap(), logger, rollback=True)
 
 
 async def _finalize_run(
@@ -2002,14 +1974,14 @@ async def _finalize_run(
 
     streaming_errors: list[dict[str, str]] = []
     try:
-        await _finish_cleanup(backend.aclose())
+        await finish_cleanup(backend.aclose(), logger)
         if streaming is not None:
             # Emit a final snapshot even for a run cut short by SIGINT.
             await streaming.aclose()
     except BaseException:
         # Cancellation can skip or interrupt the final drain.
         if streaming is not None:
-            await _finish_cleanup(streaming.abort(), rollback=True)
+            await finish_cleanup(streaming.abort(), logger, rollback=True)
         raise
     if streaming is not None:
         # Closed, so the counts are final. A push that failed mid-run is a

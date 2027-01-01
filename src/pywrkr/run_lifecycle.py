@@ -46,6 +46,36 @@ logger = logging.getLogger(__name__)
 _Result = TypeVar("_Result")
 
 
+async def join_cleanup(tasks: list[asyncio.Task]) -> asyncio.CancelledError | None:
+    """Wait for all children and return the first cancellation of the caller."""
+    cancelled = None
+    while any(not task.done() for task in tasks):
+        try:
+            # Unlike awaiting a child directly, wait() neither propagates its
+            # cancellation to us nor forwards our cancellation to its siblings.
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def finish_cleanup(
+    cleanup: Coroutine[object, object, None], log: logging.Logger, *, rollback: bool = False
+) -> None:
+    """Finish cleanup despite repeated cancellations, preserving the first failure."""
+    task = asyncio.create_task(cleanup)
+    cancelled = await join_cleanup([task])
+    try:
+        task.result()
+    except (Exception, asyncio.CancelledError) as exc:
+        if not rollback and cancelled is None:
+            raise
+        # A transport exception can contain private connection details.
+        log.warning("Run cleanup failed (%s)", type(exc).__name__)
+    if not rollback and cancelled is not None:
+        raise cancelled
+
+
 async def run_with_own_interrupt(
     run: Callable[[Interrupt], Awaitable[_Result]], *, install_signal_handlers: bool
 ) -> _Result:
