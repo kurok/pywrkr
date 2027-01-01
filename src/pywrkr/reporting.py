@@ -1304,8 +1304,9 @@ def build_results_dict(
             result["ramp_target_rps"] = config.rate_ramp
         if config.traffic_profile is not None:
             result["traffic_profile"] = config.traffic_profile.describe()
-        if rate_limiter is not None:
-            result["rate_limit_waits"] = rate_limiter.waits
+        waits = rate_limiter.waits if rate_limiter is not None else stats.rate_limit_waits
+        if waits is not None:
+            result["rate_limit_waits"] = waits
         # What was delivered against what the limiter intended, measured over the
         # send window. A quiet shortfall is the one thing a --rate run must not
         # report as a plain success: the load that was never sent is the

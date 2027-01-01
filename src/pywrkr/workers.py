@@ -1993,6 +1993,7 @@ async def _finalize_run(
     # The limiter's own send span: the window a -n rate run is judged over, and
     # what a distributed worker reports to its master.
     merged.rate_span = rate_limiter.send_span() if rate_limiter is not None else None
+    merged.rate_limit_waits = rate_limiter.waits if rate_limiter is not None else None
     merged.crashed_workers = crashed_workers
     if config.verify_content_length and length_refs is not None:
         merged.declared_lengths = dict(length_refs)
