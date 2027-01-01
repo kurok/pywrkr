@@ -414,13 +414,14 @@ def run_with_small_reservoirs(monkeypatch, mode: str) -> tuple[WorkerStats, int,
     monkeypatch.setattr(cfg, "STEP_RESERVOIR_SIZE", 20)
     monkeypatch.setattr(cfg, "STEP_SAMPLE_BUDGET", 20)
     served = 0
-    peers = set()
+    # The transports themselves: the client can get the port of a closed connection again.
+    connections = set()
 
     async def handler(request: web.Request) -> web.Response:
         nonlocal served
         served += 1
         assert request.transport is not None
-        peers.add(request.transport.get_extra_info("peername"))
+        connections.add(request.transport)
         if served == 10:
             await asyncio.sleep(SLEEP)
         response = web.Response(text="ok")
@@ -450,7 +451,7 @@ def run_with_small_reservoirs(monkeypatch, mode: str) -> tuple[WorkerStats, int,
                 stats, _ = await run_benchmark(config)
             return stats
 
-    return asyncio.run(main()), served, len(peers)
+    return asyncio.run(main()), served, len(connections)
 
 
 @pytest.mark.parametrize("mode", ["requests", "scenario", "users"])
