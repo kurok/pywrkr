@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pytest plugin: Ctrl-C or `pytest.exit()` in a test body ends the session also after a breached threshold. It was replaced by the breach, and the next test started. The breach itself is then not reported. (#982)
 - Distributed runs of a `ScenarioStep` built in Python with a `StepAssertions` object: the workers check its `status` and `body_contains`, and apply the flags of its regular expressions, such as `re.IGNORECASE`. They skipped these, so a failing run could pass. (#986)
 - `har-import` keeps a recorded JSON body as text when an object would change it: decimals with more digits than a float holds, numbers such as `1e400`, and repeated keys. They were rounded, written as `Infinity` or dropped. (#978)
+- `openapi-import` follows a `$ref` in `components.securitySchemes`. Such a scheme gave no auth header and was reported as `unknown`. (#977)
 
 ## [7.0.0] - 2026-12-23
 
