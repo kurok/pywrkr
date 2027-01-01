@@ -1304,9 +1304,11 @@ async def _run_ws_step(
         stats=stats,
         ws_stats=stats.ws,
         stop=stop_event,
-        # The step's own scheme decides, not the scenario's base URL: a wss://
+        # The step's own scheme decides, not the scenario's base URL: a wss:// or https://
         # step under an http:// base still gets --ssl-verify and --ca-bundle.
-        ssl_context=backend.ws_ssl_context() if urlsplit(ws_url).scheme == "wss" else None,
+        ssl_context=(
+            backend.ws_ssl_context() if urlsplit(ws_url).scheme in ("wss", "https") else None
+        ),
     )
     if not outcome.ok:
         logger.warning(
