@@ -440,6 +440,27 @@ def _deserialize_threshold(data: dict) -> Threshold:
     )
 
 
+_REGEX_FLAGS = {
+    re.IGNORECASE: "i",
+    re.MULTILINE: "m",
+    re.DOTALL: "s",
+    re.VERBOSE: "x",
+    re.ASCII: "a",
+}
+
+
+def _pattern_text(pattern: "re.Pattern[str]") -> str:
+    """The text that compiles to *pattern*, with its flags written as ``(?i)``.
+
+    So a worker of any version applies them.
+    """
+    flags = pattern.flags
+    with contextlib.suppress(re.error):  # a comment of VERBOSE can hold anything
+        flags &= ~re.compile(pattern.pattern).flags
+    letters = "".join(letter for flag, letter in _REGEX_FLAGS.items() if flags & flag)
+    return f"(?{letters}){pattern.pattern}" if letters else pattern.pattern
+
+
 def _serialize_assertions(rules: StepAssertions) -> dict:
     """The rules beyond status and body text, in their scenario-file shape.
 
@@ -448,12 +469,12 @@ def _serialize_assertions(rules: StepAssertions) -> dict:
     """
     result: dict = {}
     if rules.body_regex is not None:
-        result["assert_body_regex"] = rules.body_regex.pattern
+        result["assert_body_regex"] = _pattern_text(rules.body_regex)
     if rules.json_rules:
         result["assert_json"] = {rule.expr: rule.expected for rule in rules.json_rules}
     if rules.header_rules:
         result["assert_header"] = {
-            rule.name: {"regex": rule.pattern.pattern} if rule.pattern else rule.expected
+            rule.name: {"regex": _pattern_text(rule.pattern)} if rule.pattern else rule.expected
             for rule in rules.header_rules
         }
     if rules.max_latency is not None:
@@ -472,8 +493,10 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
         "method": step.method,
         "body": step.body,
         "headers": dict(step.headers),
-        "assert_status": step.assert_status,
-        "assert_body_contains": step.assert_body_contains,
+        # From the rules, which are what a run without workers checks. The fields
+        # of the step are not set when it was built with a StepAssertions.
+        "assert_status": step.assertions.status,
+        "assert_body_contains": step.assertions.body_contains,
         **_serialize_assertions(step.assertions),
         "think_time": step.think_time,
         "name": step.name,
