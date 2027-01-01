@@ -528,7 +528,8 @@ Press Ctrl-C, or send `SIGINT` or `SIGTERM`, to stop a run early.
   `--timeout`, if shorter) to finish, then pywrkr cancels them without counting them. It prints the
   report, writes the output files and evaluates thresholds. The report says
   `Interrupted:       yes — partial results` and the JSON has `"interrupted": true`.
-- **Second signal.** pywrkr cancels the requests in flight at once.
+- **Second signal.** pywrkr cancels the requests in flight at once. When the run is already over and
+  pywrkr is about to exit, it is ignored, and one more signal ends pywrkr at once.
 
 The exit code is `130`, whatever the results. Also:
 

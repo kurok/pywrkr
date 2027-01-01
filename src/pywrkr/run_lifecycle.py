@@ -9,9 +9,14 @@ about workers or sockets.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
 import logging
+import os
+import signal
 import sys
-from typing import Awaitable, Callable, Iterable, Mapping, Sequence, TypeVar
+import threading
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence, TypeVar
 
 from pywrkr.config import BenchmarkConfig, Interrupt, WorkerStats, loggable_url
 from pywrkr.exit_codes import (
@@ -34,11 +39,42 @@ from pywrkr.reporting import (
     run_baseline_gate,
     run_observability_exports,
 )
+from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import RateLimiter
 
 logger = logging.getLogger(__name__)
 
 _Result = TypeVar("_Result")
+
+
+async def join_cleanup(tasks: list[asyncio.Task]) -> asyncio.CancelledError | None:
+    """Wait for all children and return the first cancellation of the caller."""
+    cancelled = None
+    while any(not task.done() for task in tasks):
+        try:
+            # Unlike awaiting a child directly, wait() neither propagates its
+            # cancellation to us nor forwards our cancellation to its siblings.
+            await asyncio.wait(tasks)
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    return cancelled
+
+
+async def finish_cleanup(
+    cleanup: Coroutine[object, object, None], log: logging.Logger, *, rollback: bool = False
+) -> None:
+    """Finish cleanup despite repeated cancellations, preserving the first failure."""
+    task = asyncio.create_task(cleanup)
+    cancelled = await join_cleanup([task])
+    try:
+        task.result()
+    except (Exception, asyncio.CancelledError) as exc:
+        if not rollback and cancelled is None:
+            raise
+        # A transport exception can contain private connection details.
+        log.warning("Run cleanup failed (%s)", type(exc).__name__)
+    if not rollback and cancelled is not None:
+        raise cancelled
 
 
 async def run_with_own_interrupt(
@@ -56,6 +92,57 @@ async def run_with_own_interrupt(
     finally:
         if uninstall is not None:
             uninstall()
+
+
+def run_then_exit(run: Coroutine[Any, Any, _Result]) -> _Result:
+    """``asyncio.run`` for the command line, which exits right after.
+
+    The handlers of a run are removed when it ends, but an interrupted process
+    still needs some milliseconds to exit. With the default handlers back, a second
+    Ctrl-C in that time would end it by the signal instead of with exit code 130.
+    So after an interrupted run the next signal is ignored. One more exits at once,
+    in case something hangs. A run without an interrupt leaves the handlers alone, and
+    so does any run where the caller of ``main()`` has handlers of its own.
+    """
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        return asyncio.run(run)
+    signums = (signal.SIGINT, signal.SIGTERM)
+    previous: dict[int, Any] = {signum: signal.getsignal(signum) for signum in signums}
+    late = 0
+
+    def handle(signum: int, _frame: object) -> None:
+        nonlocal late
+        if not Interrupt.seen:  # no run has its own handlers yet, or it is complete
+            signal.signal(signum, previous[signum])
+            signal.raise_signal(signum)
+            return
+        late += 1
+        if late > 1:
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(Exception):
+                    stream.flush()
+            os._exit(EXIT_INTERRUPTED)
+
+    def ignore() -> None:
+        # Python puts the default action back before its last steps, but not for
+        # a signal that is ignored.
+        for signum in signums:
+            if signal.getsignal(signum) is handle:
+                signal.signal(signum, signal.SIG_IGN)
+
+    Interrupt.seen = False
+    for signum in signums:
+        if previous[signum] in (signal.default_int_handler, signal.SIG_DFL):
+            signal.signal(signum, handle)
+    try:
+        return asyncio.run(run)
+    finally:
+        if Interrupt.seen:
+            atexit.register(ignore)
+        else:
+            for number, handler in previous.items():
+                if handler is not None:
+                    signal.signal(number, handler)
 
 
 def log_run_settings(config: BenchmarkConfig, title: str, load: Sequence[str]) -> None:
@@ -82,7 +169,7 @@ def log_run_settings(config: BenchmarkConfig, title: str, load: Sequence[str]) -
     if config.random_param:
         logger.info("  Cache-Buster: random _cb= parameter per request")
     if config.basic_auth:
-        logger.info("  Auth: Basic (user=%s)", config.basic_auth.split(":")[0])
+        logger.info("  Auth: Basic (user=%s)", safe_text(config.basic_auth.split(":")[0]))
     if config.cookies:
         logger.info("  Cookies: %d", len(config.cookies))
     logger.info("  Sessions: %s", describe_session_mode(config))

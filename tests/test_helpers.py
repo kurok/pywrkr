@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 import traceback
 from unittest.mock import patch
 
 import pytest
 
-from tests.helpers import cli, finish_cli, free_port, run_main, spawn_cli
+from tests.helpers import cli, closed_port, finish_cli, free_port, run_main, spawn_cli
 
 Failed = pytest.fail.Exception
 
@@ -82,3 +83,11 @@ def test_run_main_fails_on_a_traceback_that_was_printed(stream):
 def test_run_main_tells_a_return_from_an_exit(ending, code):
     with patch("pywrkr.main._determine_and_run_mode", side_effect=ending):
         assert run_main("http://127.0.0.1:1/", "-n", "1").returncode == code
+
+
+def test_a_closed_port_refuses_connections_and_is_not_given_away():
+    port = closed_port()
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", port), timeout=5)
+    with socket.socket() as other, pytest.raises(OSError):
+        other.bind(("127.0.0.1", port))

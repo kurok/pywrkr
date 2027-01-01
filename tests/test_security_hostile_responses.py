@@ -230,13 +230,17 @@ class TestNestedTooDeepToWrite(unittest.TestCase):
         from pywrkr.assertions import evaluate_assertions, parse_step_assertions
 
         try:
-            json.dumps(json.loads(self.DEEP))
-            self.skipTest("this interpreter can write the document back")
-        except RecursionError:
-            # Only run the assertions when the round trip hits the recursion limit.
-            pass
-        except ValueError:
+            document = json.loads(self.DEEP)
+        except (RecursionError, ValueError):  # RecursionError before Python 3.14
+            document = None
+        if document is None:
             self.skipTest("this interpreter cannot parse the document")
+        try:
+            json.dumps(document)
+        except RecursionError:
+            pass  # the case of this test
+        else:
+            self.skipTest("this interpreter can write the document back")
         rules = {"t": compile_extractor("t", "json", "$.a")}
         values, failures = apply_extractors(rules, self.DEEP, {})
         self.assertEqual(values, {})

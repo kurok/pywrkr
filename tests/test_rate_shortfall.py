@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import types
 import unittest
 import unittest.mock
 
@@ -669,18 +670,38 @@ class TestInterruptedRunDoesNotFail(unittest.IsolatedAsyncioTestCase):
 class TestSendSpan(unittest.IsolatedAsyncioTestCase):
     """A -n run is measured over the limiter's send span (#451 review)."""
 
-    async def test_span_is_n_over_rate(self):
+    async def _span_on_time(self, rate, n):
+        """The span of *n* requests booked together and each released on time.
+
+        On a clock that only the waits move: on the real one, a busy machine can
+        pause between two bookings. After a pause longer than a slot the limiter
+        reports the time that the releases really took, with every delay in it.
+        """
         import asyncio
 
-        from pywrkr.traffic_profiles import RateLimiter
+        from pywrkr import traffic_profiles
 
-        limiter = RateLimiter(rate=200.0)
-        self.assertIsNone(limiter.send_span())
-        # Booked together, so a busy machine cannot stretch the schedule.
-        await asyncio.gather(*(limiter.acquire() for _ in range(21)))
+        now = 0.0
+
+        async def sleep(delay, stop_event):
+            nonlocal now
+            wake = now + delay
+            await asyncio.sleep(0)  # the others book their slots first
+            now = max(now, wake)
+            return True
+
+        clock = types.SimpleNamespace(monotonic=lambda: now)
+        with unittest.mock.patch.object(traffic_profiles, "time", clock):
+            limiter = traffic_profiles.RateLimiter(rate=rate)
+            limiter._sleep = sleep
+            self.assertIsNone(limiter.send_span())
+            await asyncio.gather(*(limiter.acquire() for _ in range(n)))
+            return limiter.send_span()
+
+    async def test_span_is_n_over_rate(self):
         # 21 slots 5 ms apart: the last starts at 100 ms, the span ends one
         # interval after it.
-        self.assertAlmostEqual(limiter.send_span(), 0.105, delta=0.003)
+        self.assertAlmostEqual(await self._span_on_time(200.0, 21), 0.105)
 
     async def test_a_single_slot_fills_one_interval(self):
         # One request of a shard used to leave the whole cluster without a
@@ -730,14 +751,8 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(stats.rate_span, 0.6, delta=0.2)
 
     async def test_a_run_on_target_meets_a_floor_of_100(self):
-        # The real span of a limiter whose slots were all booked at the start; a
-        # live run could miss a floor of 100 on a busy machine.
-        import asyncio
-
-        from pywrkr.traffic_profiles import RateLimiter
-
-        limiter = RateLimiter(rate=100.0)
-        await asyncio.gather(*(limiter.acquire() for _ in range(20)))
+        # The span of a limiter that keeps its schedule; a live run could miss a
+        # floor of 100 on a busy machine.
         config = BenchmarkConfig(
             url="http://h/",
             connections=20,
@@ -746,7 +761,7 @@ class TestSendSpan(unittest.IsolatedAsyncioTestCase):
             rate=100.0,
             fail_on_rate=100.0,
         )
-        verdict = rate_verdict(config, 20, 1.0, send_span=limiter.send_span())
+        verdict = rate_verdict(config, 20, 1.0, send_span=await self._span_on_time(100.0, 20))
         self.assertFalse(verdict.floor_failed, verdict)
 
     async def test_a_real_miss_is_still_reported(self):

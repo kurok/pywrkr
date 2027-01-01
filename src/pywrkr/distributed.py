@@ -440,6 +440,27 @@ def _deserialize_threshold(data: dict) -> Threshold:
     )
 
 
+_REGEX_FLAGS = {
+    re.IGNORECASE: "i",
+    re.MULTILINE: "m",
+    re.DOTALL: "s",
+    re.VERBOSE: "x",
+    re.ASCII: "a",
+}
+
+
+def _pattern_text(pattern: "re.Pattern[str]") -> str:
+    """The text that compiles to *pattern*, with its flags written as ``(?i)``.
+
+    So a worker of any version applies them.
+    """
+    flags = pattern.flags
+    with contextlib.suppress(re.error):  # a comment of VERBOSE can hold anything
+        flags &= ~re.compile(pattern.pattern).flags
+    letters = "".join(letter for flag, letter in _REGEX_FLAGS.items() if flags & flag)
+    return f"(?{letters}){pattern.pattern}" if letters else pattern.pattern
+
+
 def _serialize_assertions(rules: StepAssertions) -> dict:
     """The rules beyond status and body text, in their scenario-file shape.
 
@@ -448,12 +469,12 @@ def _serialize_assertions(rules: StepAssertions) -> dict:
     """
     result: dict = {}
     if rules.body_regex is not None:
-        result["assert_body_regex"] = rules.body_regex.pattern
+        result["assert_body_regex"] = _pattern_text(rules.body_regex)
     if rules.json_rules:
         result["assert_json"] = {rule.expr: rule.expected for rule in rules.json_rules}
     if rules.header_rules:
         result["assert_header"] = {
-            rule.name: {"regex": rule.pattern.pattern} if rule.pattern else rule.expected
+            rule.name: {"regex": _pattern_text(rule.pattern)} if rule.pattern else rule.expected
             for rule in rules.header_rules
         }
     if rules.max_latency is not None:
@@ -472,8 +493,10 @@ def _serialize_scenario_step(step: ScenarioStep) -> dict:
         "method": step.method,
         "body": step.body,
         "headers": dict(step.headers),
-        "assert_status": step.assert_status,
-        "assert_body_contains": step.assert_body_contains,
+        # From the rules, which are what a run without workers checks. The fields
+        # of the step are not set when it was built with a StepAssertions.
+        "assert_status": step.assertions.status,
+        "assert_body_contains": step.assertions.body_contains,
         **_serialize_assertions(step.assertions),
         "think_time": step.think_time,
         "name": step.name,
@@ -1789,8 +1812,38 @@ def _deserialize_progress(data: dict, received_at: float) -> WorkerProgress:
     )
 
 
+#: Reports kept for one worker until the next snapshot. Beyond that the oldest are
+#: joined, so a worker that reports too often cannot fill the master's memory.
+_MAX_UNUSED_REPORTS = 5
+
+
+def _latency_count(progress: WorkerProgress) -> int:
+    """The latencies that ``window_samples`` stand for."""
+    return progress.window_sample_count or progress.window_requests
+
+
+def _join_windows(first: WorkerProgress, second: WorkerProgress) -> WorkerProgress:
+    """*second* with the interval of *first* added.
+
+    Counts, seconds, minimum and maximum stay exact. Only the samples of one of
+    them are kept, with the weight of both.
+    """
+    lows = [p.window_min for p in (first, second) if p.window_min is not None]
+    highs = [p.window_max for p in (first, second) if p.window_max is not None]
+    return replace(
+        second,
+        window_seconds=first.window_seconds + second.window_seconds,
+        window_requests=first.window_requests + second.window_requests,
+        window_errors=first.window_errors + second.window_errors,
+        window_samples=second.window_samples or first.window_samples,
+        window_sample_count=_latency_count(first) + _latency_count(second),
+        window_min=min(lows, default=None),
+        window_max=max(highs, default=None),
+    )
+
+
 class ProgressAggregator:
-    """Merges the workers' latest intervals into one cluster-wide snapshot.
+    """Merges the workers' intervals since the last snapshot into one for the cluster.
 
     Two things this has to get right:
 
@@ -1809,7 +1862,9 @@ class ProgressAggregator:
         self.expect_workers = expect_workers
         self.interval = max(interval, 0.001)
         self._latest: dict[int, WorkerProgress] = {}
-        self._consumed_seq: dict[int, int] = {}
+        # Reports of each worker that no snapshot has counted yet. The master and
+        # the workers have clocks of their own, so there can be more than one.
+        self._unused: dict[int, list[WorkerProgress]] = {}
 
     def record(self, index: int, progress: WorkerProgress) -> None:
         """Take one worker's report, ignoring one that arrives out of order."""
@@ -1823,6 +1878,16 @@ class ProgressAggregator:
             )
             return
         self._latest[index] = progress
+        unused = self._unused.setdefault(index, [])
+        if previous is not None and progress.seq == previous.seq:
+            # The same interval again. It counts once, and not at all if a
+            # snapshot has already counted it.
+            if unused:
+                unused[-1] = progress
+            return
+        unused.append(progress)
+        if len(unused) > _MAX_UNUSED_REPORTS:
+            unused[:2] = [_join_windows(*unused[:2])]
 
     @property
     def reporting(self) -> int:
@@ -1848,22 +1913,28 @@ class ProgressAggregator:
         current: list[WorkerProgress] = []
         window_requests = 0
         window_errors = 0
-        window_seconds = 0.0
-        for index, progress in self._latest.items():
-            if index in stale or self._consumed_seq.get(index) == progress.seq:
-                # Either the worker has gone quiet, or this is the same report
-                # the previous window already counted. Reusing it would invent
-                # traffic that did not happen in this interval.
+        longest = 0.0
+        rate = 0.0
+        for index, unused in self._unused.items():
+            reports, unused[:] = list(unused), []
+            if index in stale:
+                # The worker has gone quiet. Counting its last report now would
+                # show traffic that did not happen in this interval.
                 continue
-            self._consumed_seq[index] = progress.seq
-            current.append(progress)
-            window_requests += progress.window_requests
-            window_errors += progress.window_errors
-            window_seconds = max(window_seconds, progress.window_seconds)
+            current.extend(reports)
+            requests = sum(p.window_requests for p in reports)
+            window_requests += requests
+            window_errors += sum(p.window_errors for p in reports)
+            seconds = sum(p.window_seconds for p in reports)
+            longest = max(longest, seconds)
+            rate += requests / (seconds or self.interval)
+        # The workers can cover a different number of intervals. Their rates add
+        # up, so this is the time in which all of them together do the requests.
+        window_seconds = window_requests / rate if rate else longest
 
         percentiles, latency = pooled_window(
             # A worker of an older version sends no count of its latencies.
-            [(p.window_samples, p.window_sample_count or p.window_requests) for p in current]
+            [(p.window_samples, _latency_count(p)) for p in current]
         )
         if latency:
             # The capped samples can miss a worker's fastest or slowest request.

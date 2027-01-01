@@ -91,6 +91,8 @@ class TrafficProfile:
 
 
 _EDGE_EPS = 1e-9
+#: How long before the end of a run a profile that names no breakpoints is asked last.
+_PROBE_MARGIN = 1e-6
 
 
 def _next_multiple(elapsed: float, period: float) -> float:
@@ -960,15 +962,15 @@ class RateLimiter:
                 end = limit
                 cut = True
             mid = 0.5 * (t + end)
+            # Where the end of the step is checked for a hidden edge. Just before the
+            # limit: a profile need not have a rate at the very end of the run.
+            probe = max(mid, end - _PROBE_MARGIN) if end == limit else end
             rate = self._current_rate(mid)
             if rate > 0 and zero_run:
                 # The rate came back inside a long skipped step: find where.
                 t, h, zero_run = self._edge(t, mid), step, False
                 continue
             if rate <= 0:
-                if blind and not cut and self._current_rate(end) > 0:
-                    t, h, zero_run = self._edge(mid, end), step, False
-                    continue
                 if blind and not zero_run and self._current_rate(t) > 0:
                     # The rate fell to 0 before the middle of the step.
                     end = self._edge(t, mid)
@@ -980,12 +982,15 @@ class RateLimiter:
                         need -= tokens
                     t, h, zero_run = end, step, True
                     continue
+                if blind and self._current_rate(probe) > 0:
+                    t, h, zero_run = self._edge(mid, probe), step, False
+                    continue
                 zero_run = not cut
                 h = step if cut else min(h * 2.0, 3600.0)
                 t = end
                 continue
-            if blind and not cut and self._current_rate(end) <= 0:
-                end = self._edge(mid, end)
+            if blind and self._current_rate(probe) <= 0:
+                end = self._edge(mid, probe)
                 rate = self._current_rate(0.5 * (t + end))
             tokens = rate * (end - t)
             if tokens >= need:

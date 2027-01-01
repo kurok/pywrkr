@@ -124,6 +124,7 @@ from pywrkr.run_checks import (
     check_request_options,
     check_step_thresholds,
 )
+from pywrkr.run_lifecycle import run_then_exit
 from pywrkr.terminal import safe_text
 from pywrkr.traffic_profiles import parse_traffic_profile
 from pywrkr.websockets import is_websocket_url, run_websocket_benchmark
@@ -223,6 +224,13 @@ def _read_credential_lines(path: str, flag: str) -> list[tuple[int, str]]:
             file=sys.stderr,
         )
     return lines
+
+
+def _non_empty_arg(s: str) -> str:
+    """Converter for a file or an endpoint: an empty one is an unset variable, not "none"."""
+    if not s:
+        raise argparse.ArgumentTypeError("must not be empty")
+    return s
 
 
 def _basic_auth_arg(s: str) -> str:
@@ -363,7 +371,11 @@ def _add_core_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("-b", "--body", default=None, help="Request body string")
     parser.add_argument(
-        "-p", "--post-file", default=None, help="File containing POST body data (ab-style)"
+        "-p",
+        "--post-file",
+        type=_non_empty_arg,
+        default=None,
+        help="File containing POST body data (ab-style)",
     )
     parser.add_argument(
         "-A",
@@ -509,6 +521,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-e",
         "--csv",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Write CSV percentile table to FILE (ab-style)",
@@ -520,9 +533,16 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
         default=False,
         help="Print results as HTML table (ab-style)",
     )
-    parser.add_argument("--json", default=None, metavar="FILE", help="Write JSON results to FILE")
+    parser.add_argument(
+        "--json",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE",
+        help="Write JSON results to FILE",
+    )
     parser.add_argument(
         "--html-report",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Generate interactive Gatling-style HTML report to FILE",
@@ -549,6 +569,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--otel-endpoint",
+        type=_non_empty_arg,
         default=None,
         metavar="URL",
         help=(
@@ -559,12 +580,14 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--prom-remote-write",
+        type=_non_empty_arg,
         default=None,
         metavar="URL",
         help="Push metrics to a Prometheus Pushgateway-compatible endpoint",
     )
     parser.add_argument(
         "--baseline",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE_OR_GLOB",
         help="Compare this run against previous --json results and apply --fail-on "
@@ -573,6 +596,7 @@ def _add_output_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--save-baseline",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Write this run's results to FILE for a later --baseline comparison. FILE is "
@@ -689,6 +713,7 @@ def _add_rate_and_traffic_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--scenario",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Path to a JSON/YAML scenario file for scripted multi-step requests",
@@ -866,6 +891,7 @@ Examples:
     parser.add_argument(
         "-o",
         "--output",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Output file path (default: print to stdout)",
@@ -927,7 +953,8 @@ Examples:
         help=(
             "Do not copy this request header into the generated steps, even with "
             "--preserve-headers (repeatable, case-insensitive). Adds to the "
-            "default skip list (host, connection, content-length, user-agent, "
+            "default skip list (host, connection, content-length, "
+            "transfer-encoding and other headers of one connection, user-agent, "
             "referer, origin, accept-encoding and the sec-* fetch hints)"
         ),
     )
@@ -1083,7 +1110,11 @@ Exit codes: 0 = all checks passed, 2 = a threshold was breached,
         help="Threshold to re-check against the results (repeatable)",
     )
     parser.add_argument(
-        "--baseline", default=None, metavar="FILE_OR_GLOB", help="Baseline to compare against"
+        "--baseline",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE_OR_GLOB",
+        help="Baseline to compare against",
     )
     parser.add_argument(
         "--fail-on",
@@ -1101,9 +1132,12 @@ Exit codes: 0 = all checks passed, 2 = a threshold was breached,
         default=False,
         help="Prepend the hidden marker the GitHub Action uses to edit its own comment",
     )
-    parser.add_argument("-o", "--output", default=None, metavar="FILE", help="Write here")
+    parser.add_argument(
+        "-o", "--output", type=_non_empty_arg, default=None, metavar="FILE", help="Write here"
+    )
     parser.add_argument(
         "--github-output",
+        type=_non_empty_arg,
         default=None,
         metavar="FILE",
         help="Append key=value action outputs to this file (usually $GITHUB_OUTPUT)",
@@ -1336,7 +1370,12 @@ invented.
     )
     parser.add_argument("spec", help="Path or http(s) URL of the OpenAPI document")
     parser.add_argument(
-        "-o", "--output", default=None, metavar="FILE", help="Write here instead of stdout"
+        "-o",
+        "--output",
+        type=_non_empty_arg,
+        default=None,
+        metavar="FILE",
+        help="Write here instead of stdout",
     )
     parser.add_argument(
         "--format",
@@ -1877,12 +1916,13 @@ def _apply_credential_env(parser: argparse.ArgumentParser, args: argparse.Namesp
 
     basic = os.environ.get("PYWRKR_BASIC_AUTH", "")
     if basic.strip() and args.basic_auth is None:
+        # First: check_basic_auth refuses these too, but its message names the flag.
+        if any(c in basic for c in "\r\n\0"):
+            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
         try:
             check_basic_auth(basic)
         except ValueError:
             parser.error("PYWRKR_BASIC_AUTH expects user:pass (no ':' found)")
-        if any(c in basic for c in "\r\n\0"):
-            parser.error(f"PYWRKR_BASIC_AUTH: a value {_CTRL_MESSAGE}")
         args.basic_auth = basic
         sources.append("PYWRKR_BASIC_AUTH")
 
@@ -1962,7 +2002,7 @@ def _validate_url_and_mode(
             # Every give-up path returns 1: an orchestrator cannot otherwise
             # tell a completed benchmark from a five-minute wait for a master
             # that never appeared.
-            sys.exit(asyncio.run(run_worker_node(host, w_port, worker_secret=worker_secret)))
+            sys.exit(run_then_exit(run_worker_node(host, w_port, worker_secret=worker_secret)))
         except KeyboardInterrupt:
             # 130 is the shell's convention for SIGINT, and beats printing a
             # KeyboardInterrupt traceback at whoever pressed Ctrl-C.
@@ -2214,7 +2254,12 @@ def _resolve_body(
         except (OSError, ValueError) as e:
             parser.error(str(e))
     elif args.body:
-        return args.body.encode()
+        try:
+            # Python keeps an argument byte that is not UTF-8 as a surrogate
+            # escape. This gives the byte back.
+            return args.body.encode("utf-8", "surrogateescape")
+        except UnicodeEncodeError:
+            parser.error("--body (-b) has a character that cannot be sent; use --post-file (-p)")
     return None
 
 
@@ -2678,10 +2723,7 @@ async def _run_master_with_signals(
     ``run_master``). A second one exits at once: no report, no traceback.
     """
     interrupt = Interrupt()
-    # The uninstall callback is dropped on purpose: this process exits right after
-    # the master returns, and putting the default SIGINT handler back would let a
-    # late second Ctrl-C kill it with a traceback (exit -2) instead of 130.
-    interrupt.install()
+    uninstall = interrupt.install()
 
     async def _exit_on_second_signal() -> None:
         await interrupt.force.wait()
@@ -2704,12 +2746,13 @@ async def _run_master_with_signals(
         )
     finally:
         watcher.cancel()
+        uninstall()
 
 
 def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
     """Run the selected mode and exit with its code."""
     if config.websocket is not None:
-        _, exit_code = asyncio.run(run_websocket_benchmark(config))
+        _, exit_code = run_then_exit(run_websocket_benchmark(config))
         sys.exit(exit_code)
     elif args.url_file is not None:
         # Reuse the entries parsed during validation (see _validate_url_and_mode)
@@ -2718,12 +2761,12 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
         url_entries = getattr(args, "url_entries", None)
         if url_entries is None:
             url_entries = load_url_file(args.url_file)
-        results = asyncio.run(run_multi_url(url_entries, config))
+        results = run_then_exit(run_multi_url(url_entries, config))
         exit_code = combine_exit_codes(*(r.exit_code for r in results))
         sys.exit(exit_code)
     elif args.master:
         worker_secret = _resolve_worker_secret(args)
-        result = asyncio.run(
+        result = run_then_exit(
             _run_master_with_signals(
                 config,
                 args,
@@ -2764,16 +2807,16 @@ def _run_mode(config: BenchmarkConfig, args: argparse.Namespace) -> None:
             prom_remote_write=config.prom_remote_write,
             export_interval=config.export_interval,
         )
-        steps = asyncio.run(run_autofind(af_config))
+        steps = run_then_exit(run_autofind(af_config))
         # Autofind must be usable as a CI gate: 1 when every step failed, 2 when
         # no step passed the --max-p95/--max-error-rate gate, 4 for an export-only
         # failure, 0 otherwise.
         sys.exit(autofind_exit_code(steps))
     elif config.users is not None:
-        _, exit_code = asyncio.run(run_user_simulation(config))
+        _, exit_code = run_then_exit(run_user_simulation(config))
         sys.exit(exit_code)
     else:
-        _, exit_code = asyncio.run(run_benchmark(config))
+        _, exit_code = run_then_exit(run_benchmark(config))
         sys.exit(exit_code)
 
 

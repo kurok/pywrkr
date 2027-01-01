@@ -64,8 +64,9 @@ Headers:
 - Without `--preserve-headers`, a step gets only `Content-Type`, and only when it has a body. This
   drops `Cookie` and `Authorization`.
 - With `--preserve-headers`, all headers are kept except the skip list: `accept-encoding`,
-  `connection`, `content-length`, `host`, `origin`, `referer`, `sec-ch-ua`, `sec-ch-ua-mobile`,
-  `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`, `sec-fetch-site`, `sec-fetch-user`,
+  `connection`, `content-length`, `host`, `keep-alive`, `origin`, `proxy-connection`, `referer`,
+  `sec-ch-ua`, `sec-ch-ua-mobile`, `sec-ch-ua-platform`, `sec-fetch-dest`, `sec-fetch-mode`,
+  `sec-fetch-site`, `sec-fetch-user`, `te`, `trailer`, `transfer-encoding`, `upgrade`,
   `upgrade-insecure-requests`, `user-agent`. Dropped names are listed in a warning.
 - Repeated `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `If-Match`, and
   `If-None-Match` fields are joined with a comma and space in recorded order. Repeated `Cookie`
@@ -89,7 +90,8 @@ For the others, a warning names the steps and the place (path, header or body):
 - All requests must use one origin (scheme, host, port and user info), which becomes `base_url`.
   Otherwise the import fails. Narrow it with `--domain`, or use `--format url-file`.
 - A step keeps the method, path (with parameters such as `;color=red`) and query, body and chosen
-  headers. JSON object and array bodies are written as JSON. Steps are named `Step N: METHOD /path`.
+  headers. JSON object and array bodies are written as JSON, or as the recorded text when JSON would
+  change a value: a repeated key, `-0`, or a number that a float cannot hold. Steps are named `Step N: METHOD /path`.
 - A URL-encoded form that the recording lists as parameters (`postData.params`) becomes the body, with
   the order and repeated names kept. The recorded text wins if there is one. For a multipart form or a
   file listed this way, the step has no body and pywrkr warns.
@@ -179,17 +181,25 @@ pywrkr does not invent data such as ids.
 - A schema value comes from `example`, then `examples[0]`, `default`, the first `enum` value or
   `const`. A parameter's or request body's own `example` wins, then the first entry with a `value` in
   its `examples`. For `allOf`, `anyOf` and `oneOf`,
-  only the first option is read.
+  only the first option is read. In OpenAPI 3.1, such a value next to a schema's `$ref` comes before
+  those of the schema it refers to. In 3.0 it is ignored, as that version requires.
 - A required or path parameter with no such value becomes `${name}` and is listed in the report.
 - An optional parameter with no such value is left out. Cookie parameters are not written;
   the report lists the required ones under Skipped.
 - Arrays and objects follow the parameter's `style` and `explode`. By default a query array repeats the
   name (`?tag=red&tag=blue`), and a path or header array is comma-separated. The report names a value
   that its style cannot hold, such as a nested array.
+- A parameter with `content` in place of `schema` gets its value from there, in the same order. For a
+  JSON media type it is written as JSON (`?filter=%7B%22a%22%3A%201%7D`).
 - A request body is generated only for JSON content types. Every property is filled, required or
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
-  A required property with no usable type becomes `${name}`; an optional one is left out.
+  A required property with no usable type becomes `${name}`; an optional one is left out. So is what
+  lies deeper than eight levels of properties and arrays. The report names a required body for which
+  the spec gives neither a value nor a type.
+- An object's own `properties` next to an `allOf`, `anyOf` or `oneOf` are added to the body. A very
+  large body, such as one from models that refer to each other, is filled less deep, and the report
+  names it.
 - A step with a body gets the `Content-Type` the spec declares, such as `application/merge-patch+json`.
   A range such as `application/*+json` becomes `application/json`.
 - For `application/json` and `+json` types, a number, boolean or string example is sent as JSON, so
@@ -203,13 +213,18 @@ pywrkr does not invent data such as ids.
   public, so such a step (a login, for example) gets no auth header. If the spec has no `security`
   at all, every step gets all schemes. HTTP auth gives `Authorization: Bearer ${token}` (or `Basic ${token}`), and a header
   API key gives `${name}`. Query or cookie keys and OAuth2 or OpenID Connect are only described in
-  the report. No credentials are written.
+  the report. No credentials are written. A header parameter with the name of such a header, in any
+  case, is left out, because the scheme already gives it.
 
 Steps are named after `operationId`, or `METHOD /path`.
 
 A key without a value (null in YAML) counts as empty. If `parameters`, `tags`, `requestBody` or
 `components` has another type, or a YAML value does not fit its tag (`!!int abc`), the import stops
-with exit code 64. In YAML, a date and every key (`200`, `on`) stay the text that is written.
+with exit code 64. In YAML, a date and every key (`200`, `on`) stay
+the text that is written. So does a value that only YAML 1.1 reads as a boolean or a number, such as
+`NO`, `on`, `12:30`, `1_000`, `0x1F`, `007` or `+1555`. The fields `required`, `explode`, `nullable` and
+`allowReserved`, and the default or example of a `type: boolean` schema, still accept `yes`, `no`, `on`
+and `off`.
 
 ### The report
 
@@ -245,6 +260,11 @@ writes a scenario with no steps, which cannot be run.
 - A relative `servers[].url`, such as `/api/v1`, also becomes part of each step. The host comes from
   `--base-url`, or from the URL that you imported the spec from. With neither, pass the URL when you
   run.
+- A spec without `servers` that you import from a URL gets the host of that URL.
+- `servers` of an operation, or else of its path item, replace the top-level list for its steps. A
+  scenario has one `base_url`, so the report lists the operations whose server is another host. Import
+  those on their own with `--include`. A URL file gets the right host on each line, so credentials
+  that you pass with `-H` or `-C` go to every host in it.
 - In a templated `servers[].url`, such as `https://{region}.example.com/v2`, the `default` of each
   variable is used. If one has none, the entry is ignored and listed under Skipped.
 - `--base-url` with a path replaces the server URL completely. Without a path it keeps the path of a

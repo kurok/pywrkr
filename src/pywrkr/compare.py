@@ -303,7 +303,10 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
             return full if full is not None and round(full, 8) == round(rate, 8) else rate
         # A file written before error_rate was recorded. Its count is the number
         # of samples, and a failed HTTP request has one, so errors / count.
-        errors, count = _num(block.get("errors", 0)), _num(block.get("count", 0))
+        # Without errors either, nobody counted them. That is not 0%, unless the
+        # whole run had none.
+        block = _with_known_errors(block, results)
+        errors, count = _num(block.get("errors")), _num(block.get("count", 0))
         if errors is None or count is None:
             return None
         attempts = max(count, errors)
@@ -313,6 +316,13 @@ def step_metric_value(results: dict, step: str, metric: str) -> "float | None":
     if field is None:
         return None
     return _num(block.get(field))
+
+
+def _with_known_errors(block: dict, results: dict) -> dict:
+    """*block* with ``errors: 0`` if it has no errors, and the whole run had none."""
+    if "errors" in block or "error_rate" in block or _num(results.get("total_errors")) != 0:
+        return block
+    return {**block, "errors": 0}
 
 
 def _split_step_metric(metric: str) -> "tuple[str, str] | None":
@@ -787,11 +797,12 @@ def _step_attempts(block: dict) -> float:
     return max(count, errors)
 
 
-def _step_errors(block: dict) -> float:
+def _step_errors(block: dict) -> "float | None":
     """Errors behind one step block.
 
     Taken from ``errors``; when that is missing or not a number, the stored
-    ``error_rate`` weighted by ``count``; otherwise 0.
+    ``error_rate`` weighted by ``count``; otherwise None if they were not
+    recorded, and 0 for a value that is not a number.
     """
     errors = _num(block.get("errors"))
     if errors is not None:
@@ -799,7 +810,7 @@ def _step_errors(block: dict) -> float:
     rate, count = _num(block.get("error_rate")), _num(block.get("count"))
     if rate is not None and count is not None:
         return rate / 100 * count
-    return 0.0
+    return None if block.get("errors") is None else 0.0
 
 
 def _average_step_stats(runs: Sequence[dict]) -> dict:
@@ -812,7 +823,7 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
     runs it was averaged over.
     """
     per_run = [
-        {k: v for k, v in blocks.items() if isinstance(v, dict)}
+        {k: _with_known_errors(v, run) for k, v in blocks.items() if isinstance(v, dict)}
         for run in runs
         if isinstance(blocks := run.get("step_stats"), dict)
     ]
@@ -825,8 +836,12 @@ def _average_step_stats(runs: Sequence[dict]) -> dict:
         if any(_non_finite(b.get(k)) for b in blocks for k in ("count", "errors", "error_rate")):
             block["error_rate"] = None  # not measured: the pool would be wrong
         elif attempts > 0:
-            errors = sum(_step_errors(b) for b in blocks)
-            block["error_rate"] = _percentage(errors, attempts)
+            errors = [_step_errors(b) for b in blocks if _step_attempts(b)]
+            # One run that did not record them makes the pooled rate unknown.
+            known = [e for e in errors if e is not None]
+            block["error_rate"] = (
+                _percentage(sum(known), attempts) if len(known) == len(errors) else None
+            )
         else:
             block.pop("error_rate", None)
         block["baseline_runs"] = len(blocks)

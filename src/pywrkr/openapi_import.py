@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -149,9 +150,13 @@ class Operation:
     parameters: list[dict] = field(default_factory=list)
     body: Any = None
     body_content_type: "str | None" = None
+    body_required: bool = False
     success_status: "int | None" = None
     #: Names of the security schemes it needs; None: the spec's top-level list applies.
     security: "list[str] | None" = None
+    #: The ``servers`` of the operation and of its path item, the closest first.
+    #: Empty: the top-level list applies.
+    servers: "list[list]" = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -191,6 +196,8 @@ class ImportReport:
     output_format: str = "scenario"
     #: How many steps, or lines of a URL file, were written.
     step_count: int = 0
+    #: ``scheme://host`` for each step, for the output that can hold more than one.
+    step_hosts: "list[str]" = field(default_factory=list)
 
     def summary_lines(self) -> list[str]:
         """The end-of-run report: what still needs a human."""
@@ -226,18 +233,37 @@ class ImportReport:
 
 _YAML_TAG = "tag:yaml.org,2002:"
 
+#: The plain values that are not text: type, pattern and possible first characters.
+#: Null and booleans as in YAML 1.2. Of the numbers, not ``+1555``, ``007``, ``0x1F``,
+#: ``.inf`` or ``12e5``: they are more often an id, and would be sent changed.
+_YAML_SCALARS = (
+    ("null", re.compile(r"(?:null|Null|NULL|~|)\Z"), ["n", "N", "~", ""]),
+    ("bool", re.compile(r"(?:true|True|TRUE|false|False|FALSE)\Z"), list("tTfF")),
+    ("int", re.compile(r"-?(?:0|[1-9][0-9]*)\Z"), list("-0123456789")),
+    (
+        "float",
+        re.compile(r"-?(?:\.[0-9]+|(?:0|[1-9][0-9]*)\.[0-9]*)(?:[eE][-+]?[0-9]+)?\Z"),
+        list("-.0123456789"),
+    ),
+)
+
+#: Boolean fields of OpenAPI. Text there means nothing, and ``required: no`` as
+#: text would be true, so these still accept the YAML 1.1 words.
+_YAML_FLAGS = frozenset(("required", "explode", "nullable", "allowReserved"))
+_YAML_FLAG_WORDS = frozenset(("yes", "no", "on", "off"))
+
 
 def _json_types_loader(yaml: Any) -> Any:
     """A SafeLoader that gives only what JSON can hold, as an OpenAPI document may use.
 
-    A date, a binary value and every mapping key (``200``, ``on``) stay the text
+    A date, a binary value, every mapping key (``200``, ``on``) and a value that
+    only YAML 1.1 reads as a boolean or a number (``NO``, ``12:30``) stay the text
     that was written. A value that does not fit its type is an error with a position.
     """
-    timestamp = f"{_YAML_TAG}timestamp"
 
     class _JsonTypesLoader(yaml.SafeLoader):
         yaml_implicit_resolvers = {
-            first: [(tag, pattern) for tag, pattern in entries if tag != timestamp]
+            first: [(tag, pattern) for tag, pattern in entries if tag == f"{_YAML_TAG}merge"]
             for first, entries in yaml.SafeLoader.yaml_implicit_resolvers.items()
         }
 
@@ -250,7 +276,31 @@ def _json_types_loader(yaml: Any) -> Any:
                     else (key, value)
                     for key, value in node.value
                 ]
+                self._read_flags(node)
             return super().construct_mapping(node, deep)
+
+        def _read_flags(self, node: Any) -> None:
+            """Give the boolean type to a plain yes/no/on/off where only a boolean fits."""
+            fields = {
+                key.value: value
+                for key, value in node.value
+                if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+            }
+            wanted = _YAML_FLAGS
+            if "type" in fields and fields["type"].value == "boolean":
+                wanted = wanted | {"default", "example"}
+            for name in wanted & fields.keys():
+                value = fields[name]
+                if (
+                    value.style is None
+                    and value.tag == f"{_YAML_TAG}str"
+                    and value.value.lower() in _YAML_FLAG_WORDS
+                ):
+                    value.tag = f"{_YAML_TAG}bool"
+
+        def construct_yaml_float(self, node: Any) -> Any:
+            value = super().construct_yaml_float(node)
+            return value if math.isfinite(value) else node.value
 
         def construct_object(self, node: Any, deep: bool = False) -> Any:
             try:
@@ -261,7 +311,10 @@ def _json_types_loader(yaml: Any) -> Any:
                     None, None, f"the value is not a valid {kind}", node.start_mark
                 ) from None
 
-    _JsonTypesLoader.add_constructor(timestamp, yaml.SafeLoader.construct_yaml_str)
+    for kind, pattern, first in _YAML_SCALARS:
+        _JsonTypesLoader.add_implicit_resolver(f"{_YAML_TAG}{kind}", pattern, first)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}float", _JsonTypesLoader.construct_yaml_float)
+    _JsonTypesLoader.add_constructor(f"{_YAML_TAG}timestamp", yaml.SafeLoader.construct_yaml_str)
     _JsonTypesLoader.add_constructor(f"{_YAML_TAG}binary", yaml.SafeLoader.construct_yaml_str)
     _JsonTypesLoader.add_constructor(f"{_YAML_TAG}set", yaml.SafeLoader.construct_yaml_map)
     return _JsonTypesLoader
@@ -544,17 +597,20 @@ def load_spec(source: str, ssl_config=None, timeout: float = 30.0) -> dict:
     return spec
 
 
-def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
+def _resolve(node: Any, spec: dict, depth: int = 0, siblings: "list[dict] | None" = None) -> Any:
     """Follow a single-document ``$ref``.
 
     Cross-document refs are out of scope; they are reported where they are
-    found rather than resolved to nothing and silently dropped.
+    found rather than resolved to nothing and silently dropped. The keys next to
+    each ``$ref`` are added to *siblings*, the closest first.
     """
     if not isinstance(node, dict) or "$ref" not in node:
         return node
     if depth >= _MAX_REF_DEPTH:
         raise SpecError(f"$ref chain longer than {_MAX_REF_DEPTH} hops; the document has a cycle")
     ref = node["$ref"]
+    if siblings is not None and len(node) > 1:
+        siblings.append({key: value for key, value in node.items() if key != "$ref"})
     pointer = ""
     if isinstance(ref, str) and ref.startswith("#"):
         # Decode the local URI fragment before interpreting JSON Pointer tokens.
@@ -582,7 +638,43 @@ def _resolve(node: Any, spec: dict, depth: int = 0) -> Any:
                     target = target[index]
                     continue
         raise SpecError(f"$ref {ref!r} does not resolve: no {part!r} at that level")
-    return _resolve(target, spec, depth + 1)
+    return _resolve(target, spec, depth + 1, siblings)
+
+
+#: The keys next to a ``$ref`` that say something about the shape of the value.
+_SHAPE_KEYS = frozenset(("properties", "required", "type", "format", "items"))
+
+
+def _resolve_schema(node: Any, spec: dict, depth: int = 0) -> "tuple[Any, list[dict]]":
+    """The schema that *node* stands for, and where to look for its value, in order.
+
+    In OpenAPI 3.1 the keys next to a ``$ref`` apply too, and in 3.0 they do not.
+    A value there is meant for this use of the schema, so it comes before the
+    target's. Of the other keys, those that the target lacks are added to it. Its
+    ``allOf``, ``anyOf`` and ``oneOf`` are not: they would hide the target.
+    """
+    siblings: list[dict] = []
+    schema = _resolve(node, spec, depth, siblings)
+    if not isinstance(schema, dict):
+        return schema, []
+    if not siblings or str(spec.get("openapi", "")).startswith("3.0"):
+        return schema, [schema]
+    sources = [*siblings, schema]
+    if not any(_SHAPE_KEYS & extra.keys() for extra in siblings):
+        return schema, sources
+    _count_example_data(_BUILT_VALUE_SIZE * len(schema))
+    merged = dict(schema)
+    for extra in reversed(siblings):
+        for key, value in extra.items():
+            if key == "properties" and isinstance(value, dict):
+                own = merged.get(key)
+                merged[key] = {**own, **value} if isinstance(own, dict) else value
+            elif key == "required" and isinstance(value, list):
+                own = merged.get(key)
+                merged[key] = [*own, *value] if isinstance(own, list) else value
+            elif key in _SHAPE_KEYS:
+                merged.setdefault(key, value)
+    return merged, sources
 
 
 def _typed(value: Any, kind: type, where: str) -> Any:
@@ -654,7 +746,12 @@ def select_operations(spec: dict, config: OpenApiImportConfig) -> tuple[list[Ope
             if wanted_tags and not ({t.lower() for t in tags} & wanted_tags):
                 continue
             shared = _typed(path_item.get("parameters"), list, f"{path}: `parameters`")
-            operations.append(_build_operation(spec, method, path, raw, tags, shared, skipped))
+            operation = _build_operation(spec, method, path, raw, tags, shared, skipped)
+            lists = [holder.get("servers") for holder in (raw, path_item)]
+            operation.servers = [
+                entries for entries in lists if isinstance(entries, list) and entries
+            ]
+            operations.append(operation)
 
     if mutating_seen and not (wanted - set(SAFE_METHODS)):
         skipped.append(
@@ -689,7 +786,7 @@ def _build_operation(
             key = (str(resolved["name"]), str(resolved.get("in", "query")).lower())
             parameters[key] = resolved
 
-    body, content_type = _select_body(spec, raw, f"{method} {path}", skipped)
+    body, content_type, body_required = _select_body(spec, raw, f"{method} {path}", skipped)
     return Operation(
         method=method,
         path=path,
@@ -699,24 +796,29 @@ def _build_operation(
         parameters=list(parameters.values()),
         body=body,
         body_content_type=content_type,
+        body_required=body_required,
         success_status=_success_status(raw),
         security=_security_schemes(raw.get("security")),
     )
 
 
 def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
-    """Pick the JSON request body schema, if the operation has one."""
+    """The JSON request body, its content type, and whether the spec requires it."""
     request_body = raw.get("requestBody")
     if not request_body:
-        return None, None
+        return None, None, False
     try:
         request_body = _resolve(request_body, spec)
     except SpecError as e:
         skipped.append(f"{where}: request body skipped ({e})")
-        return None, None
+        return None, None, False
     content = _typed(request_body, dict, f"{where}: `requestBody`").get("content")
     if not isinstance(content, dict):
-        return None, None
+        if request_body.get("required") is True:
+            skipped.append(
+                f"{where}: request body is required, but the spec has no `content` for it"
+            )
+        return None, None, False
     valid_types = []
     for media_type, media in content.items():
         if not isinstance(media_type, str):
@@ -738,11 +840,12 @@ def _select_body(spec: dict, raw: dict, where: str, skipped: list[str]):
         if not isinstance(media, dict):
             continue
         # A range such as application/*+json is not a content type to send.
-        return media, "application/json" if "*" in media_kind else media_type
+        content_type = "application/json" if "*" in media_kind else media_type
+        return media, content_type, request_body.get("required") is True
     if valid_types or not content:
         types = ", ".join(sorted(valid_types)) or "none"
         skipped.append(f"{where}: request body is {types}, and only JSON bodies are generated")
-    return None, None
+    return None, None, False
 
 
 def _success_status(raw: dict) -> "int | None":
@@ -774,7 +877,8 @@ _MAX_EXAMPLE_DATA = 32 * 1024 * 1024
 #: the indented JSON.
 _BUILT_VALUE_SIZE = 16
 
-#: What is left of the limit for the import that runs; None outside of one.
+#: What is left of the limit for the import that runs, and of ``_MAX_FULL_BODIES``;
+#: None outside of an import.
 _example_data_left: "contextvars.ContextVar[list[int] | None]" = contextvars.ContextVar(
     "example_data_left", default=None
 )
@@ -821,51 +925,88 @@ def _written_size(value: Any) -> int:
     return size_of(value)
 
 
+#: How large one body may get, in the same unit, when it is filled completely, and
+#: all of them in one import. Models that refer to each other grow by a factor per
+#: level. Beyond this a body is filled less deep, which is not an error.
+_MAX_FULL_BODY = 128 * 1024
+_MAX_FULL_BODIES = 16 * 1024 * 1024
+
+#: How many levels of properties and array items a value may have.
+_MAX_VALUE_DEPTH = 8
+
+
 def _example_from_schema(
-    schema: Any, spec: dict, depth: int = 0, *, allow_null: bool = True
+    schema: Any,
+    spec: dict,
+    depth: int = 0,
+    *,
+    allow_null: bool = True,
+    parents: "tuple[int, ...] | None" = None,
 ) -> tuple[Any, bool]:
     """Best value the schema itself offers, and whether one was found.
 
     Examples take precedence over defaults and enum values. A type stub is a
     guess, so it is returned with a false flag. When the caller cannot use null,
-    skip null examples, defaults and enum values.
+    skip null examples, defaults, enum values and constants. *parents* asks for
+    a complete value, see :func:`_full_body`: it has the ``id`` of each schema that
+    this one is nested in.
     """
-    if depth > 8 or schema is None:
+    if depth > _MAX_VALUE_DEPTH or schema is None:
         return None, False
     _count_example_data(_BUILT_VALUE_SIZE)
     try:
-        schema = _resolve(schema, spec, depth)
+        schema, sources = _resolve_schema(schema, spec, depth)
     except SpecError:
         return None, False
     if not isinstance(schema, dict):
         return None, False
 
-    for single, multiple in (("example", "examples"), ("default", "enum")):
-        if single in schema and (allow_null or schema[single] is not None):
-            return schema[single], True
-        choices = schema.get(multiple)
-        if isinstance(choices, list):
-            for value in choices:
-                if allow_null or value is not None:
-                    return value, True
-    if isinstance(schema.get("const"), (str, int, float, bool, list, dict)):
-        return schema["const"], True
+    for source in sources:
+        for single, multiple in (("example", "examples"), ("default", "enum")):
+            if single in source and (allow_null or source[single] is not None):
+                return source[single], True
+            choices = source.get(multiple)
+            if isinstance(choices, list):
+                for value in choices:
+                    if allow_null or value is not None:
+                        return value, True
+        if "const" in source:
+            value = source["const"]
+            if (allow_null and value is None) or isinstance(
+                value, (str, int, float, bool, list, dict)
+            ):
+                return value, True
 
+    if parents is not None:
+        parents += (id(sources[-1]),)
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
         if isinstance(options, list) and options:
-            return _example_from_schema(options[0], spec, depth + 1, allow_null=allow_null)
+            value, exact = _example_from_schema(
+                options[0],
+                spec,
+                depth + _option_depth(options[0], spec, parents),
+                allow_null=allow_null,
+                parents=parents,
+            )
+            # The object's own properties apply next to those of the option.
+            if parents is not None and isinstance(schema.get("properties"), dict):
+                if isinstance(value, dict):
+                    return _object_stub(schema, spec, depth, parents, value), exact
+                if value is None and not exact:
+                    return _object_stub(schema, spec, depth, parents), False
+            return value, exact
 
     declared = schema.get("type")
     if isinstance(declared, list):  # OpenAPI 3.1 allows a type array
         declared = next((t for t in declared if t != "null"), None)
 
     if declared == "object" or "properties" in schema:
-        return _object_stub(schema, spec, depth), False
+        return _object_stub(schema, spec, depth, parents), False
     if schema.get("type") in ("null", ["null"]):
         return None, allow_null  # the only value there is
     if declared == "array":
-        item, exact = _schema_value(schema.get("items"), spec, depth + 1)
+        item, exact = _schema_value(schema.get("items"), spec, depth + 1, parents)
         return ([item] if item is not None or exact else []), False
     fmt = schema.get("format")
     if isinstance(fmt, str) and fmt in _FORMAT_STUBS:
@@ -875,29 +1016,72 @@ def _example_from_schema(
     return None, False
 
 
-def _schema_value(schema: Any, spec: dict, depth: int = 0) -> tuple[Any, bool]:
+def _option_depth(option: Any, spec: dict, parents: "tuple[int, ...] | None") -> int:
+    """How many levels a step into an ``allOf``, ``anyOf`` or ``oneOf`` counts.
+
+    One in a plain value. None in a complete value, which is no deeper for the step,
+    so ``Model | None`` nests as far as ``Model``; but one there too for a schema
+    inside itself, where only the limit ends the nesting, and in a long row of steps.
+    """
+    if parents is None or len(parents) > 2 * _MAX_VALUE_DEPTH:
+        return 1
+    with suppress(SpecError):
+        return int(id(_resolve(option, spec)) in parents)
+    return 1
+
+
+def _schema_value(
+    schema: Any, spec: dict, depth: int = 0, parents: "tuple[int, ...] | None" = None
+) -> tuple[Any, bool]:
     """Like :func:`_example_from_schema`, but null counts only where the schema allows it.
 
     ``(None, True)`` means that the spec gives null as the value. An empty
     ``example:`` or a null default that the schema does not allow counts as not
     given, so the next source is used.
     """
-    value, exact = _example_from_schema(schema, spec, depth)
+    value, exact = _example_from_schema(schema, spec, depth, parents=parents)
     if value is not None or not exact or _schema_allows(schema, "null", spec):
         return value, exact
-    given = {
-        key: [v for v in val if v is not None]
-        if key in ("examples", "enum") and isinstance(val, list)
-        else val
-        for key, val in _resolve(schema, spec).items()
-        if val is not None
-    }
-    value, exact = _example_from_schema(given, spec, depth)
+    value, exact = _example_from_schema(schema, spec, depth, allow_null=False, parents=parents)
     return value, exact and value is not None
 
 
-def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
-    """Build an object from its properties, required fields first."""
+def _is_stand_in(value: Any) -> bool:
+    """Whether *value* says nothing that the spec gave. Also true for an equal example."""
+    if isinstance(value, dict):
+        return not value
+    if isinstance(value, list):
+        return all(map(_is_stand_in, value))
+    return (
+        value is None
+        or isinstance(value, _Generated)
+        or value in _TYPE_STUBS.values()
+        or value in _FORMAT_STUBS.values()
+    )
+
+
+def _merge_stand_ins(base: Any, own: Any) -> Any:
+    """One value from two for the same property, where *own* was built from a schema."""
+    if isinstance(base, dict) and isinstance(own, dict):
+        _count_example_data(_BUILT_VALUE_SIZE * (len(base) + len(own)))
+        both = {key: _merge_stand_ins(base[key], own[key]) for key in base.keys() & own.keys()}
+        return {**base, **own, **both}
+    if own is None or (own in ([], {}) and isinstance(base, (list, dict))):
+        return base
+    return own if _is_stand_in(base) else base
+
+
+def _object_stub(
+    schema: dict,
+    spec: dict,
+    depth: int,
+    parents: "tuple[int, ...] | None" = None,
+    base: "dict | None" = None,
+) -> dict:
+    """Build an object from its properties, and those of *base*.
+
+    A value that the spec gives replaces the one in *base*. Others are merged.
+    """
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return {}
@@ -905,8 +1089,13 @@ def _object_stub(schema: dict, spec: dict, depth: int) -> dict:
     if not isinstance(required, list):
         required = []
     out: dict[str, Any] = {}
+    if base:
+        _count_example_data(_BUILT_VALUE_SIZE * len(base))
+        out.update(base)
     for name, subschema in properties.items():
-        value, exact = _schema_value(subschema, spec, depth + 1)
+        value, exact = _schema_value(subschema, spec, depth + 1, parents)
+        if base and base.get(name) is not None and not exact:
+            value = _merge_stand_ins(base[name], value)
         if value is not None or exact:
             out[name] = value
         elif name in required:
@@ -976,15 +1165,18 @@ def _fill_server_variables(entry: dict, url: str) -> "str | None":
     return None if "{" in url or "}" in url else url
 
 
+_ADD_PATH_ADVICE = " Add the path to --base-url if the target needs it."
+
+
 def _server(
-    spec: dict, base_url: "str | None", spec_url: "str | None", skipped: list[str]
-) -> tuple[str, str, "str | None"]:
-    """The ``scheme://host`` to request, the path in front of every step, and a note.
+    servers: Any, base_url: "str | None", spec_url: "str | None", skipped: list[str]
+) -> "tuple[str, str, str | None] | None":
+    """The ``scheme://host`` to request, the path in front of a step, and a note.
 
     An absolute server URL gives both. A relative one is resolved against
     *spec_url*, where the document came from. *base_url* replaces the scheme and
     host, and also the path when it has one or when the server URL is absolute.
-    The host is empty when nothing names one.
+    The host is empty when nothing names one. None: *servers* has no usable entry.
     """
     given = urlsplit(base_url) if base_url else None
     origin = f"{given.scheme}://{given.netloc}" if given else ""
@@ -992,7 +1184,6 @@ def _server(
         return origin, given.path.rstrip("/"), None
 
     relative: "tuple[str, str] | None" = None
-    servers = spec.get("servers")
     for entry in servers if isinstance(servers, list) else []:
         if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
             continue
@@ -1023,7 +1214,7 @@ def _server(
                 if path:
                     notes.append(
                         f"--base-url replaces the server URL of the spec, whose path `{path}` is "
-                        "not in the steps. Add the path to --base-url if the target needs it."
+                        f"not in the steps.{_ADD_PATH_ADVICE}"
                     )
                 return origin, "", " ".join(notes) or None
             if url != written and "{" in written:
@@ -1033,7 +1224,7 @@ def _server(
             return host, path, " ".join(notes) or None
         if path:
             notes.append(
-                f"The server URL of the spec is relative: every step path starts with `{path}`."
+                f"The server URL of the spec is relative, so the step paths start with `{path}`."
             )
         note = " ".join(notes)
         if given or spec_url:
@@ -1042,7 +1233,94 @@ def _server(
         relative = relative or (path, note)
     if relative:
         return "", relative[0], relative[1] or None
-    return origin, "", None
+    return None
+
+
+@dataclass
+class _Place:
+    """Where one step goes: ``scheme://host`` and the path in front of its own."""
+
+    host: str
+    prefix: str
+    #: What to say about a server that is not the one of the document.
+    notes: "tuple[str, ...]" = ()
+
+
+def _place_operations(
+    spec: dict, config: OpenApiImportConfig, operations: "list[Operation]", skipped: list[str]
+) -> "tuple[str, list[_Place], str | None]":
+    """The host for the whole file, the place of each operation, and a note.
+
+    The closest ``servers`` list with a usable entry applies: of the operation, its
+    path item or the document.
+    """
+    given = urlsplit(config.base_url) if config.base_url else None
+    # No servers at all means the one server "/", next to the document.
+    top_level = spec.get("servers") or ([{"url": "/"}] if config.spec_url else [])
+    default = _server(top_level, config.base_url, config.spec_url, skipped)
+    host, prefix, note = default or (f"{given.scheme}://{given.netloc}" if given else "", "", None)
+
+    # Operations of one path item share a list, so read it once.
+    known: "dict[tuple[int, ...], _Place]" = {}
+
+    def own_place(lists: "list[list]") -> _Place:
+        notes: list[str] = []
+        for servers in lists:
+            found = _server(servers, config.base_url, config.spec_url, notes)
+            if found:
+                own_host, own_prefix, own_note = found
+                if own_note:
+                    # Two different paths cannot both go into --base-url.
+                    notes.append(own_note.replace(_ADD_PATH_ADVICE, ""))
+                # A relative URL has no host of its own.
+                return _Place(own_host or host, own_prefix, tuple(notes))
+        return _Place(host, prefix, tuple(notes))
+
+    places = []
+    for operation in operations:
+        key = tuple(map(id, operation.servers))
+        if key not in known:
+            known[key] = own_place(operation.servers) if key else _Place(host, prefix)
+        places.append(known[key])
+
+    if len({_host_key(place.host) for place in places}) == 1 and places[0].host:
+        host = places[0].host  # also when it is not the one of the document
+    return host, places, note
+
+
+def _host_key(host: str) -> str:
+    """*host* in the form in which two spellings of the same one are equal."""
+    host = host.lower()
+    default_port = ":443" if host.startswith("https:") else ":80"
+    return host.removesuffix(default_port)
+
+
+def _place_notes(host: str, placed: "list[tuple[str, _Place]]", output_format: str) -> list[str]:
+    """Lines about steps with a server of their own, one for all with the same text.
+
+    A scenario has one ``base_url``, so there the steps of another host are named.
+    """
+    names: dict[str, list[str]] = {}
+    for name, place in placed:
+        lines = list(place.notes)
+        if output_format == "scenario" and _host_key(place.host) != _host_key(host):
+            lines.append(
+                f"the server in the spec is {place.host}{place.prefix}, but a scenario has one "
+                "host for all steps. Import these operations on their own with --include."
+            )
+        for line in lines:
+            names.setdefault(line, []).append(name)
+    result = []
+    for line, who in names.items():
+        more = f" and {len(who) - 3} more" if len(who) > 3 else ""
+        result.append(f"{', '.join(who[:3])}{more}: {line}")
+    hosts = {_host_key(place.host) for _, place in placed}
+    if output_format != "scenario" and len(hosts) > 1:
+        result.append(
+            f"The file has {len(hosts)} hosts. A credential that you pass with -H or -C goes to "
+            "all of them."
+        )
+    return result
 
 
 _NO_HEADERS = "a URL file has no headers."
@@ -1113,7 +1391,14 @@ def _auth_requirements(
         headers: dict[str, str] = {}
         for name in default if operation.security is None else operation.security:
             if name not in by_scheme:
-                by_scheme[name], note = _scheme_header(name, schemes.get(name), output_format)
+                try:
+                    entry = schemes.get(name)
+                    scheme = _resolve(entry, spec)
+                    if scheme is not entry and not isinstance(scheme, dict):
+                        scheme = {}  # reported as unknown
+                    by_scheme[name], note = _scheme_header(name, scheme, output_format)
+                except SpecError as e:
+                    by_scheme[name], note = {}, f"`{name}`: {e}. Add the credentials by hand."
                 if note:
                     notes.append(note)
             headers.update(by_scheme[name])
@@ -1196,16 +1481,24 @@ def _build_report(
     auth_values = {value for headers in auth_headers for value in headers.values()}
     auth_variables = set(_find_placeholders(list(auth_values)))
 
+    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
+    # goes into the steps. The step names keep the path the spec declares.
+    server_notes: list[str] = []
+    host, places, note = _place_operations(spec, config, operations, server_notes)
+
     steps: list[dict] = []
+    placed: list[tuple[str, _Place]] = []
     placeholders: list[Placeholder] = []
-    limit = _example_data_left.set([_MAX_EXAMPLE_DATA])
+    limit = _example_data_left.set([_MAX_EXAMPLE_DATA, _MAX_FULL_BODIES])
     try:
-        for operation, headers in zip(operations, auth_headers, strict=True):
+        for operation, headers, place in zip(operations, auth_headers, places, strict=True):
             step = _build_step(
                 operation, spec, config, headers, auth_variables, placeholders, skipped
             )
             if step is not None:
+                step["path"] = f"{place.prefix}{step['path']}"
                 steps.append(step)
+                placed.append((str(operation.name), place))
     finally:
         _example_data_left.reset(limit)
 
@@ -1218,13 +1511,10 @@ def _build_report(
         "name": name or str(info.get("title") or "OpenAPI scenario"),
         "steps": steps,
     }
-    # A run uses only scheme://host[:port] of base_url, so a path such as /v1
-    # goes into the steps. The step names keep the path the spec declares.
-    host, prefix, note = _server(spec, config.base_url, config.spec_url, skipped)
+    skipped.extend(server_notes)
+    skipped.extend(_place_notes(host, placed, output_format))
     if host:
         scenario["base_url"] = host
-    for step in steps:
-        step["path"] = f"{prefix}{step['path']}"
     if config.think_time is not None:
         scenario["think_time"] = config.think_time
 
@@ -1236,6 +1526,7 @@ def _build_report(
         server_note=note,
         output_format=output_format,
         step_count=len(steps),
+        step_hosts=[place.host for _, place in placed],
     )
 
 
@@ -1262,17 +1553,48 @@ def _named_example(
     return None, False
 
 
-def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool]":
-    """The body example to send, and whether the spec gave it exactly."""
+def _full_body(schema: Any, spec: dict) -> "tuple[Any, bool, bool]":
+    """The value of a body schema, whether the spec gave it, and whether it is complete.
+
+    A complete value has an object's own properties next to those of its ``allOf``,
+    and optional models nested as deep as others. That can be very much larger, so
+    it has limits of its own. Over them, fewer levels are tried and added to the
+    plain value.
+    """
+    left = _example_data_left.get() or [_MAX_EXAMPLE_DATA, _MAX_FULL_BODIES]
+    for levels in (_MAX_VALUE_DEPTH, 4, 2):
+        allowance = min(_MAX_FULL_BODY, left[1])
+        budget = [allowance, 0]
+        token = _example_data_left.set(budget)
+        try:
+            full, given = _schema_value(schema, spec, _MAX_VALUE_DEPTH - levels, parents=())
+            fits = _written_size(full) <= _MAX_FULL_BODY
+        except SpecError:  # over the limit
+            fits = False
+        finally:
+            _example_data_left.reset(token)
+            left[1] -= allowance - max(budget[0], 0)
+        if fits and levels == _MAX_VALUE_DEPTH:
+            return full, given, True
+        if fits:
+            value, exact = _schema_value(schema, spec)
+            return (value, True, False) if exact else (_merge_stand_ins(value, full), given, False)
+    value, exact = _schema_value(schema, spec)
+    # A large example in the spec is complete all the same.
+    return value, exact, exact
+
+
+def _body_value(operation: Operation, spec: dict) -> "tuple[Any, bool, bool]":
+    """The body to send, whether the spec gave it exactly, and whether it is complete."""
     if not isinstance(operation.body, dict):
-        return None, False
+        return None, False, True
     schema = operation.body.get("schema")
     nullable = _schema_allows(schema, "null", spec)
     example = operation.body.get("example")
     if example is not None or ("example" in operation.body and nullable):
-        return example, True
+        return example, True, True
     value, given = _named_example(operation.body, schema, spec)
-    return (value, True) if given else _schema_value(schema, spec)
+    return (value, True, True) if given else _full_body(schema, spec)
 
 
 def _schema_allows(schema: Any, wanted: str, spec: dict, depth: int = 0) -> bool:
@@ -1326,17 +1648,25 @@ def _body_text(value: Any, operation: Operation, spec: dict) -> Any:
     """
     if isinstance(value, (dict, list)):
         return value
-    if isinstance(value, str):
-        media_type = (operation.body_content_type or "").partition(";")[0].strip().lower()
-        if media_type != "application/json" and not media_type.endswith("+json"):
+    if isinstance(value, str) and not _is_json_type(operation.body_content_type or ""):
+        return value
+    schema = operation.body.get("schema") if isinstance(operation.body, dict) else None
+    return _json_text(value, schema, spec)
+
+
+def _is_json_type(content_type: str) -> bool:
+    media_type = content_type.partition(";")[0].strip().lower()
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+def _json_text(value: Any, schema: Any, spec: dict) -> str:
+    """*value* as JSON, unless it is JSON text already and *schema* wants no string."""
+    if isinstance(value, str) and not _schema_allows(schema, "string", spec):
+        try:
+            json.loads(value)
             return value
-        schema = operation.body.get("schema") if isinstance(operation.body, dict) else None
-        if not _schema_allows(schema, "string", spec):
-            try:
-                json.loads(value)
-                return value
-            except (ValueError, RecursionError):
-                pass
+        except (ValueError, RecursionError):
+            pass
     return json.dumps(value)
 
 
@@ -1386,9 +1716,19 @@ def _build_step(
     """One step, or None (with a reason in *skipped*) when the spec holds a template."""
     mark = len(placeholders)
     notes: list[str] = []
-    value, exact = _body_value(operation, spec)
+    value, exact, complete = _body_value(operation, spec)
+    if not complete:
+        notes.append(
+            f"{operation.name}: the schema of the request body is very large, so nested values may "
+            "be missing. Check the body, or give it an example in the spec."
+        )
     _count_example_data(_written_size(value))
     has_body = value is not None or exact
+    if operation.body_required and not has_body:
+        notes.append(
+            f"{operation.name}: the request body is required, but the spec gives no usable "
+            "value or type for it. Add it by hand."
+        )
     content_type = operation.body_content_type if has_body else None
     location = "path" if "${" in operation.path else None
     path = query = ""
@@ -1532,11 +1872,55 @@ def _serialize_parameter(
     return first + separator.join(key + part for part in parts), problem
 
 
+def _parameter_content(param: dict) -> "tuple[str, dict] | None":
+    """The media type and its object, for a parameter that has ``content``, not a style."""
+    content = param.get("content")
+    if "schema" in param or not isinstance(content, dict):
+        return None
+    for media_type, media in content.items():  # there is exactly one
+        if isinstance(media_type, str) and isinstance(media, dict):
+            return media_type, media
+    return None
+
+
+def _serialize_content(
+    content: "tuple[str, dict]", location: str, name: str, value: Any, spec: dict
+) -> "tuple[str, str | None]":
+    """Like :func:`_serialize_parameter`, for a value in the media type of ``content``."""
+    media_type, media = content
+    problem = None
+    if _is_json_type(media_type):
+        text = _json_text(value, media.get("schema"), spec)
+    else:
+        text = _stringify(value)
+        if isinstance(value, (dict, list)):
+            problem = (
+                f"{media_type} is not a JSON type; the value is written as JSON, so check the step"
+            )
+    if location == "header":  # not part of the URL
+        return text, problem
+    text = _encode_value(text)
+    return (f"{_encode_value(name)}={text}" if location == "query" else text), problem
+
+
 def _parameter_value(param: dict, spec: dict, *, allow_null: bool = True) -> tuple[Any, bool]:
-    if "example" in param and (allow_null or param["example"] is not None):
-        return param["example"], True
-    schema = param.get("schema", param)
-    value, exact = _named_example(param, schema, spec, allow_null=allow_null)
+    content = _parameter_content(param)
+    if content:
+        media = content[1]
+        value, exact = _given_value(media, media.get("schema"), spec, allow_null)
+        if exact and value is not None:
+            return value, True
+        # Not valid beside `content`, but a value all the same.
+        found = _given_value(param, param, spec, allow_null)
+        return found if found[1] else (value, exact)
+    return _given_value(param, param.get("schema", param), spec, allow_null)
+
+
+def _given_value(holder: dict, schema: Any, spec: dict, allow_null: bool) -> tuple[Any, bool]:
+    """The value of a parameter or of its media type: its own example, then the schema's."""
+    if "example" in holder and (allow_null or holder["example"] is not None):
+        return holder["example"], True
+    value, exact = _named_example(holder, schema, spec, allow_null=allow_null)
     if exact:
         return value, True
     return _example_from_schema(schema, spec, allow_null=allow_null)
@@ -1565,6 +1949,8 @@ def _render_parameters(
         location = str(param.get("in", "query")).lower()
         if location == "path" and name not in tokens:
             continue  # nowhere to put it, so there is no value to ask for
+        if location == "header" and name.lower() in supplied_headers:
+            continue  # the credential, or the type of the body
         if location not in _DEFAULT_STYLES:
             if param.get("required"):
                 notes.append(
@@ -1578,8 +1964,6 @@ def _render_parameters(
         # a requirement to include the parameter.
         recover_null = required and location != "path" and exact and value is None
         if recover_null:
-            if location == "header" and name.lower() in supplied_headers:
-                continue
             value, exact = _parameter_value(param, spec, allow_null=False)
         missing = not exact or value is None
         if missing and not required:
@@ -1587,9 +1971,13 @@ def _render_parameters(
             continue
         # Spec values are encoded before going into a URL. The serializer
         # leaves the importer's own placeholders alone for later substitution.
-        text, problem = (
-            ("", None) if missing else _serialize_parameter(param, location, name, value)
-        )
+        content = _parameter_content(param)
+        text: str = ""
+        problem: "str | None" = None
+        if content and value is not None and not missing:
+            text, problem = _serialize_content(content, location, name, value, spec)
+        elif not missing:
+            text, problem = _serialize_parameter(param, location, name, value)
         if recover_null and location == "query" and not text:
             missing = True
         values.append((name, location, param, missing, text, problem))
@@ -1686,23 +2074,23 @@ def _find_placeholders(value: Any) -> list[str]:
 def openapi_to_url_file(spec: dict, config: "OpenApiImportConfig | None" = None) -> ImportReport:
     """Render the selection as a url-file instead of a scenario."""
     report = _build_report(spec, config, None, "url-file")
-    base = report.scenario.get("base_url", "")
+    hosts = report.step_hosts or [report.scenario.get("base_url", "")]
     # A url-file has nowhere to put a base URL, so a relative line is not a
     # smaller version of the right answer -- it is a file that load_url_file
     # accepts and the run then fails on with an opaque connection error, well
     # after the import looked like it had worked.
-    if not base:
+    if not all(hosts):
         raise SpecError(
             "url-file needs an absolute host: the spec has no usable servers[].url; pass --base-url"
         )
     lines = []
     left_out = []
     bodies = headers = 0
-    for number, step in enumerate(report.scenario["steps"], start=1):
+    for number, (step, base) in enumerate(zip(report.scenario["steps"], hosts), start=1):
         if step["method"] not in HTTP_METHODS:
             left_out.append(step)
             continue
-        url = f"{base.rstrip('/')}{step['path']}"
+        url = f"{base}{step['path']}"
         if urlsplit(url)[:2] != urlsplit(base)[:2]:
             raise SpecError(f"step {step['name']!r}: the generated URL leaves the base URL's host")
         # One line per operation, always: a CR, LF or space in a URL would be read

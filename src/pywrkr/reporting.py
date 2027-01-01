@@ -638,7 +638,8 @@ def parse_threshold(expr: str) -> "Threshold":
 
     Raises:
         ValueError: The expression is malformed, names an unknown metric, or
-            uses a unit or operator the metric does not take.
+            uses a unit or operator the metric does not take, or the value is
+            too large for a float.
     """
     step: "str | None" = None
     m = _STEP_THRESHOLD_PATTERN.match(expr)
@@ -682,6 +683,8 @@ def parse_threshold(expr: str) -> "Threshold":
             "'==' applies to counts and error_rate; use <= or >="
         )
     value = _parse_metric_amount(raw_value, unit)
+    if not math.isfinite(value):
+        raise ValueError(f"Expected a finite value in --threshold {expr.strip()!r}")
     kind = metric_unit(metric)
 
     if kind == _SECONDS:
@@ -1301,8 +1304,9 @@ def build_results_dict(
             result["ramp_target_rps"] = config.rate_ramp
         if config.traffic_profile is not None:
             result["traffic_profile"] = config.traffic_profile.describe()
-        if rate_limiter is not None:
-            result["rate_limit_waits"] = rate_limiter.waits
+        waits = rate_limiter.waits if rate_limiter is not None else stats.rate_limit_waits
+        if waits is not None:
+            result["rate_limit_waits"] = waits
         # What was delivered against what the limiter intended, measured over the
         # send window. A quiet shortfall is the one thing a --rate run must not
         # report as a plain success: the load that was never sent is the

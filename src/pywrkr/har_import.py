@@ -18,6 +18,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import Decimal
 from urllib.parse import ParseResult, parse_qsl, unquote_plus, urlencode, urlparse, urlsplit
 
 from pywrkr.config import (
@@ -87,6 +88,14 @@ class HarImportConfig:
             "host",
             "user-agent",
             "content-length",
+            # They describe the recorded connection. The body is replayed whole,
+            # so "transfer-encoding: chunked" would announce chunks that never come.
+            "keep-alive",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
             "sec-ch-ua",
             "sec-ch-ua-mobile",
             "sec-ch-ua-platform",
@@ -818,7 +827,15 @@ def har_to_scenario(
             # makes the scenario serializer emit a raw scalar that aiohttp
             # rejects at request time, silently dropping the recorded body.
             parsed_body = _parse_json_body(entry.body)
-            step["body"] = parsed_body if isinstance(parsed_body, (dict, list)) else entry.body
+            if not isinstance(parsed_body, (dict, list)):
+                step["body"] = entry.body
+            elif _json_keeps_values(entry.body):
+                step["body"] = parsed_body
+            else:
+                step["body"] = entry.body
+                # The runner adds the type only to an object or array.
+                if "content-type" not in map(str.lower, headers):
+                    step["headers"] = {**headers, "Content-Type": "application/json"}
 
         # Status assertion
         assertable = isinstance(entry.status, int) and 200 <= entry.status < 400
@@ -1088,6 +1105,42 @@ def _parse_json_body(body: str) -> object:
         elif isinstance(node, list):
             stack.extend((v, depth + 1) for v in node)
     return parsed
+
+
+def _json_keeps_values(body: str) -> bool:
+    """Whether the JSON text *body* says the same after ``json.loads`` and ``json.dumps``.
+
+    Not with a repeated key, a number that a float cannot hold, or NaN and
+    Infinity, which are not JSON.
+    """
+
+    def changed(text: str) -> None:
+        raise ValueError(text)
+
+    def check_float(text: str) -> None:
+        value = float(text)
+        if not math.isfinite(value) or Decimal(text) != Decimal(repr(value)):
+            changed(text)
+
+    def check_int(text: str) -> None:
+        if text == "-0":
+            changed(text)
+
+    def check_keys(pairs: "list[tuple[str, object]]") -> None:
+        if len({key for key, _ in pairs}) != len(pairs):
+            changed("repeated key")
+
+    try:
+        json.loads(
+            body,
+            parse_float=check_float,
+            parse_int=check_int,
+            parse_constant=changed,
+            object_pairs_hook=check_keys,
+        )
+    except (ValueError, ArithmeticError):  # Decimal refuses an exponent beyond its limits
+        return False
+    return True
 
 
 def _credential_body_fields(entry: HarEntry) -> tuple[set[str], bool]:

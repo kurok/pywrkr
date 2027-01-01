@@ -347,7 +347,8 @@ def _coerce_thresholds(raw: "Iterable[str | Threshold] | None") -> list[Threshol
 
 def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> BenchmarkConfig:
     """Turn a URL plus keywords, or a ready-made Config, into a run config."""
-    thresholds = _coerce_thresholds(kwargs.pop("thresholds", None))
+    raw_thresholds = kwargs.pop("thresholds", None)
+    thresholds = None if raw_thresholds is None else _coerce_thresholds(raw_thresholds)
 
     if isinstance(target, BenchmarkConfig):
         if kwargs:
@@ -360,7 +361,10 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             config.ssl_config = SSLConfig.from_env()
         # Strings in the Config are parsed as well: without this the run would
         # end in an AttributeError and lose the result. The caller's list is kept.
-        config.thresholds = thresholds or _coerce_thresholds(config.thresholds)
+        # An explicit empty list clears the thresholds; omitted or None keeps them.
+        config.thresholds = (
+            thresholds if thresholds is not None else _coerce_thresholds(config.thresholds)
+        )
     else:
         if not isinstance(target, str):
             raise TypeError("The first argument must be a target URL or a pywrkr.Config")
@@ -384,7 +388,7 @@ def _build_config(target: "str | BenchmarkConfig", kwargs: dict[str, Any]) -> Be
             # Like the CLI, read PYWRKR_SSL_VERIFY / PYWRKR_CA_BUNDLE /
             # PYWRKR_ALLOW_INSECURE_CREDENTIALS when the caller gave no setting.
             kwargs["ssl_config"] = SSLConfig.from_env()
-        config = BenchmarkConfig(url=target, thresholds=thresholds, **kwargs)
+        config = BenchmarkConfig(url=target, thresholds=thresholds or [], **kwargs)
 
     # arun never runs the WebSocket runner, so ws:// and wss:// are refused.
     validate_target_url(config.url)

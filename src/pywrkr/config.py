@@ -17,7 +17,7 @@ import sys
 import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, NamedTuple, Self
 from urllib.parse import unquote_plus, urlparse, urlsplit
 
 from pywrkr.assertions import parse_step_assertions, warn_without_time_unit
@@ -232,10 +232,18 @@ def check_basic_auth(value: object) -> None:
     a password.
 
     Raises:
-        ValueError: *value* is not a string or has no ``:``.
+        ValueError: *value* is not a string, has no ``:``, holds CR, LF or NUL, or
+            cannot be encoded.
     """
     if not isinstance(value, str) or ":" not in value:
         raise ValueError("--basic-auth (-A) expects user:pass (no ':' found)")
+    if any(c in value for c in "\r\n\0"):
+        raise ValueError("--basic-auth (-A) may not contain CR, LF or NUL")
+    try:
+        value.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        # Without the original error, which holds the value.
+        raise ValueError("--basic-auth (-A) has a character that cannot be sent") from None
 
 
 def check_max_response_bytes(value: object, name: str = "max_response_bytes") -> None:
@@ -1431,6 +1439,9 @@ class WorkerStats:
     #: to the last slot plus one interval); None when not measured, as on a
     #: node too old to report it. ``-n`` rate runs are judged over it.
     rate_span: "float | None" = None
+    # How often the limiter of this process made a request wait. None without a
+    # limiter, and in the merged stats of a distributed run.
+    rate_limit_waits: "int | None" = None
     # A LatencySampler per step, so that neither a long run nor its distributed
     # result grows with the number of steps (#696).
     step_latencies: dict[str, list[float]] = field(
@@ -2286,12 +2297,17 @@ class Interrupt:
     sub-runs, and a handler per sub-run used to end only the current one.
     """
 
+    #: Whether a signal has interrupted any run of this process. The command line
+    #: asks this when its runs are over; see ``run_lifecycle.run_then_exit``.
+    seen: ClassVar[bool] = False
+
     def __init__(self) -> None:
         self.interrupted = asyncio.Event()
         self.force = asyncio.Event()
 
     def handle_signal(self) -> None:
         """The signal handler: the first signal interrupts, a later one forces."""
+        Interrupt.seen = True
         if self.interrupted.is_set():
             self.force.set()
         else:
