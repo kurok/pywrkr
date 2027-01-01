@@ -924,7 +924,7 @@ def _example_from_schema(
 
     Examples take precedence over defaults and enum values. A type stub is a
     guess, so it is returned with a false flag. When the caller cannot use null,
-    skip null examples, defaults and enum values.
+    skip null examples, defaults, enum values and constants.
     """
     if depth > 8 or schema is None:
         return None, False
@@ -945,8 +945,12 @@ def _example_from_schema(
                 for value in choices:
                     if allow_null or value is not None:
                         return value, True
-        if isinstance(source.get("const"), (str, int, float, bool, list, dict)):
-            return source["const"], True
+        if "const" in source:
+            value = source["const"]
+            if (allow_null and value is None) or isinstance(
+                value, (str, int, float, bool, list, dict)
+            ):
+                return value, True
 
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
