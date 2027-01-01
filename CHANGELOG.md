@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `openapi-import` preserves `const: null` on nullable JSON body properties in OpenAPI 3.1. A property with `type: [string, "null"]` previously got the string `"string"` instead of `null`. (#1000)
 - With `--ws-expect-reply`, a message that the server sent on its own and that has arrived when the next `--ws-message` is sent, such as a greeting on connect, is counted in `unexpected_replies` and no longer taken for the reply. Every round trip after it came out near zero, so a latency threshold could pass on a slow server. A close that has arrived by then ends the socket without a further message. **Behaviour change:** round-trip times against such a server are higher than in older baselines, and a server that closes after its reply gives fewer requests, so a higher `error_rate`. (#963)
 - With `--http2` and `-c` above the stream limit of one connection (the server's limit, at most 100), pywrkr opens more connections. The surplus requests waited inside the client, so the run never reached `-c` and the wait was reported as the target's latency. A server that announces no limit, such as Node.js, got one request at a time. A limit that the server lowers later is now kept too, where requests failed with `LocalProtocolError`. The `http2` extra needs httpcore 1.0.3 or later. **Behaviour change:** such runs send more load and report lower latencies than older baselines. (#964)
 - `openapi-import` of a spec without `servers` from a URL writes the host of that URL as `base_url`, as documented. It was missing, and `--format url-file` refused the spec. (#967)
@@ -21,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pytest plugin: a test with a `pywrkr` marker that starts no benchmark itself, for example because `pywrkr_result` is not in its signature, now runs the one of its marker after the test body. It passed without sending a request. **Behaviour change:** such a test now puts load on the target and can fail. This includes every test in a marked class or module. (#980)
 - pytest plugin: when a plugin such as pytest-rerunfailures runs a test again, a breached threshold of the first attempt no longer fails a later attempt that passes. (#981)
 - Distributed runs with `--export-interval`: when a worker sent two reports between two snapshots of the master, the first one was dropped, so rates were too low and a latency spike could vanish. Both now count in the next snapshot. (#985)
+- The Jenkins HTML report writes a transfer rate below 1 KB/s with two decimals, like the others. It had up to 15. (#984)
+- `-b` and `-A` send bytes that are not UTF-8, such as a Latin-1 `é`, as they were given. `-b` ended in a traceback, and `-A` stopped every worker. (#965)
+- pytest plugin: Ctrl-C or `pytest.exit()` in a test body ends the session also after a breached threshold. It was replaced by the breach, and the next test started. The breach itself is then not reported. (#982)
+- Distributed runs of a `ScenarioStep` built in Python with a `StepAssertions` object: the workers check its `status` and `body_contains`, and apply the flags of its regular expressions, such as `re.IGNORECASE`. They skipped these, so a failing run could pass. (#986)
+- `har-import` keeps a recorded JSON body as text when an object would change it: decimals with more digits than a float holds, numbers such as `1e400`, and repeated keys. They were rounded, written as `Infinity` or dropped. (#978)
+- `openapi-import` follows a `$ref` in `components.securitySchemes`. Such a scheme gave no auth header and was reported as `unknown`. (#977)
 
 ## [7.0.0] - 2026-12-23
 

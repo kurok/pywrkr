@@ -232,10 +232,15 @@ def check_basic_auth(value: object) -> None:
     a password.
 
     Raises:
-        ValueError: *value* is not a string or has no ``:``.
+        ValueError: *value* is not a string, has no ``:`` or cannot be encoded.
     """
     if not isinstance(value, str) or ":" not in value:
         raise ValueError("--basic-auth (-A) expects user:pass (no ':' found)")
+    try:
+        value.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        # Without the original error, which holds the value.
+        raise ValueError("--basic-auth (-A) has a character that cannot be sent") from None
 
 
 def check_max_response_bytes(value: object, name: str = "max_response_bytes") -> None:

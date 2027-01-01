@@ -924,7 +924,7 @@ def _example_from_schema(
 
     Examples take precedence over defaults and enum values. A type stub is a
     guess, so it is returned with a false flag. When the caller cannot use null,
-    skip null examples, defaults and enum values.
+    skip null examples, defaults, enum values and constants.
     """
     if depth > 8 or schema is None:
         return None, False
@@ -945,8 +945,12 @@ def _example_from_schema(
                 for value in choices:
                     if allow_null or value is not None:
                         return value, True
-        if isinstance(source.get("const"), (str, int, float, bool, list, dict)):
-            return source["const"], True
+        if "const" in source:
+            value = source["const"]
+            if (allow_null and value is None) or isinstance(
+                value, (str, int, float, bool, list, dict)
+            ):
+                return value, True
 
     for key in ("allOf", "anyOf", "oneOf"):
         options = schema.get(key)
@@ -1292,7 +1296,14 @@ def _auth_requirements(
         headers: dict[str, str] = {}
         for name in default if operation.security is None else operation.security:
             if name not in by_scheme:
-                by_scheme[name], note = _scheme_header(name, schemes.get(name), output_format)
+                try:
+                    entry = schemes.get(name)
+                    scheme = _resolve(entry, spec)
+                    if scheme is not entry and not isinstance(scheme, dict):
+                        scheme = {}  # reported as unknown
+                    by_scheme[name], note = _scheme_header(name, scheme, output_format)
+                except SpecError as e:
+                    by_scheme[name], note = {}, f"`{name}`: {e}. Add the credentials by hand."
                 if note:
                     notes.append(note)
             headers.update(by_scheme[name])

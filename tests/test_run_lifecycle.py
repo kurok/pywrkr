@@ -23,7 +23,7 @@ from pywrkr.feeders import Feeder
 from pywrkr.reporting import parse_threshold
 from pywrkr.websockets import run_websocket_benchmark
 from pywrkr.workers import run_benchmark, run_user_simulation
-from tests.helpers import free_port
+from tests.helpers import closed_port, free_port
 
 SECRET_URL = "https://bob:s3cret@example.com/x?token=t0k"
 
@@ -79,7 +79,7 @@ def _run(mode, *, port=None, **options):
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_target_that_never_answers_is_named(mode, caplog):
-    port = free_port()
+    port = closed_port()
     assert _run(mode, port=port) == 1
     named = [r for r in caplog.records if "exiting non-zero" in r.getMessage()]
     assert [f"127.0.0.1:{port}" in r.getMessage() for r in named] == [True] * RUNS[mode]
