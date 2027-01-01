@@ -1296,7 +1296,14 @@ def _auth_requirements(
         headers: dict[str, str] = {}
         for name in default if operation.security is None else operation.security:
             if name not in by_scheme:
-                by_scheme[name], note = _scheme_header(name, schemes.get(name), output_format)
+                try:
+                    entry = schemes.get(name)
+                    scheme = _resolve(entry, spec)
+                    if scheme is not entry and not isinstance(scheme, dict):
+                        scheme = {}  # reported as unknown
+                    by_scheme[name], note = _scheme_header(name, scheme, output_format)
+                except SpecError as e:
+                    by_scheme[name], note = {}, f"`{name}`: {e}. Add the credentials by hand."
                 if note:
                     notes.append(note)
             headers.update(by_scheme[name])
