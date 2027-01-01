@@ -638,7 +638,8 @@ def parse_threshold(expr: str) -> "Threshold":
 
     Raises:
         ValueError: The expression is malformed, names an unknown metric, or
-            uses a unit or operator the metric does not take.
+            uses a unit or operator the metric does not take, or the value is
+            too large for a float.
     """
     step: "str | None" = None
     m = _STEP_THRESHOLD_PATTERN.match(expr)
@@ -682,6 +683,8 @@ def parse_threshold(expr: str) -> "Threshold":
             "'==' applies to counts and error_rate; use <= or >="
         )
     value = _parse_metric_amount(raw_value, unit)
+    if not math.isfinite(value):
+        raise ValueError(f"Expected a finite value in --threshold {expr.strip()!r}")
     kind = metric_unit(metric)
 
     if kind == _SECONDS:
