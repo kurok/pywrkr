@@ -1,4 +1,4 @@
-"""A recorded `Transfer-Encoding: chunked` must not end up on an unchunked replay."""
+"""A recorded chunked `Transfer-Encoding` must not end up on an unchunked replay."""
 
 import json
 import os
