@@ -378,6 +378,12 @@ class TestValueGeneration(unittest.TestCase):
             ({"type": "string", "default": "known"}, "/x?q=known", "known", []),
             ({"type": "string"}, "/x?q=${q}", "${X_Req}", [("query", "q"), ("header", "X_Req")]),
             ({"type": "null"}, "/x?q=${q}", "${X_Req}", [("query", "q"), ("header", "X_Req")]),
+            (
+                {"type": ["string", "null"], "const": None},
+                "/x?q=${q}",
+                "${X_Req}",
+                [("query", "q"), ("header", "X_Req")],
+            ),
         )
         for schema, path, header, placeholders in cases:
             with self.subTest(schema=schema):

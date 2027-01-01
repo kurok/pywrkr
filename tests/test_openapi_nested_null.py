@@ -44,6 +44,7 @@ def _object(subschema, required=True):
         {**NULLABLE, "example": None},
         {**NULLABLE, "examples": [None]},
         {**NULLABLE, "default": None},
+        {**NULLABLE, "const": None},
         {**NULLABLE, "enum": [None, "x"]},
         {"type": "string", "nullable": True, "example": None},  # OpenAPI 3.0
         {"anyOf": [{"type": "string"}, {"type": "null"}], "example": None},
@@ -84,6 +85,7 @@ def test_a_value_that_is_not_given_is_still_asked_for(subschema):
         ({"type": "integer", "example": None, "default": 5}, 5),
         ({"type": "string", "enum": [None, "x"]}, "x"),
         ({"type": "integer", "example": None}, 1),  # the type stub
+        ({"type": "integer", "const": None}, 1),
     ],
 )
 def test_a_null_that_the_schema_forbids_is_not_an_example(subschema, value):
