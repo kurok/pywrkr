@@ -319,9 +319,14 @@ def pytest_runtest_call(item: pytest.Item):
     The breach takes precedence over anything the body raised: it happened
     first, and an assertion that fails after the SLO was already missed is
     usually downstream of it. Reporting the body's complaint instead would bury
-    the actual finding.
+    the actual finding. Ctrl-C and ``pytest.exit()`` are not about the test: pytest
+    has to see them to stop the session.
     """
     outcome = yield
+    if outcome.excinfo and issubclass(
+        outcome.excinfo[0], (KeyboardInterrupt, pytest.exit.Exception)
+    ):
+        return
     if _must_still_run(item, outcome):
         # The marker declares a benchmark. Without one the test would pass and
         # nothing would have been measured. Only now is it known that the test
