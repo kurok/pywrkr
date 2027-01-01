@@ -13,7 +13,9 @@ def build_request_headers(config: BenchmarkConfig) -> dict[str, str]:
     """Copy the configured headers and add Basic auth and cookies if configured."""
     headers = dict(config.headers)
     if config.basic_auth:
-        encoded = base64.b64encode(config.basic_auth.encode()).decode()
+        # The escape stands for a byte of the command line that is not UTF-8.
+        raw = config.basic_auth.encode("utf-8", "surrogateescape")
+        encoded = base64.b64encode(raw).decode()
         headers["Authorization"] = f"Basic {encoded}"
     if config.cookies:
         headers["Cookie"] = "; ".join(config.cookies)
