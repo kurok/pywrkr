@@ -194,7 +194,12 @@ pywrkr does not invent data such as ids.
 - A request body is generated only for JSON content types. Every property is filled, required or
   not, with its value or a stand-in: `"string"`, `1`, `1.0`, `true`, `[]`, `{}`, or a sample for the
   formats `date`, `date-time`, `email`, `uri`, `hostname`, `ipv4`. `format: uuid` gives `${uuid()}`.
-  A required property with no usable type becomes `${name}`; an optional one is left out.
+  A required property with no usable type becomes `${name}`; an optional one is left out. So is what
+  lies deeper than eight levels of properties and arrays. The report names a required body for which
+  the spec gives neither a value nor a type.
+- An object's own `properties` next to an `allOf`, `anyOf` or `oneOf` are added to the body. A very
+  large body, such as one from models that refer to each other, is filled less deep, and the report
+  names it.
 - A step with a body gets the `Content-Type` the spec declares, such as `application/merge-patch+json`.
   A range such as `application/*+json` becomes `application/json`.
 - For `application/json` and `+json` types, a number, boolean or string example is sent as JSON, so
