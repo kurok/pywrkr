@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.1] - 2027-01-02
+
+### Fixed
+
+- On narrow screens, the per-step table in new HTML reports scrolls inside its card instead of widening the page. Charts keep their labels readable and scroll horizontally when needed. (#1043)
+
+### Documentation
+
+- The CI guide and wiki now show the same target and threshold rules in the example command and its output. The one-microsecond p99 limit deliberately demonstrates a failure. (#1043)
+- Clarified when `--url-file` saves a baseline. A threshold breach alone still allows a save, but if all requests to one endpoint fail, pywrkr skips the whole baseline. Replace your baseline only after exit code 0. (#1043)
+
 ## [8.0.0] - 2027-01-01
 
 A correctness release: WebSocket and HTTP/2 runs measure the target and no longer the client, gates and the pytest plugin fail where they passed by mistake, and `openapi-import` and `har-import` write requests that match their source much more closely.
