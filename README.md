@@ -104,7 +104,7 @@ assert result.error_rate < 1.0  # percent
 ## Use it in GitHub Actions
 
 ```yaml
-- uses: kurok/pywrkr@v8.0.1
+- uses: kurok/pywrkr@v8.0.2
   with:
     url: https://staging.example.com/health
     args: -c 20 -d 30

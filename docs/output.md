@@ -217,7 +217,7 @@ pywrkr http://localhost:8080/items -c 5 -d 2 --json results.json
 ```json
 {
   "schema_version": 1,
-  "pywrkr_version": "8.0.1",
+  "pywrkr_version": "8.0.2",
   "duration_sec": 2.016,
   "connections": 5,
   "total_requests": 889,
@@ -572,6 +572,9 @@ pywrkr http://localhost:8080/ -c 50 -d 30 --html-report report.html
 The report is one HTML file with inline SVG charts. It uses no script and no external asset, so
 it opens offline and from a CI artifact. Hover over a bar, point or slice to see its value.
 A bar of the response time distribution shows the range of latencies that it covers.
+
+The percentile chart includes `p99.99` from 10,000 latency samples. If an older report cuts off
+the last digit, generate a new report with pywrkr 8.0.2 or later. Saved HTML files are static.
 
 It contains:
 
