@@ -204,6 +204,9 @@ The maintainers make releases.
 3. `release.yml` checks the version and creates the GitHub Release. `publish.yml` runs the macOS
    tests and then publishes to PyPI. `docker-publish.yml` publishes the images to
    `ghcr.io/kurok/pywrkr` and `docker.io/ryabikov/pywrkr`.
+4. After the Docker push, [published image QA](tests/release_qa/README.md) exercises both
+   registries, checks the HTML reports in Chrome and publishes the verified results to the
+   wiki. Check the Docker workflow through its final publication job.
 
 ## Response times
 

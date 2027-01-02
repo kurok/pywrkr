@@ -115,6 +115,8 @@ jobs:
   # main and releases: build, push and attest.
   build-and-push:
     if: github.event_name != 'pull_request'
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -268,3 +270,16 @@ jobs:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  # The release event is created by GITHUB_TOKEN and cannot start another
+  # workflow. Hand off the digest only after both push and attestation succeed.
+  release-qa:
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'kurok/pywrkr'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-qa.yml
+    with:
+      tag: ${{ github.ref_name }}
+      digest: ${{ needs.build-and-push.outputs.digest }}
+      publish: true

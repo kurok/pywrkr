@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "pywrkr_version": "8.0.1",
+  "duration_sec": 0.4445708760000002,
+  "connections": 20,
+  "total_requests": 10000,
+  "total_errors": 0,
+  "successful_requests": 10000,
+  "requests_per_sec": 22493.60122276655,
+  "successful_requests_per_sec": 22493.60122276655,
+  "transfer_per_sec_bytes": 44987.2024455331,
+  "total_bytes": 20000,
+  "content_encodings": {},
+  "total_wire_bytes": 20000,
+  "wire_bytes_responses": 10000,
+  "encoding_unknown_responses": 0,
+  "content_length_errors": 0,
+  "redirect_headers_withheld": 0,
+  "extract_failures": 0,
+  "template_errors": 0,
+  "crashed_workers": 0,
+  "status_codes": {
+    "200": 10000
+  },
+  "http_versions": {
+    "1.1": 10000
+  },
+  "error_types": {},
+  "rps_timeline": [
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ],
+    [
+      0.0,
+      500
+    ]
+  ],
+  "rps_per_second": [
+    10000
+  ],
+  "export_errors": [],
+  "interrupted": false,
+  "started_at": "2027-01-02T19:02:01+00:00",
+  "config": {
+    "mode": "requests",
+    "connections": 20,
+    "users": null,
+    "duration": null,
+    "fail_on_rate": null,
+    "num_requests": 10000,
+    "rate": null,
+    "rate_ramp": null,
+    "traffic_profile": null,
+    "ramp_up": null,
+    "think_time": null,
+    "think_time_jitter": null,
+    "message_interval": null,
+    "http2": false,
+    "url_host": "127.0.0.1:8080",
+    "url": "http://127.0.0.1:8080/",
+    "keep_alive": true,
+    "threads": 4,
+    "timeout_sec": 30.0,
+    "read_body": true,
+    "max_response_bytes": 16777216
+  },
+  "latency": {
+    "min": 0.0004009169999790174,
+    "max": 0.003914709000014227,
+    "mean": 0.0008821241452001516,
+    "median": 0.0008435000000304171,
+    "stdev": 0.00024134989671886664
+  },
+  "percentiles": {
+    "p50": 0.0008435000000304171,
+    "p75": 0.0008597089999966556,
+    "p90": 0.0009153750000336913,
+    "p95": 0.0010027079999872512,
+    "p99": 0.0021823750000180553,
+    "p99.9": 0.0039032500000075743,
+    "p99.99": 0.003913791999991645
+  }
+}
