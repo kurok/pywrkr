@@ -290,6 +290,11 @@ def line_chart(
     top = ticks[-1]
     left = _left_margin(ticks, y_title)
     right, up, down = 16, 12, 54
+    shown = _pick_labels(n, max_labels)
+    if n > 1 and n - 1 in shown:
+        # The final tick (e.g. p99.99) is centered on the rightmost point.
+        half_label = math.ceil(len(str(labels[n - 1])) * _CHAR_W / 2)
+        right = max(right, min(half_label + 2, (width - left) // 2))
     pw, ph = width - left - right, height - up - down
     parts = [_open(width, height, y_title or x_title or "Line chart")]
 
@@ -314,7 +319,6 @@ def line_chart(
         parts.append(
             f'<polyline points="{line}" fill="none" stroke="{_esc(color)}" stroke-width="2"/>'
         )
-    shown = _pick_labels(n, max_labels)
     for i, (x, y) in enumerate(pts):
         title = f"<title>{_esc(labels[i])}: {_esc(_fmt(vals[i]))}{_esc(unit)}</title>"
         # Invisible larger hit target keeps tooltips easy to trigger.

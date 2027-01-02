@@ -144,6 +144,22 @@ def test_websocket_steps_of_a_scenario_count_as_requests():
 _AXIS_LABEL = re.compile(r'<text x="([\d.]+)" y="262" text-anchor="middle"[^>]*>([^<]+)</text>')
 
 
+@pytest.mark.parametrize(("count", "last"), [(9999, "p99.9"), (10000, "p99.99"), (10001, "p99.99")])
+def test_final_percentile_fits_at_the_tail_sample_boundary(count, last):
+    stats = WorkerStats(total_requests=count, latencies=[0.01] * count)
+    chart = next(
+        svg
+        for svg in re.findall(r"<svg.*?</svg>", _report(stats), re.S)
+        if 'aria-label="Response Time (ms)"' in svg
+    )
+    width = float(re.search(r'viewBox="0 0 (\d+)', chart).group(1))
+    x, label = _AXIS_LABEL.findall(chart)[-1]
+    assert label == last
+    # Approximate tick widths measured in Chrome, in SVG viewBox units.
+    label_width = {"p99.9": 31, "p99.99": 38}[label]
+    assert float(x) + label_width / 2 <= width
+
+
 def _latency_chart(latencies: list[float]) -> tuple[list[tuple[float, str]], list[str]]:
     """The axis labels with their position, and the tooltips."""
     stats = WorkerStats(total_requests=len(latencies), latencies=latencies)

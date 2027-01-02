@@ -186,6 +186,14 @@ class TestBarChart:
 
 
 class TestLineChart:
+    @pytest.mark.parametrize("last", ["p99.99", "123456s"])
+    def test_final_tick_fits_in_viewbox(self, last):
+        root = parse(line_chart(["start", last], [1, 2]))
+        width = float(root.attrib["viewBox"].split()[2])
+        tick = next(t for t in root.iter(f"{NS}text") if t.text == last)
+        assert tick.attrib["text-anchor"] == "middle"
+        assert float(tick.attrib["x"]) + len(last) * _CHAR_W / 2 <= width
+
     def test_points(self):
         root = parse(line_chart(["1s", "2s", "3s"], [1, 5, 2]))
         assert len(titles(root)) == 3
