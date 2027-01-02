@@ -1,6 +1,7 @@
 """Tests for the inline SVG charts and the self-contained HTML report."""
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from html.parser import HTMLParser
@@ -298,6 +299,39 @@ def test_each_chart_rendered():
     assert html.count("<svg") == 4
     html = _report(_stats(breakdown=True))
     assert html.count("<svg") == 5
+
+
+def test_chart_scroll_preserves_label_scale():
+    html = _report(_stats(breakdown=True))
+    charts = re.findall(r'<div class="chart-scroll([^"]*)">\s*(<svg.*?</svg>)', html, re.S)
+    assert len(charts) == 5
+
+    base_css = html.split("<style>", 1)[1].split("@media", 1)[0]
+    assert re.search(r"\.chart-scroll\s*\{[^}]*overflow-x:\s*auto", base_css)
+    for modifiers, svg in charts:
+        selector = ".chart-scroll" + "".join(f".{name}" for name in modifiers.split())
+        css = re.search(rf"{re.escape(selector)}\s*>\s*svg\s*\{{([^}}]*)\}}", base_css)
+        assert css is not None, selector
+        min_width = re.search(r"min-width:\s*(\d+)px\b", css[1])
+        assert min_width is not None, selector
+        viewbox_width = int(parse(svg).get("viewBox").split()[2])
+        # Bound SVG downscaling independently of the browser’s font metrics.
+        assert int(min_width[1]) / viewbox_width >= 5 / 6
+
+
+def test_per_step_table_scrolls_locally():
+    stats = _stats()
+    stats.step_latencies["checkout"].append(0.05)
+    html = _report(stats)
+    table = re.search(
+        r'<h3>Per-Step Breakdown</h3>\s*<div class="table-scroll">\s*'
+        r"(<table.*?</table>)\s*</div>",
+        html,
+        re.S,
+    )
+    assert table is not None
+    assert "<td>checkout</td>" in table[1]
+    assert "<th>Max</th>" in table[1]
 
 
 def test_histogram_percentiles_rps_status():

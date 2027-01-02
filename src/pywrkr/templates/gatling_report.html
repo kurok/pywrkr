@@ -45,6 +45,10 @@
   .chart-card h3 { font-size: 0.95em; margin-bottom: 14px; color: var(--muted);
                     text-transform: uppercase; letter-spacing: 0.5px; }
   .chart-card.full { grid-column: 1 / -1; }
+  .chart-scroll { overflow-x: auto; }
+  /* Keep charts at least five sixths of their viewBox width so labels stay readable. */
+  .chart-scroll > svg { min-width: 500px; }
+  .chart-scroll.timeline > svg { min-width: 1000px; }
   .errors-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
   .errors-table th, .errors-table td { padding: 8px 12px; text-align: left;
                                         border-bottom: 1px solid var(--border); }
@@ -118,22 +122,22 @@ $thresholds_html
   <!-- Response Time Distribution -->
   <div class="chart-card">
     <h3>Response Time Distribution</h3>
-    $hist_svg
+    <div class="chart-scroll">$hist_svg</div>
   </div>
   <!-- Percentiles -->
   <div class="chart-card">
     <h3>Response Time Percentiles</h3>
-    $pct_svg
+    <div class="chart-scroll">$pct_svg</div>
   </div>
   <!-- RPS Timeline -->
   <div class="chart-card full">
     <h3>Requests per Second Over Time</h3>
-    $rps_svg
+    <div class="chart-scroll timeline">$rps_svg</div>
   </div>
   <!-- Status Codes -->
   <div class="chart-card">
     <h3>Status Code Distribution</h3>
-    $sc_svg
+    <div class="chart-scroll">$sc_svg</div>
   </div>
   <!-- Latency Breakdown -->
   $breakdown_html
