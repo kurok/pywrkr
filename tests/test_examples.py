@@ -132,5 +132,6 @@ def test_ci_threshold_example_matches_the_verdict_table():
     transcript = section.split("```text\n", 1)[1].split("```", 1)[0]
     rows = re.findall(r"^ +(.+?) {2,}\S+ +(PASS|FAIL) *$", transcript, re.M)
     assert rules
+    assert args[1] == "http://localhost:8080/"
     assert [rule for rule, _ in rows] == rules
     assert any(status == "FAIL" for _, status in rows) == ("SOME FAILED" in transcript)

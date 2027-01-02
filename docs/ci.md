@@ -35,7 +35,7 @@ Any failed threshold gives exit code `2`. This example uses a deliberately stric
 limit (`p99 < 1us`) to show a failure. For a one-second budget, use `p99 < 1s`.
 
 ```text
-  SLO Threshold Results (GET http://127.0.0.1:8734/):
+  SLO Threshold Results (GET http://localhost:8080/):
   Expression                           Actual   Status
   ------------------------------ ------------   ------
   p95 < 300ms                          2.62ms     PASS
