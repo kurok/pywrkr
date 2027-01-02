@@ -31,9 +31,8 @@ pywrkr http://localhost:8080/ -c 100 -d 30 \
     --th "rps > 100"
 ```
 
-The results are printed after the run. Any threshold failure gives exit code `2`. The `p99 < 1us`
-rule is deliberately strict so the sample transcript shows a failing threshold; use a practical limit
-such as `p99 < 1s` for a typical latency gate.
+Any failed threshold gives exit code `2`. This example uses a deliberately strict one-microsecond
+limit (`p99 < 1us`) to show a failure. For a one-second budget, use `p99 < 1s`.
 
 ```text
   SLO Threshold Results (GET http://127.0.0.1:8734/):
@@ -228,8 +227,7 @@ glob matches. Devices such as `/dev/null` may repeat.
 
 To refresh one file, save to a new file and move it into place only when the run exits `0` (all
 gates passed). Delete the new file first, because a skipped save would leave an old one for `mv` to
-promote. Create the first
-`baseline.json` with a plain `--save-baseline baseline.json` run.
+promote. Create the first `baseline.json` with a plain `--save-baseline baseline.json` run.
 
 ```bash
 rm -f new.json
@@ -387,10 +385,13 @@ pywrkr --url-file urls.txt -c 50 -d 30 --save-baseline baseline.json
 pywrkr --url-file urls.txt -c 50 -d 30 --baseline baseline.json --fail-on "p95 > +10%"
 ```
 
+If all requests to any one endpoint fail, pywrkr skips the entire baseline. A threshold breach
+alone still allows `--save-baseline` to write the file, even though the command exits `2`.
+Save to a new file and replace your current baseline only when the command exits `0`.
+See [Keeping a baseline up to date](#keeping-a-baseline-up-to-date).
+
 The baseline is the run's `--json` document, so any `--url-file` results file works. The output has
-one comparison block per endpoint and a closing line. If every request to any one endpoint fails, the batch baseline is skipped. A threshold-only failure
-is different: the requests completed, but an endpoint breached a threshold; the batch may still save
-a baseline. Promote a candidate baseline only when the command exits `0`.
+one comparison block per endpoint and a closing line.
 
 ```text
   NEW (no baseline, not gated): GET http://127.0.0.1:8734/slow

@@ -315,8 +315,8 @@ def test_chart_scroll_preserves_label_scale():
         min_width = re.search(r"min-width:\s*(\d+)px\b", css[1])
         assert min_width is not None, selector
         viewbox_width = int(parse(svg).get("viewBox").split()[2])
-        # Preserve at least 10px of a 12px text box at the minimum width.
-        assert int(min_width[1]) / viewbox_width >= 10 / 12
+        # Bound SVG downscaling independently of the browser’s font metrics.
+        assert int(min_width[1]) / viewbox_width >= 5 / 6
 
 
 def test_per_step_table_scrolls_locally():
