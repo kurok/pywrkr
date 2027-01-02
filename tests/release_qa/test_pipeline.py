@@ -3,10 +3,9 @@
 import json
 from pathlib import Path
 
+import pipeline as qa
 import pytest
 import yaml
-
-from tests.release_qa import pipeline as qa
 
 DIGEST = "sha256:" + "a" * 64
 ROOT = Path(__file__).resolve().parents[2]
