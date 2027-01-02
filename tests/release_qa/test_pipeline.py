@@ -99,3 +99,25 @@ def test_publication_needs_protocol_and_api_evidence(tmp_path):
     protocols.write_text("\n".join(map(json.dumps, rows[:2])))
     with pytest.raises(ValueError, match="protocol"):
         qa.check_supplemental(tmp_path, "1.2.3")
+
+
+@pytest.mark.parametrize("success_at", [1, 5, None])
+def test_registry_retry_limit(monkeypatch, success_at):
+    calls = []
+    waits = []
+
+    def fetch(cmd, timeout):
+        calls.append(cmd)
+        if len(calls) == success_at:
+            return json.dumps(manifest()).encode()
+        raise qa.subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(qa.subprocess, "check_output", fetch)
+    monkeypatch.setattr(qa.time, "sleep", waits.append)
+    if success_at is None:
+        with pytest.raises(qa.subprocess.CalledProcessError):
+            qa.inspect("example.invalid/image:1.0.0")
+    else:
+        assert qa.inspect("example.invalid/image:1.0.0") == manifest()
+    assert len(calls) == (success_at or 5)
+    assert waits == [15] * (len(calls) - 1)

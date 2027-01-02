@@ -4,8 +4,8 @@ import hashlib
 import subprocess
 from pathlib import Path
 
+import publish
 import pytest
-from publish import MARKER, commit_wiki, prepare_wiki, release_notes
 
 VERSION = "10.2.3"
 ASSETS = Path(f"assets/qa-{VERSION}")
@@ -50,31 +50,31 @@ def test_idempotent_wiki_commit_and_release_link(staging):
     (report / "private.log").write_text("not for publication")
     (wiki / "notes.txt").write_text("unrelated")
     for _ in range(2):
-        prepare_wiki(wiki, report, VERSION)
-        commit_wiki(wiki, VERSION)
+        publish.prepare_wiki(wiki, report, VERSION)
+        publish.commit_wiki(wiki, VERSION)
     assert git(wiki, "rev-list", "--count", "HEAD").strip() == "2"
     assert "notes.txt" not in git(wiki, "ls-files")
     assert not (wiki / "private.log").exists()
-    assert MARKER in (wiki / PAGE).read_text()
+    assert publish.MARKER in (wiki / PAGE).read_text()
     for path in ["Home.md", "_Sidebar.md"]:
         text = (wiki / path).read_text()
         assert text.startswith("Existing documentation\n") and text.count("(Release-QA)") == 1
     assert (wiki / "Release-QA.md").read_text().count(f"(QA-{VERSION})") == 1
-    notes = release_notes("Handwritten notes.\n", VERSION)
+    notes = publish.release_notes("Handwritten notes.\n", VERSION)
     assert notes.startswith("Handwritten notes.\n")
     assert notes.count(f"/wiki/QA-{VERSION}") == 1
-    assert release_notes(notes, VERSION) == notes
+    assert publish.release_notes(notes, VERSION) == notes
 
 
 def test_no_overwrite_of_curated_page_or_missing_evidence(staging):
     wiki, report = staging
     (wiki / PAGE).write_text("# Edited by a maintainer")
     with pytest.raises(ValueError, match="curated"):
-        prepare_wiki(wiki, report, VERSION)
+        publish.prepare_wiki(wiki, report, VERSION)
     (wiki / PAGE).unlink()
     (report / ASSETS / "orders.png").unlink()
     with pytest.raises(ValueError, match="assets"):
-        prepare_wiki(wiki, report, VERSION)
+        publish.prepare_wiki(wiki, report, VERSION)
 
 
 def test_wiki_symlink_cannot_redirect_writes(staging):
@@ -83,14 +83,12 @@ def test_wiki_symlink_cannot_redirect_writes(staging):
     outside.mkdir()
     (wiki / "assets").symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="symlink"):
-        prepare_wiki(wiki, report, VERSION)
+        publish.prepare_wiki(wiki, report, VERSION)
     assert not list(outside.iterdir())
 
 
 def test_full_publish_retries_after_push_without_duplicate_assets(staging, monkeypatch):
     """Use a real local bare remote. Only the release API and HTTP reads are simulated."""
-    import publish
-
     wiki, report = staging
     base = wiki.parent
     remote = base / "remote.git"
@@ -118,6 +116,7 @@ def test_full_publish_retries_after_push_without_duplicate_assets(staging, monke
             state["body"] = kwargs["input"]
         else:
             pytest.fail(f"Unexpected GitHub command {args}")
+        return subprocess.CompletedProcess(args, 0)
 
     def verify(root, version):
         assert state["assets"][0]["name"] in (root / PAGE).read_text()

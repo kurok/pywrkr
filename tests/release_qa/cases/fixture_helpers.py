@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -85,10 +85,9 @@ async def child_process(args: Sequence[str]) -> AsyncIterator[asyncio.subprocess
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:
-    try:
+    # The child may exit between checking its return code and sending the signal.
+    with suppress(ProcessLookupError):
         process.kill()
-    except ProcessLookupError:
-        pass
 
 
 @dataclass

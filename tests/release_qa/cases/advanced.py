@@ -55,8 +55,9 @@ async def h2_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) 
             if pending:
                 writer.write(pending)
                 await writer.drain()
-    except (ConnectionError, asyncio.CancelledError):
-        pass
+    except ConnectionError:
+        # The load generator can disconnect while the server drains the last response.
+        return
     finally:
         writer.close()
 

@@ -40,27 +40,14 @@ def platforms(index, expected):
 
 
 def inspect(image):
-    # A registry may still be propagating a tag just after buildx returns.
-    for attempt in range(5):
+    cmd = ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}"]
+    # Retry while the registry propagates a new tag. Let the final error reach CI.
+    for _ in range(4):
         try:
-            return json.loads(
-                subprocess.check_output(
-                    [
-                        "docker",
-                        "buildx",
-                        "imagetools",
-                        "inspect",
-                        image,
-                        "--format",
-                        "{{json .Manifest}}",
-                    ],
-                    timeout=60,
-                )
-            )
+            return json.loads(subprocess.check_output(cmd, timeout=60))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if attempt == 4:
-                raise
             time.sleep(15)
+    return json.loads(subprocess.check_output(cmd, timeout=60))
 
 
 def git(*args):

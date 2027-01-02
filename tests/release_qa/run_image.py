@@ -56,22 +56,13 @@ def run_image(snapshot, root, registry, arch):
         "--pids-limit",
         "100",
     ]
-    renderer = (
-        subprocess.check_output(
-            [
-                *docker,
-                "--entrypoint",
-                "python",
-                image,
-                "-c",
-                "import hashlib, pywrkr.svg_charts as s; "
-                "print(hashlib.sha256(open(s.__file__, 'rb').read()).hexdigest())",
-            ],
-            timeout=60,
-        )
-        .decode()
-        .strip()
+    probe = (
+        "import hashlib, pywrkr.svg_charts as s; "
+        "print(hashlib.sha256(open(s.__file__, 'rb').read()).hexdigest())"
     )
+    renderer = subprocess.check_output(
+        [*docker, "--entrypoint", "python", image, "-c", probe], timeout=60, text=True
+    ).strip()
     if renderer != config["renderer"]:
         raise ValueError(f"{image} renderer differs from the tagged source")
 
