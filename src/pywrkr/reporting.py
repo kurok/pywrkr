@@ -1737,11 +1737,13 @@ def generate_gatling_html_report(
         error_table_html = (
             '<div class="chart-card full" style="margin-bottom:28px">\n'
             "  <h3>Per-Step Breakdown</h3>\n"
-            '  <table class="errors-table">\n'
-            "    <tr><th>Step</th><th>Count</th><th>Errors</th><th>Req/s</th>"
+            '  <div class="table-scroll">\n'
+            '    <table class="errors-table">\n'
+            "      <tr><th>Step</th><th>Count</th><th>Errors</th><th>Req/s</th>"
             "<th>p50</th><th>p95</th><th>p99</th><th>Max</th></tr>\n"
-            f"    {step_rows}\n"
-            "  </table>\n"
+            f"      {step_rows}\n"
+            "    </table>\n"
+            "  </div>\n"
             "</div>"
         ) + error_table_html
 
@@ -1994,11 +1996,10 @@ def _breakdown_html(agg: dict, url: str) -> str:
             labels.append(_BREAKDOWN_CHART_LABELS[row.phase])
             values.append(round(agg[row.phase]["avg"] * 1000, 2))
             colors.append(_BREAKDOWN_CHART_COLORS[row.phase])
-    chart = (
-        bar_chart(labels, values, colors, x_title="Time (ms)", horizontal=True, unit=" ms")
-        if labels
-        else ""
-    )
+    chart_html = ""
+    if labels:
+        chart = bar_chart(labels, values, colors, x_title="Time (ms)", horizontal=True, unit=" ms")
+        chart_html = f'  <div class="chart-scroll">{chart}</div>\n'
     body = "\n    ".join(
         "<tr>"
         f"<td>{esc(r.label)}</td><td>{esc(r.avg)}</td><td>{esc(r.min)}</td>"
@@ -2017,7 +2018,7 @@ def _breakdown_html(agg: dict, url: str) -> str:
     return (
         '<div class="chart-card full" id="bdCard">\n'
         "  <h3>Latency Breakdown (avg)</h3>\n"
-        f"  {chart}\n"
+        f"{chart_html}"
         '  <div class="table-scroll">\n'
         '  <table class="errors-table">\n'
         "    <tr><th>Phase</th><th>Avg</th><th>Min</th><th>p50</th><th>p95</th>"
