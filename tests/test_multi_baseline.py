@@ -490,6 +490,24 @@ def test_failed_endpoint_keeps_old_baseline(target: Target, tmp_path: Path, save
     assert existing.read_bytes() == before
 
 
+@pytest.mark.parametrize("second_path", ["/b", "/fail"])
+def test_threshold_exit_alone_does_not_decide_baseline_save(
+    target: Target, tmp_path: Path, second_path: str
+) -> None:
+    """Both runs exit 2. Only the one with a fully failed endpoint skips the save."""
+    urls = urls_file(tmp_path, [f"{target.base}/a", f"{target.base}{second_path}"])
+    candidate = tmp_path / "candidate.json"
+    proc = run_multi(urls, "--th", "total_requests > 20", "--save-baseline", str(candidate))
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    if second_path == "/fail":
+        assert not candidate.exists()
+        assert "endpoint #2 failed" in proc.stderr
+    else:
+        doc = load_multi_baseline(str(candidate))
+        assert [e["exit_code"] for e in doc["endpoints"]] == [2, 2]
+        assert doc["total_errors"] == 0
+
+
 def test_a_regressed_run_is_still_saved(target: Target, tmp_path: Path, saved) -> None:
     base, lines = saved
     skew_p95(base, {"/a": HUGE_P95, "/b": TINY_P95, "/c": HUGE_P95})
