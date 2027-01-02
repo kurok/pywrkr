@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.0.2] - 2027-01-02
+
+### Fixed
+
+- HTML reports now show the full `p99.99` label on the percentile chart for runs with at least 10,000 latency samples. Earlier reports could clip the final digit. Generate a new report to see the fix. Percentile calculations and saved baselines are unchanged. (#1045)
+
 ## [8.0.1] - 2027-01-02
 
 ### Fixed
