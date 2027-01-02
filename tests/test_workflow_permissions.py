@@ -19,6 +19,8 @@ WORKFLOW_FILES = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
 WRITE_SCOPES = {"packages", "id-token", "pull-requests", "contents", "attestations", "actions"}
 # Guards that keep a job off pull_request events entirely.
 NOT_ON_PULL_REQUESTS = {
+    "github.event_name == 'push' && github.ref_type == 'tag' && "
+    "github.repository == 'kurok/pywrkr'",
     "github.event_name != 'pull_request'",
     "${{ github.event_name != 'pull_request' }}",
 }
