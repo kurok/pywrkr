@@ -26,11 +26,14 @@ A threshold is an absolute pass/fail condition on the current run. Repeat `--thr
 ```bash
 pywrkr http://localhost:8080/ -c 100 -d 30 \
     --th "p95 < 300ms" \
+    --th "p99 < 1us" \
     --th "error_rate < 1%" \
     --th "rps > 100"
 ```
 
-The results are printed after the run. Any failure gives exit code `2`.
+The results are printed after the run. Any threshold failure gives exit code `2`. The `p99 < 1us`
+rule is deliberately strict so the sample transcript shows a failing threshold; use a practical limit
+such as `p99 < 1s` for a typical latency gate.
 
 ```text
   SLO Threshold Results (GET http://127.0.0.1:8734/):
@@ -223,8 +226,9 @@ of them, also through `./`, a symlink or a hard link, exits `64` before any requ
 for a `--csv` or `--html-report` file that is also one of these three, or a file that a `--baseline`
 glob matches. Devices such as `/dev/null` may repeat.
 
-To refresh one file, save to a new file and move it into place only when the run passes. Delete the
-new file first, because a skipped save would leave an old one for `mv` to promote. Create the first
+To refresh one file, save to a new file and move it into place only when the run exits `0` (all
+gates passed). Delete the new file first, because a skipped save would leave an old one for `mv` to
+promote. Create the first
 `baseline.json` with a plain `--save-baseline baseline.json` run.
 
 ```bash
@@ -384,7 +388,9 @@ pywrkr --url-file urls.txt -c 50 -d 30 --baseline baseline.json --fail-on "p95 >
 ```
 
 The baseline is the run's `--json` document, so any `--url-file` results file works. The output has
-one comparison block per endpoint and a closing line:
+one comparison block per endpoint and a closing line. If every request to any one endpoint fails, the batch baseline is skipped. A threshold-only failure
+is different: the requests completed, but an endpoint breached a threshold; the batch may still save
+a baseline. Promote a candidate baseline only when the command exits `0`.
 
 ```text
   NEW (no baseline, not gated): GET http://127.0.0.1:8734/slow
