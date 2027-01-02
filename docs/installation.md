@@ -79,7 +79,7 @@ Both registries get the same tags.
 
 | Tag | Example | Points to |
 |---|---|---|
-| Full version | `8.0.0` | One release |
+| Full version | `8.0.1` | One release |
 | Minor line | `8.0` | The newest release of that minor line |
 | Commit | short commit SHA, no prefix | One build |
 | `latest` | | The newest build from a release tag or from `main` |
@@ -113,7 +113,7 @@ same image digest. The published images also carry an SPDX SBOM for each platfor
 provenance with the GitHub CLI:
 
 ```bash
-gh attestation verify oci://ghcr.io/kurok/pywrkr:8.0.0 --repo kurok/pywrkr
+gh attestation verify oci://ghcr.io/kurok/pywrkr:8.0.1 --repo kurok/pywrkr
 ```
 
 The Python base image is pinned by digest. Every Python dependency is pinned by version and sha256
